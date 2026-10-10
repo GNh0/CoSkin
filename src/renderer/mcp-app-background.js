@@ -1,0 +1,202 @@
+import { NativePaintScope } from "./native-paint.js";
+import { mcpGuestPaintProgram } from "./mcp-guest-paint.js";
+
+const hostSelector = '[class~="group/mcp-app"]';
+const protectedSelector =
+  '[hidden],[aria-hidden="true"],[data-coskin-ui],[data-coskin-decoration],[data-coskin-transition],[role="dialog"],[role="menu"],[role="tooltip"]';
+
+function nativeMcpView(view) {
+  try {
+    const url = new URL(view.getURL());
+    return (
+      url.protocol === "codex-sandbox:" &&
+      /^mcp-app-[a-f0-9]+\.web-sandbox\.oaiusercontent\.com$/.test(
+        url.hostname,
+      ) &&
+      !url.port &&
+      !url.username &&
+      !url.password
+    );
+  } catch {
+    // Electron's guest is not ready immediately after the portal is mounted.
+    return false;
+  }
+}
+
+function pageView(document, host, view) {
+  if (
+    !host.isConnected ||
+    !view.isConnected ||
+    view.closest(hostSelector) !== host ||
+    host.closest(protectedSelector) ||
+    view.closest(protectedSelector) ||
+    document.defaultView.getComputedStyle(host).position !== "fixed" ||
+    !nativeMcpView(view)
+  )
+    return false;
+  const bounds = host.getBoundingClientRect();
+  const rect = view.getBoundingClientRect();
+  return (
+    bounds.width >= 180 &&
+    bounds.height >= 180 &&
+    rect.width >= bounds.width * 0.9 &&
+    rect.height >= bounds.height * 0.9 &&
+    Math.abs(rect.left - bounds.left) <= 2 &&
+    Math.abs(rect.top - bounds.top) <= 2
+  );
+}
+
+// Full-page MCP apps are body portals outside #root. Their native hosts and
+// verified original app page shells inherit the skin. External browser pages
+// and app content cards keep their own paint. Guest code is fixed by CoSkin.
+export class McpAppBackground {
+  constructor(document) {
+    this.document = document;
+    this.watching = new Map();
+    this.paint = new Map();
+    this.enabled = false;
+    this.disposed = false;
+    this.guestOwner = crypto.randomUUID();
+    this.guests = new Map();
+  }
+  refresh(enabled) {
+    if (this.disposed) return;
+    this.enabled = !!enabled;
+    const live = new Map();
+    if (this.enabled)
+      for (const host of [
+        ...this.document.querySelectorAll(hostSelector),
+      ].slice(0, 32))
+        for (const view of host.querySelectorAll("webview"))
+          if (view.closest(hostSelector) === host) live.set(view, host);
+    for (const [view, watch] of this.watching)
+      if (live.get(view) !== watch.host) {
+        watch.observer.disconnect();
+        for (const event of ["dom-ready", "did-navigate"])
+          view.removeEventListener(event, watch.update);
+        this.watching.delete(view);
+        this.release(view);
+      }
+    for (const [view, host] of live) {
+      if (!this.watching.has(view)) {
+        const update = (event) =>
+          this.update(
+            view,
+            host,
+            event?.type === "dom-ready" || event?.type === "did-navigate",
+          );
+        const observer = new this.document.defaultView.MutationObserver(update);
+        for (const element of [host, view])
+          observer.observe(element, {
+            attributes: true,
+            attributeFilter: ["style", "class", "hidden", "aria-hidden"],
+          });
+        for (const event of ["dom-ready", "did-navigate"])
+          view.addEventListener(event, update);
+        this.watching.set(view, { host, observer, update });
+      }
+      this.update(view, host);
+    }
+  }
+  update(view, host, navigated = false) {
+    if (
+      this.disposed ||
+      !this.enabled ||
+      !pageView(this.document, host, view)
+    ) {
+      this.release(view);
+      return;
+    }
+    let scope = this.paint.get(view);
+    if (!scope) {
+      scope = new NativePaintScope();
+      this.paint.set(view, scope);
+    }
+    // Scoped observation catches native inline rewrites; unchanged writes are
+    // no-ops, so our own mutations cannot create a repaint loop.
+    scope.set(host, "background-color", "transparent");
+    scope.set(view, "background-color", "transparent");
+    this.syncGuest(view, true, navigated);
+  }
+  syncGuest(view, active, force = false) {
+    let state = this.guests.get(view);
+    if (!state) {
+      if (!active) return Promise.resolve();
+      state = {
+        active: null,
+        version: 0,
+        pending: Promise.resolve(),
+        result: null,
+        error: null,
+      };
+      this.guests.set(view, state);
+    }
+    if (state.active === active && !force) return state.pending;
+    state.active = active;
+    const version = ++state.version;
+    state.pending = state.pending
+      .then(async () => {
+        if (version !== state.version) return;
+        try {
+          state.result = await view.executeJavaScript(
+            mcpGuestPaintProgram(this.guestOwner, active),
+          );
+          state.error = null;
+        } catch (error) {
+          state.error = error?.name || "Error";
+        }
+      })
+      .then(() => {
+        if (
+          !state.active &&
+          !this.watching.has(view) &&
+          version === state.version
+        )
+          this.guests.delete(view);
+      });
+    return state.pending;
+  }
+  heartbeat() {
+    if (this.disposed) return;
+    return Promise.all(
+      [...this.paint.keys()].map((view) => this.syncGuest(view, true, true)),
+    );
+  }
+  release(view) {
+    this.paint.get(view)?.dispose();
+    this.paint.delete(view);
+    this.syncGuest(view, false);
+  }
+  diagnostics() {
+    let opaqueHostSurfaces = 0;
+    for (const view of this.paint.keys())
+      for (const element of [this.watching.get(view).host, view]) {
+        const color =
+          this.document.defaultView.getComputedStyle(element).backgroundColor;
+        if (
+          color !== "transparent" &&
+          !/^rgba\([^)]*,\s*0(?:\.0+)?\)$/.test(color)
+        )
+          opaqueHostSurfaces++;
+      }
+    const guests = [...this.guests].filter(([view]) => this.paint.has(view));
+    return {
+      paintedWebviews: this.paint.size,
+      opaqueHostSurfaces,
+      paintedGuestDocuments: guests.reduce(
+        (n, [, state]) => n + (state.result?.paintedDocuments || 0),
+        0,
+      ),
+      opaqueGuestSurfaces: guests.reduce(
+        (n, [, state]) => n + (state.result?.opaqueSurfaces || 0),
+        0,
+      ),
+      failedGuests: guests.filter(([, state]) => state.error).length,
+    };
+  }
+  dispose() {
+    this.refresh(false);
+    this.disposed = true;
+    return Promise.all([...this.guests.values()].map((state) => state.pending));
+  }
+}

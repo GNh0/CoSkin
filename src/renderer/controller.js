@@ -29,6 +29,7 @@ import {
   capabilities,
 } from "../core/engine.ts";
 import { CodexAdapter } from "./adapter.js";
+import { McpAppBackground } from "./mcp-app-background.js";
 import { Decoration } from "./layers.js";
 import { mutationNeedsDiscovery } from "./mutation-impact.js";
 import { Panel } from "./panel.js";
@@ -232,6 +233,7 @@ export class Controller {
   }
   heartbeat() {
     this.lastHeartbeat = Date.now();
+    return this.mcpAppBackground?.heartbeat();
   }
   async start(sessionId) {
     this.sessionId = sessionId;
@@ -256,6 +258,7 @@ export class Controller {
     this.events = new AbortController();
     this.greetingVisibility = new GreetingVisibility();
     this.backgroundView = new BackgroundView(this);
+    this.mcpAppBackground = new McpAppBackground(document);
     if (this.summary.runtimeSettingsAvailable)
       this.receiveRuntimeSettings(await this.request("runtime-settings-read"));
     const signal = this.events.signal;
@@ -625,6 +628,7 @@ export class Controller {
       lastPreviewAction: this.lastPreviewAction ? { ...this.lastPreviewAction } : null,
       lastBackgroundToggle: this.backgroundView?.lastToggle ? { ...this.backgroundView.lastToggle } : null,
       backgroundView: this.backgroundView?.diagnostics() ?? null,
+      mcpAppBackground: this.mcpAppBackground?.diagnostics() ?? null,
       nativePaintSurfaces: [...this.decorations.values()]
         .filter((decoration) =>
           ["app.background", "main.surface"].includes(decoration.target.target),
@@ -1033,6 +1037,13 @@ export class Controller {
         dec.dispose();
         this.removeDecoration(el);
       }
+    this.mcpAppBackground?.refresh(
+      !!(this.summary.enabled || this.preview) &&
+        [...this.decorations.values()].some((decoration) =>
+          decoration.target.target === "app.background" &&
+          !!decoration.style?.background && !decoration.closing,
+        ),
+    );
     const decorationsMs = Math.round(performance.now() - renderStarted) - discoveryMs;
     const releaseStarted = performance.now();
     this.releaseUnusedMedia();
@@ -1182,6 +1193,7 @@ export class Controller {
     this.observer?.disconnect();
     this.localeObserver?.dispose();
     this.backgroundView?.dispose();
+    const mcpCleanup = this.mcpAppBackground?.dispose();
     this.greetingVisibility?.dispose();
     this.backgroundInfo?.dispose();
     for (const dec of this.decorations.values()) dec.dispose();
@@ -1195,5 +1207,6 @@ export class Controller {
     for (const media of this.assetCache.values()) disposeMedia(media);
     this.assetCache.clear();
     delete window.__coskin;
+    return mcpCleanup;
   }
 }
