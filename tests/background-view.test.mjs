@@ -8,6 +8,9 @@ import {
   structuralShellPaintSources,
   discoverPaintSources,
 } from "../src/renderer/adapter-paint.js";
+import { visibleMainSurfaces } from "../src/renderer/adapter.js";
+import { featurePagePaintSources } from "../src/renderer/page-surfaces.js";
+import { NativePaintScope } from "../src/renderer/native-paint.js";
 import { mutationNeedsDiscovery } from "../src/renderer/mutation-impact.js";
 
 const descendants = (element) => [
@@ -255,13 +258,17 @@ test("background-only keeps native controls and reuses the player; Esc restores 
 });
 test("embedded browser visibility overrides cannot escape background-only; restore preserves the same guest and host styles", () => {
   const f = fixture();
-  const portal = f.doc.createElement("div"), host = f.doc.createElement("div"), guest = f.doc.createElement("webview");
+  const portal = f.doc.createElement("div"),
+    host = f.doc.createElement("div"),
+    guest = f.doc.createElement("webview");
   portal.setAttribute("data-embedded-frame-host-root", "true");
   portal.style.setProperty("opacity", "0.8", "important");
   host.style.setProperty("visibility", "visible");
   host.style.setProperty("opacity", "1");
   guest.setAttribute("src", "http://127.0.0.1:4283/");
-  host.append(guest); portal.append(host); f.doc.body.append(portal);
+  host.append(guest);
+  portal.append(host);
+  f.doc.body.append(portal);
   const originalRect = { ...guest.rect };
   f.view.toggle(true);
   assert.equal(f.view.diagnostics().embeddedHosts, 2);
@@ -270,9 +277,22 @@ test("embedded browser visibility overrides cannot escape background-only; resto
   assert.equal(host.style.getPropertyValue("visibility"), "visible");
   assert.equal(guest.getAttribute("src"), "http://127.0.0.1:4283/");
   assert.deepEqual(guest.rect, originalRect);
-  const latePortal = f.doc.createElement("div"), lateGuest = f.doc.createElement("iframe");
-  latePortal.setAttribute("data-browser-host-root", ""); latePortal.append(lateGuest); f.doc.body.append(latePortal);
-  assert.equal(mutationNeedsDiscovery([{type:"childList", target:f.doc.body, addedNodes:[latePortal], removedNodes:[]}]), true);
+  const latePortal = f.doc.createElement("div"),
+    lateGuest = f.doc.createElement("iframe");
+  latePortal.setAttribute("data-browser-host-root", "");
+  latePortal.append(lateGuest);
+  f.doc.body.append(latePortal);
+  assert.equal(
+    mutationNeedsDiscovery([
+      {
+        type: "childList",
+        target: f.doc.body,
+        addedNodes: [latePortal],
+        removedNodes: [],
+      },
+    ]),
+    true,
+  );
   f.view.refresh();
   assert.equal(f.view.diagnostics().hiddenEmbeddedHosts, 3);
   f.view.toggle(false);
@@ -326,38 +346,62 @@ test("background-only excludes the native titlebar once and restores the origina
 });
 
 test("a new controller releases inherited native visibility once before any background-only toggle", async () => {
-  const f = fixture(), calls = [];
-  f.c.request = async (_op, data) => { calls.push(data.active); return { supported: true }; };
-  f.view.refresh(); await f.view.nativeTask;
-  f.view.refresh(); await f.view.nativeTask;
+  const f = fixture(),
+    calls = [];
+  f.c.request = async (_op, data) => {
+    calls.push(data.active);
+    return { supported: true };
+  };
+  f.view.refresh();
+  await f.view.nativeTask;
+  f.view.refresh();
+  await f.view.nativeTask;
   assert.deepEqual(calls, [false]);
   f.view.dispose();
 });
 
 test("native browser hide and restore remain ordered when Esc or disposal interrupts a pending toggle", async () => {
-  const f = fixture(), calls = [];
+  const f = fixture(),
+    calls = [];
   let finishHide;
   f.c.request = (op, data) => {
     calls.push({ op, ...data });
-    return data.active ? new Promise(resolve => { finishHide = resolve; }) : Promise.resolve({ supported: true });
+    return data.active
+      ? new Promise((resolve) => {
+          finishHide = resolve;
+        })
+      : Promise.resolve({ supported: true });
   };
-  f.view.toggle(true); f.view.refresh();
+  f.view.toggle(true);
+  f.view.refresh();
   await Promise.resolve();
   assert.deepEqual(calls, [{ op: "background-view", active: true }]);
-  f.view.toggle(false); f.view.dispose();
+  f.view.toggle(false);
+  f.view.dispose();
   finishHide({ supported: true });
   await f.view.nativeTask;
-  assert.deepEqual(calls, [{ op: "background-view", active: true }, { op: "background-view", active: false }]);
+  assert.deepEqual(calls, [
+    { op: "background-view", active: true },
+    { op: "background-view", active: false },
+  ]);
   assert.equal(f.view.nativeSupported, true);
 });
 
 test("removing the selected background restores the native browser as well as the foreground", async () => {
-  const f = fixture(), calls = [];
-  f.c.request = async (_op, data) => { calls.push(data.active); return { supported: true }; };
-  f.view.toggle(true); await f.view.nativeTask;
-  f.root.remove(); f.view.refresh(); await f.view.nativeTask;
+  const f = fixture(),
+    calls = [];
+  f.c.request = async (_op, data) => {
+    calls.push(data.active);
+    return { supported: true };
+  };
+  f.view.toggle(true);
+  await f.view.nativeTask;
+  f.root.remove();
+  f.view.refresh();
+  await f.view.nativeTask;
   assert.deepEqual(calls, [true, false]);
-  assert.equal(f.view.active, false); assert.equal(f.foreground.inert, false);
+  assert.equal(f.view.active, false);
+  assert.equal(f.foreground.inert, false);
   f.view.dispose();
 });
 test("a retained inert titlebar is ignored and a live div titlebar keeps its native controls", () => {
@@ -846,5 +890,201 @@ test("a late plain full-area page wrapper is discovered without rediscovering st
     mutationNeedsDiscovery([{ ...mutation, target: message }]),
     false,
   );
+  f.view.dispose();
+});
+
+function featurePageFixture() {
+  const f = fixture();
+  f.foreground.remove();
+  f.shell.setAttribute("data-app-shell-frame", "true");
+  f.shell.setAttribute("data-app-shell-page-surface", "true");
+  const workspace = f.doc.createElement("div");
+  workspace.setAttribute("data-app-shell-workspace-row", "true");
+  workspace.rect = {
+    left: 0,
+    top: 40,
+    right: 1000,
+    bottom: 840,
+    width: 1000,
+    height: 800,
+  };
+  const sidebar = f.doc.createElement("aside");
+  sidebar.setAttribute("data-app-shell-left-panel-appearance", "default");
+  sidebar.rect = { ...workspace.rect, width: 300, right: 300 };
+  const page = f.doc.createElement("div");
+  page.setAttribute("class", "flex h-full min-h-0 flex-col bg-surface");
+  page.rect = { ...workspace.rect, left: 300, width: 700 };
+  const decorative = f.doc.createElement("div");
+  decorative.setAttribute("aria-hidden", "true");
+  decorative.setAttribute("class", "_PageSurface_current_2");
+  decorative.rect = workspace.rect;
+  workspace.append(decorative, sidebar, page);
+  f.shell.append(workspace);
+  return { ...f, workspace, sidebar, page, decorative };
+}
+
+test("native feature page roots receive the main theme without decorating cached pages or the sidebar", () => {
+  const f = featurePageFixture();
+  const cached = f.doc.createElement("div");
+  cached.rect = f.page.rect;
+  cached.setAttribute("aria-hidden", "true");
+  const owned = f.doc.createElement("div");
+  owned.rect = f.page.rect;
+  owned.setAttribute("data-coskin-ui", "");
+  f.workspace.append(cached, owned);
+  assert.deepEqual(visibleMainSurfaces(f.doc), [f.page]);
+  assert.ok(featurePagePaintSources(f.doc.body).includes(f.decorative));
+  assert.ok(!featurePagePaintSources(f.doc.body).includes(cached));
+  f.shell.setAttribute("data-app-shell-page-surface", "false");
+  assert.deepEqual(visibleMainSurfaces(f.doc), []);
+  f.view.dispose();
+});
+
+test("Sites split toolbar and inset list lose their opaque shell paint while previews and controls retain theirs", () => {
+  const f = featurePageFixture();
+  const toolbar = f.doc.createElement("header");
+  toolbar.setAttribute("data-app-shell-overlay-page-header", "true");
+  toolbar.rect = { ...f.page.rect, height: 80, bottom: 120 };
+  const layout = f.doc.createElement("div");
+  layout.setAttribute("data-new-slate-layout", "true");
+  layout.rect = { ...f.page.rect, top: 120, height: 720 };
+  const list = f.doc.createElement("div");
+  list.setAttribute(
+    "class",
+    "mx-auto flex min-h-full w-full flex-1 flex-col bg-surface",
+  );
+  list.rect = {
+    left: 335,
+    top: 240,
+    width: 630,
+    height: 580,
+    right: 965,
+    bottom: 820,
+  };
+  f.page.append(toolbar, layout);
+  layout.append(list);
+  const thumbnail = f.doc.createElement("div");
+  thumbnail.setAttribute("class", "bg-surface");
+  thumbnail.rect = {
+    left: 350,
+    top: 270,
+    width: 100,
+    height: 65,
+    right: 450,
+    bottom: 335,
+  };
+  const card = f.doc.createElement("div");
+  card.setAttribute("class", "bg-surface-card");
+  card.rect = list.rect;
+  const button = f.doc.createElement("button");
+  const editor = f.doc.createElement("pre");
+  editor.setAttribute("class", "bg-surface");
+  editor.rect = list.rect;
+  const dialog = f.doc.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("class", "bg-surface");
+  dialog.rect = list.rect;
+  const embed = f.doc.createElement("webview");
+  embed.rect = list.rect;
+  list.append(thumbnail, card, button, editor, dialog, embed);
+  const expected = [f.page, f.decorative, toolbar, layout, list];
+  const protectedContent = [
+    f.sidebar,
+    thumbnail,
+    card,
+    button,
+    editor,
+    dialog,
+    embed,
+  ];
+  for (const element of [...expected, ...protectedContent])
+    element.style.setProperty("background-color", "rgb(24, 24, 24)");
+  const sources = discoverPaintSources("app.background", f.doc.body);
+  for (const element of expected) {
+    assert.equal(
+      sources.filter((source) => source.element === element).length,
+      1,
+    );
+  }
+  for (const element of protectedContent) {
+    assert.ok(!sources.some((source) => source.element === element));
+  }
+  const scope = new NativePaintScope();
+  for (const { element } of sources)
+    scope.set(element, "background-color", "transparent");
+  for (const element of expected)
+    assert.equal(
+      element.style.getPropertyValue("background-color"),
+      "transparent",
+    );
+  for (const element of protectedContent)
+    assert.equal(
+      element.style.getPropertyValue("background-color"),
+      "rgb(24, 24, 24)",
+    );
+  scope.dispose();
+  for (const element of expected)
+    assert.equal(
+      element.style.getPropertyValue("background-color"),
+      "rgb(24, 24, 24)",
+    );
+  f.view.dispose();
+});
+
+test("the code review empty state uses native page wrappers without changing code content paint", () => {
+  const f = featurePageFixture();
+  const wrapper = f.doc.createElement("div");
+  const empty = f.doc.createElement("section");
+  const code = f.doc.createElement("pre");
+  for (const element of [wrapper, empty, code]) element.rect = f.page.rect;
+  code.style.setProperty("background-color", "navy");
+  empty.append(code);
+  wrapper.append(empty);
+  f.page.append(wrapper);
+  const sources = discoverPaintSources("app.background", f.doc.body);
+  for (const element of [f.page, wrapper, empty])
+    assert.ok(sources.some((source) => source.element === element));
+  assert.ok(!sources.some((source) => source.element === code));
+  assert.equal(code.style.getPropertyValue("background-color"), "navy");
+  f.view.dispose();
+});
+
+test("delayed Sites backdrops are rediscovered while streamed review text and small thumbnails are ignored", () => {
+  const f = featurePageFixture();
+  const late = f.doc.createElement("div");
+  late.setAttribute("class", "bg-surface");
+  late.rect = {
+    left: 335,
+    top: 240,
+    width: 630,
+    height: 580,
+    right: 965,
+    bottom: 820,
+  };
+  f.page.append(late);
+  const mutation = (target, added) => ({
+    type: "childList",
+    target,
+    addedNodes: [added],
+    removedNodes: [],
+  });
+  assert.equal(mutationNeedsDiscovery([mutation(f.page, late)]), true);
+  const article = f.doc.createElement("article");
+  article.rect = f.page.rect;
+  f.page.append(article);
+  article.append(late);
+  assert.equal(mutationNeedsDiscovery([mutation(article, late)]), false);
+  const thumbnail = f.doc.createElement("div");
+  thumbnail.setAttribute("class", "bg-surface");
+  thumbnail.rect = {
+    left: 350,
+    top: 270,
+    width: 100,
+    height: 65,
+    right: 450,
+    bottom: 335,
+  };
+  f.page.append(thumbnail);
+  assert.equal(mutationNeedsDiscovery([mutation(f.page, thumbnail)]), false);
   f.view.dispose();
 });

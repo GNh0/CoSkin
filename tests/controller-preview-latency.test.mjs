@@ -74,7 +74,7 @@ function runtime({ poster = true, blockVideo = false } = {}) {
   const calls = [];
   const controller = Object.create(Controller.prototype);
   const target = { target: "app.background" };
-  const decoration = { target, serialized: "sha256:" + hash, players: new Map() };
+  const decoration = { target, serialized: "sha256:" + hash, players: new Map(), paintSurfaces: [] };
   Object.assign(controller, {
     preview: {}, pending: new Map(), assetCache: new Map(), assetPending: new Map(), decorations: new Map([["app", decoration]]),
     panel: { notify(message) { throw Error(message); } },
@@ -124,6 +124,7 @@ test("preview displays the small cached poster while the full video transfer is 
   assert.equal(poster.frames[0].image.closed, 1);
   assert.equal(media.frames[0].image.closed, 0);
   const diagnostics = controller.previewDiagnostics();
+  assert.deepEqual(diagnostics.nativePaintSurfaces, [{ target: "app.background", paintedSources: 0, unpaintedSources: 0 }]);
   assert.equal(diagnostics.recentLoads.length, 1);
   assert.equal(diagnostics.recentLoads[0].cachedPoster, true);
   assert.equal(diagnostics.recentLoads[0].state, "ready");

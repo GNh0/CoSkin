@@ -1,11 +1,15 @@
 import { nativeControlNames } from "./adapter-labels.js";
 import { discoverPaintSources } from "./adapter-paint.js";
+import { featurePageContentRoots } from "./page-surfaces.js";
 import { navigationDestinations } from "../core/navigation-targets.js";
 export function visibleMainSurfaces(document) {
   return [
-    ...document.querySelectorAll(
-      'main[data-app-shell-main-surface],main[data-app-shell-focus-area="main"],[role="main"][data-app-shell-main-surface]',
-    ),
+    ...new Set([
+      ...featurePageContentRoots(document),
+      ...document.querySelectorAll(
+        'main[data-app-shell-main-surface],main[data-app-shell-focus-area="main"],[role="main"][data-app-shell-main-surface]',
+      ),
+    ]),
   ].filter((element) => {
     const bounds = element.getBoundingClientRect();
     return (

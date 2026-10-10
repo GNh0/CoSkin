@@ -348,6 +348,11 @@ export class Controller {
         "data-project-id",
         "data-state",
         "data-app-shell-main-surface",
+        "data-app-shell-frame",
+        "data-app-shell-page-surface",
+        "data-app-shell-workspace-row",
+        "data-new-slate-layout",
+        "data-app-shell-overlay-page-header",
         "data-app-shell-focus-area",
         "data-codex-cloud-computer",
         "data-dot-computer-preview",
@@ -620,6 +625,22 @@ export class Controller {
       lastPreviewAction: this.lastPreviewAction ? { ...this.lastPreviewAction } : null,
       lastBackgroundToggle: this.backgroundView?.lastToggle ? { ...this.backgroundView.lastToggle } : null,
       backgroundView: this.backgroundView?.diagnostics() ?? null,
+      nativePaintSurfaces: [...this.decorations.values()]
+        .filter((decoration) =>
+          ["app.background", "main.surface"].includes(decoration.target.target),
+        )
+        .map((decoration) => ({
+          target: decoration.target.target,
+          paintedSources: decoration.paintSurfaces.length,
+          unpaintedSources: decoration.paintSurfaces.filter(
+            (source) =>
+              !source.chromeHeader &&
+              !source.summaryHeader &&
+              !source.panelBackdrop &&
+              source.element.style.getPropertyValue("background-color") !==
+                "transparent",
+          ).length,
+        })),
     };
   }
   renderMediaTargets(hash) {

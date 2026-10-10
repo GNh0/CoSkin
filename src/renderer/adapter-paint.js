@@ -1,3 +1,8 @@
+import {
+  featurePageContentRoots,
+  featurePagePaintSources,
+} from "./page-surfaces.js";
+
 // Code-owned paint boundaries. External webviews and editor content are excluded.
 const composerBodySelector =
   "[data-composer-surface-variant][data-composer-layout],[data-composer-body]";
@@ -59,10 +64,12 @@ export function shellPaintMutationNeedsDiscovery(record) {
 // embedded computer/browser surfaces keep their native paint.
 export function structuralShellPaintSources(root) {
   const result = new Set();
-  for (const anchor of [...root.querySelectorAll(shellAnchorSelector)].slice(
-    0,
-    64,
-  )) {
+  for (const anchor of [
+    ...new Set([
+      ...root.querySelectorAll(shellAnchorSelector),
+      ...featurePageContentRoots(root),
+    ]),
+  ].slice(0, 64)) {
     if (!anchor.isConnected || anchor.closest(contentBoundarySelector))
       continue;
     const bounds = anchor.getBoundingClientRect();
@@ -225,8 +232,14 @@ export function discoverPaintSources(target, root, retained = new Map()) {
   }
   if (!composer) {
     const seen = new Set(sources.map(({ element }) => element));
-    for (const element of structuralShellPaintSources(root))
-      if (!seen.has(element)) sources.push({ element, clearImage: false });
+    for (const element of [
+      ...structuralShellPaintSources(root),
+      ...featurePagePaintSources(root),
+    ])
+      if (!seen.has(element)) {
+        seen.add(element);
+        sources.push({ element, clearImage: false });
+      }
   }
   if (target === "app.background")
     for (const element of root.querySelectorAll(
