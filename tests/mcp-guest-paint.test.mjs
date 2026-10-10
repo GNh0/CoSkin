@@ -238,7 +238,7 @@ test("PR 선택 전과 상세 화면의 여러 바탕을 비우고 읽기 받침
       );
     assert.equal(
       f.inner.documentElement.style.getPropertyValue("background-color"),
-      "rgba(12, 18, 28, 0.76)",
+      "rgba(12, 18, 28, 0.7)",
     );
     for (const el of [f.button, f.card, f.editor])
       assert.equal(el.style.getPropertyValue("background-color"), "");

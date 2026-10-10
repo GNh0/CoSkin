@@ -1,10 +1,10 @@
 // Code-owned reading paint; themes cannot supply guest selectors or scripts.
 export const MCP_APP_READING_PAINT = Object.freeze({
   rgb: [12, 18, 28],
-  opacity: 0.76,
+  opacity: 0.7,
   primary: "#edf2f7",
   secondary: "#d1dce8",
-  tertiary: "#b4c1d1",
+  tertiary: "#c9d4e2",
 });
 
 // Serialized into a verified native MCP guest. Keep the function self-contained.
