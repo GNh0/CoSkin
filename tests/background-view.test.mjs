@@ -221,6 +221,31 @@ function fixture() {
     view,
   };
 }
+test("an unchanged background button does not recreate its text or rewrite accessibility state on every render", () => {
+  const f = fixture();
+  f.view.refresh();
+  let writes = 0;
+  for (const key of ["textContent", "title", "disabled"]) {
+    let current = f.view.button[key];
+    Object.defineProperty(f.view.button, key, {
+      get: () => current,
+      set: (value) => {
+        current = value;
+        writes++;
+      },
+      configurable: true,
+    });
+  }
+  const setAttribute = f.view.button.setAttribute.bind(f.view.button);
+  f.view.button.setAttribute = (...args) => {
+    writes++;
+    setAttribute(...args);
+  };
+  f.view.refresh();
+  f.view.refresh();
+  assert.equal(writes, 0);
+  f.view.dispose();
+});
 test("background-only keeps native controls and reuses the player; Esc restores draft, scroll, focus and original paint", () => {
   const f = fixture();
   f.foreground.style.setProperty("visibility", "visible", "important");

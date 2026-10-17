@@ -1,7 +1,15 @@
+import { featurePagePaintSources } from "./page-surfaces.js";
+import { defaultCompatibility } from "./app-compatibility.js";
 import {
-  featurePageContentRoots,
-  featurePagePaintSources,
-} from "./page-surfaces.js";
+  ComposerMaskStrategy,
+  PseudoBackdropStrategy,
+  ShellSurfaceStrategy,
+  discoveryContext,
+  paintBoundarySelector,
+} from "./surface-discovery.js";
+const shellStrategy = new ShellSurfaceStrategy();
+const pseudoStrategy = new PseudoBackdropStrategy();
+const maskStrategy = new ComposerMaskStrategy();
 
 // Code-owned paint boundaries. External webviews and editor content are excluded.
 const composerBodySelector =
@@ -23,10 +31,7 @@ const shellAnchorSelector =
   paneShellSelector;
 const computerSurfaceSelector =
   "[data-codex-cloud-computer],[data-dot-computer-preview]";
-const contentBoundarySelector =
-  protectedFooterSelector +
-  ',[data-message-id],[data-message-author-role],article,pre,canvas,video,input,textarea,[contenteditable="true"],.monaco-editor,.cm-editor,[data-summary-panel-variant],' +
-  computerSurfaceSelector;
+const contentBoundarySelector = paintBoundarySelector;
 
 function coversShell(element, bounds) {
   const rect = element.getBoundingClientRect();
@@ -60,33 +65,15 @@ export function shellPaintMutationNeedsDiscovery(record) {
 }
 
 // New pages can add opaque structural wrappers without a page-specific route.
-// Peel one full-area shell branch per pane. Message cards, editor content and
+// Follow bounded full-area shell branches per pane. Message cards, editor content and
 // embedded computer/browser surfaces keep their native paint.
-export function structuralShellPaintSources(root) {
-  const result = new Set();
-  for (const anchor of [
-    ...new Set([
-      ...root.querySelectorAll(shellAnchorSelector),
-      ...featurePageContentRoots(root),
-    ]),
-  ].slice(0, 64)) {
-    if (!anchor.isConnected || anchor.closest(contentBoundarySelector))
-      continue;
-    const bounds = anchor.getBoundingClientRect();
-    if (bounds.width < 180 || bounds.height < 180) continue;
-    result.add(anchor);
-    let branch = anchor;
-    for (let depth = 0; depth < 16; depth++) {
-      const candidates = [...branch.children].filter((element) => {
-        if (!element.isConnected || element.closest(contentBoundarySelector))
-          return false;
-        return coversShell(element, bounds);
-      });
-      if (candidates.length !== 1) break;
-      branch = candidates[0];
-      result.add(branch);
-    }
-  }
+export function structuralShellPaintSources(
+  root,
+  context = discoveryContext(root),
+) {
+  const result = new Set(
+    shellStrategy.discover(context).map((source) => source.element),
+  );
   // A computer tab can split into overlapping full-area shell branches. The
   // unique-child walk deliberately stops there. Follow the known computer
   // surface's ancestors instead, never its preview or controls, and stay
@@ -141,7 +128,14 @@ function solidComposerBackdrop(element) {
   );
 }
 
-export function discoverPaintSources(target, root, retained = new Map()) {
+export function discoverPaintSources(
+  target,
+  root,
+  retained = new Map(),
+  profile = defaultCompatibility,
+  snapshot,
+) {
+  const context = discoveryContext(root, retained, profile, snapshot);
   if (target === "summary.surface")
     return [...root.querySelectorAll("header")]
       .filter(
@@ -159,7 +153,7 @@ export function discoverPaintSources(target, root, retained = new Map()) {
       "," +
       footerSelector +
       (target === "app.background" ? "," + threadFooterSelector : "");
-  for (const element of root.querySelectorAll(selector)) {
+  for (const element of context.snapshot.query(root, selector)) {
     if (
       !element.isConnected ||
       element.closest(
@@ -233,7 +227,7 @@ export function discoverPaintSources(target, root, retained = new Map()) {
   if (!composer) {
     const seen = new Set(sources.map(({ element }) => element));
     for (const element of [
-      ...structuralShellPaintSources(root),
+      ...structuralShellPaintSources(root, context),
       ...featurePagePaintSources(root),
     ])
       if (!seen.has(element)) {
@@ -254,5 +248,25 @@ export function discoverPaintSources(target, root, retained = new Map()) {
       if (rect.width > 0 && rect.height > 0)
         sources.push({ element, clearImage: false, chromeHeader: true });
     }
-  return sources;
+  const plans = new Map(sources.map((source) => [source.element, source]));
+  if (!composer)
+    for (const source of maskStrategy.discover(context, nativeComposerFooter)) {
+      if (target !== "app.background" && !source.clearImage) continue;
+      const old = plans.get(source.element);
+      plans.set(source.element, {
+        ...old,
+        ...source,
+        clearImage: !!(old?.clearImage || source.clearImage),
+      });
+    }
+  for (const source of plans.values())
+    source.pseudoBackdrops = pseudoStrategy.discover(source.element, context);
+  if (!composer)
+    for (const source of pseudoStrategy.discoverPaneBackdrops(context))
+      if (!plans.has(source.element)) plans.set(source.element, source);
+  return [...plans.values()].filter(
+    (source) =>
+      !profile.protect.length ||
+      !source.element.closest(profile.protect.join(",")),
+  );
 }

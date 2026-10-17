@@ -29,6 +29,7 @@ let forcedProtocolFailures = 0, forcedProtocolMessage = 'Could not find object w
 let secondWindow = false, receivedSummaries = 0;
 let secondRefresh = 'deferred', refreshCount = 0;
 let windowDelay = 0, callDelay = 0, preparingWindow = false;
+let compatibilityDeliveries = 0;
 const rendererContext = vm.createContext({window: {
   __fixtureWait(key, value) {
     if (waits.has(key)) throw Error('Duplicate fixture binding');
@@ -72,6 +73,8 @@ start(input, output, () => {
       if (id !== 1) throw Error('Unknown window');
       if (method === 'Runtime.evaluate') {
         const expression = parameters.expression;
+        if (expression === 'fixture-compatibility-count') return {result: {value: compatibilityDeliveries}};
+        if (expression.startsWith('window.__coskinCompatibilityHotfix=')) { compatibilityDeliveries++; return {result: {value: {applied: true}}}; }
         if (expression.startsWith('fixture-refresh-second:')) { secondRefresh = expression.split(':')[1]; return {result: {value: true}}; }
         if (expression === 'fixture-refresh-count') return {result: {value: refreshCount}};
         if (expression === 'window.__coskin?.refreshDecorations()') { refreshCount++; return {result: {value: true}}; }

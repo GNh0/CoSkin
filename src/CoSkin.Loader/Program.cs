@@ -44,20 +44,33 @@ internal static class Program
                 return 0;
             }
             await using var instance = new InstanceChannel(store);
-            var launchRequest = new JsonObject { ["op"] = options.Command == LaunchCommand.Quit ? "quit" : options.Command == LaunchCommand.Import ? "import" : options.Command == LaunchCommand.Coupled ? "launch" : "open", ["port"] = options.Port };
+            var compatibility = new AppCompatibilityHost(store);
+            var launchOperation = options.Command switch {
+                LaunchCommand.Quit => "quit", LaunchCommand.Import => "import", LaunchCommand.Coupled => "launch",
+                LaunchCommand.CompatibilityHotfix => "compatibility-hotfix", LaunchCommand.CompatibilityRollback => "compatibility-rollback", _ => "open"
+            };
+            var launchRequest = new JsonObject { ["op"] = launchOperation, ["port"] = options.Port };
             if (options.CodexProcess is not null) launchRequest["codexPid"] = options.CodexProcess;
             if (options.ImportPath is not null)
                 launchRequest["path"] = options.ImportPath;
+            if (options.CompatibilityPath is not null)
+                launchRequest["path"] = options.CompatibilityPath;
             if (!instance.IsOwner)
             {
                 using var deadline = new CancellationTokenSource(InstanceChannel.CommandTimeout(launchRequest) + TimeSpan.FromSeconds(5));
                 var reply = await instance.Send(launchRequest, deadline.Token);
                 if (reply["ok"]?.GetValue<bool>() != true)
                     throw new TrayActionException(reply["code"]?.GetValue<string>() ?? "startup");
-                Console.WriteLine(reply["deferred"]?.GetValue<bool>() == true ? "편집 상태를 보존했습니다. 가져온 테마는 목록에서 확인할 수 있습니다." : "기존 CoSkin 창으로 요청을 전달했습니다.");
+                Console.WriteLine(options.Command is LaunchCommand.CompatibilityHotfix or LaunchCommand.CompatibilityRollback ? reply.ToJsonString() : reply["deferred"]?.GetValue<bool>() == true ? "편집 상태를 보존했습니다. 가져온 테마는 목록에서 확인할 수 있습니다." : "기존 CoSkin 창으로 요청을 전달했습니다.");
                 return 0;
             }
             if (options.Command == LaunchCommand.Quit) return 0;
+            if (options.Command is LaunchCommand.CompatibilityHotfix or LaunchCommand.CompatibilityRollback)
+            {
+                var result = await compatibility.Apply(options.CompatibilityPath, options.Command == LaunchCommand.CompatibilityRollback, []);
+                Console.WriteLine(result.ToJsonString());
+                return 0;
+            }
             var port = options.Port?.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var number = 0;
             if (port is not null && (!int.TryParse(port, out number) || number < 1024 || number > 65535))
@@ -126,7 +139,7 @@ internal static class Program
                     ["maxConnectedWindows"] = preferences.MaxConnectedWindows, ["maxPlayingWindows"] = preferences.MaxPlayingWindows,
                     ["playingWindows"] = lastPlaying.Count(pair => pair.Value), ["playbackLimitDeferred"] = lastPlaying.Count(pair => pair.Value) > preferences.MaxPlayingWindows,
                     ["waitingWindows"] = Math.Max(0, discoveredWindows - sessions.Count), ["connectionLimitDeferred"] = sessions.Count > preferences.MaxConnectedWindows };
-            }, () => { _ = Task.Run(async () => { await Task.Delay(250); stop.Cancel(); }); }));
+            }, () => { _ = Task.Run(async () => { await Task.Delay(250); stop.Cancel(); }); }, compatibility));
             var initialLaunch = await ResidentLaunch.Try(options.Command == LaunchCommand.Coupled, library.Preferences.Read(), async () => { await LaunchOrAttach(); return number; });
             if (initialLaunch.Port is int launchedPort)
             {
@@ -339,6 +352,7 @@ internal static class Program
                                 await cdp.Evaluate("window.__coskinNativeMotionPaused=true;window.__coskinNativeSuspended=true;window.__coskin?.pauseMotion(true);window.__coskin?.suspend(true);window.__coskinHostVersion=" + System.Text.Json.JsonSerializer.Serialize(verifiedAppVersion) + ";window.__coskinEngineVersion=" + System.Text.Json.JsonSerializer.Serialize(ProductVersion.Display.Split('+')[0]));
                                 lastPlaying[id] = false;
                                 await cdp.Evaluate("window.__coskinSessionId=" + System.Text.Json.JsonSerializer.Serialize(sessionId) + ";if(window.__coskin)window.__coskin.sessionId=window.__coskinSessionId");
+                                await cdp.Evaluate("window.__coskinCompatibilityHotfix=" + (compatibility.Current?.ToJsonString() ?? "null"));
                                 var appLanguage = (await cdp.Evaluate("document.documentElement.lang || navigator.language"))?.GetValue<string>();
                                 await library.Handle(new JsonObject { ["op"] = "runtime-locale", ["locale"] = UiLocale.Normalize(appLanguage) }, _ => Task.CompletedTask, (_, _) => Task.CompletedTask);
                             }
@@ -358,6 +372,8 @@ internal static class Program
                             }
                             if (newlyConnected || needsInjection)
                                 DiagnosticLog.Record("renderer-ready", elapsedMs: rendererClock.ElapsedMilliseconds, reason: "id=" + id + ";page=" + (CodexPageContract.IsDetached(pageUrl) ? "detached" : "main"));
+                            rendererStage = "compatibility";
+                            await compatibility.Synchronize(cdp);
                             rendererStage = "heartbeat";
                             await cdp.Evaluate("window.__coskin?.heartbeat()", TimeSpan.FromSeconds(2));
                             rendererStage = "pending-response";
@@ -508,7 +524,7 @@ internal static class Program
             return 1;
         }
     }
-    private static async Task<JsonObject> ExternalRequest(JsonObject command, int port, Library library, Func<Cdp[]> windows, CancellationToken cancellationToken, Func<Task>? launch = null, Func<int, Task>? requestPort = null, Func<JsonObject>? connectionStatus = null, Action? quit = null)
+    private static async Task<JsonObject> ExternalRequest(JsonObject command, int port, Library library, Func<Cdp[]> windows, CancellationToken cancellationToken, Func<Task>? launch = null, Func<int, Task>? requestPort = null, Func<JsonObject>? connectionStatus = null, Action? quit = null, AppCompatibilityHost? compatibility = null)
     {
         var showLibrary = ExternalImportOptions.ShowLibrary(command);
         if (command["codexPid"] is not null && connectionStatus is not null)
@@ -529,6 +545,11 @@ internal static class Program
         if (command["port"] is not null && command["port"]!.GetValue<int>() != port)
             throw new InvalidDataException("이 저장소는 다른 Codex 창에 연결되어 있습니다.");
         var operation = JsonContract.String(command, "op");
+        if (operation is "compatibility-hotfix" or "compatibility-rollback")
+        {
+            if (compatibility is null) throw new InvalidDataException("앱 호환 핫픽스를 지원하지 않는 호스트입니다.");
+            return await compatibility.Apply(command["path"]?.GetValue<string>(), operation == "compatibility-rollback", windows(), cancellationToken);
+        }
         if (operation == "quit" && quit is not null)
         {
             foreach (var window in windows()) await window.Evaluate("window.__coskin?.persistDraftForExit()");
@@ -538,6 +559,17 @@ internal static class Program
         if (operation == "health")
         {
             var health = connectionStatus?.Invoke() ?? new JsonObject();
+            health["compatibility"] = compatibility?.Status();
+            if (command["compatibilityDiagnostics"]?.GetValue<bool>() == true)
+            {
+                var policies = new JsonArray();
+                foreach (var window in windows())
+                    try {
+                        policies.Add(new JsonObject { ["rendererId"] = window.RendererId,
+                            ["compatibility"] = (await window.Evaluate("window.__coskin?.compatibilityDiagnostics?.() ?? {legacy:true,recentRenders:window.__coskin?.renderTimings?.slice(-8) ?? []}", TimeSpan.FromSeconds(2)))?.DeepClone() });
+                    } catch (Exception error) { policies.Add(new JsonObject { ["rendererId"] = window.RendererId, ["error"] = Failure.Describe(error).Code }); }
+                health["compatibilityDiagnostics"] = policies;
+            }
             if (command["previewDiagnostics"]?.GetValue<bool>() == true)
             {
                 var diagnostics = new JsonArray();

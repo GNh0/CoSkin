@@ -2,6 +2,9 @@ import { nativeControlNames } from "./adapter-labels.js";
 import { discoverPaintSources } from "./adapter-paint.js";
 import { featurePageContentRoots } from "./page-surfaces.js";
 import { navigationDestinations } from "../core/navigation-targets.js";
+import { AppCompatibility } from "./app-compatibility.js";
+import { PaintDiscoverySession } from "./surface-discovery.js";
+import { discoverMessageSurfaces } from "./component-discovery.js";
 export function visibleMainSurfaces(document) {
   return [
     ...new Set([
@@ -40,12 +43,15 @@ export function visibleComposerSurfaces(document) {
 // Discover supported DOM markers at runtime. Themes cannot supply selectors;
 // the host still verifies the signed original application and page identity.
 export class CodexAdapter {
-  constructor(document, version = "unknown") {
+  constructor(document, version = "unknown", hotfix = null) {
     this.document = document;
     this.version = version;
+    this.compatibility = new AppCompatibility(version, hotfix);
+    this.paintDiscovery = new PaintDiscoverySession();
     this.supportedTargets = [
       "app.background",
       "main.surface",
+      "message.surface",
       "summary.surface",
       "sidebar.surface",
       "navigation.bar",
@@ -83,7 +89,14 @@ export class CodexAdapter {
     const d = this.document;
     const result = [];
     const add = (target, el, item = null, context = {}) => {
-      if (el && !el.closest("[data-coskin-ui]"))
+      if (
+        el &&
+        !el.closest("[data-coskin-ui]") &&
+        !(
+          this.compatibility.profile.protect.length &&
+          el.closest(this.compatibility.profile.protect.join(","))
+        )
+      )
         result.push({
           target,
           el,
@@ -95,12 +108,33 @@ export class CodexAdapter {
             "composer.surface",
             "summary.surface",
           ].includes(target)
-            ? (retained) => discoverPaintSources(target, el, retained)
+            ? (retained) =>
+                this.paintDiscovery.plan(el, target, () =>
+                  discoverPaintSources(
+                    target,
+                    el,
+                    retained,
+                    this.compatibility.profile,
+                    this.paintDiscovery.snapshot,
+                  ),
+                )
             : undefined,
         });
     };
     add("app.background", d.querySelector("#root"));
     for (const main of visibleMainSurfaces(d)) add("main.surface", main);
+    this.messageViewportActive = !!d.querySelector(
+      [
+        ".messaging-root.messaging-embedded",
+        ...this.compatibility.profile.messageAnchors,
+      ].join(","),
+    );
+    for (const message of discoverMessageSurfaces(
+      d,
+      this.compatibility.profile,
+      this.paintDiscovery.snapshot,
+    ))
+      add("message.surface", message);
     const sidebar = d.querySelector(
       'aside[data-app-shell-left-panel-appearance="default"]',
     );
@@ -120,17 +154,23 @@ export class CodexAdapter {
     this.navigation = candidates.length === 1 ? candidates[0] : null;
     add("navigation.bar", this.navigation);
     for (const [destination, target] of navigationDestinations) {
-      const buttons = [...d.querySelectorAll(
-        `button[data-sidebar-destination="builtin:${destination}"],[role="menuitem"][data-sidebar-destination="builtin:${destination}"]`,
-      )].filter((element) => {
+      const buttons = [
+        ...d.querySelectorAll(
+          `button[data-sidebar-destination="builtin:${destination}"],[role="menuitem"][data-sidebar-destination="builtin:${destination}"]`,
+        ),
+      ].filter((element) => {
         const bounds = element.getBoundingClientRect();
-        return bounds.width > 0 && bounds.height > 0 &&
-          !element.closest('[hidden],[aria-hidden="true"],[data-coskin-ui]');
+        return (
+          bounds.width > 0 &&
+          bounds.height > 0 &&
+          !element.closest('[hidden],[aria-hidden="true"],[data-coskin-ui]')
+        );
       });
       if (buttons.length === 1) add(target, buttons[0]);
     }
+    const nativeButtons = [...d.querySelectorAll("button")];
     const named = (names) =>
-      [...d.querySelectorAll("button")]
+      nativeButtons
         .filter(
           (b) =>
             names.includes(b.getAttribute("aria-label")) ||

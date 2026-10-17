@@ -23,7 +23,7 @@
 
 CoSkinを先に起動するとトレイでCodexを待機します。デスクトップの**CoSkin**で単独起動するか、スタートメニューの**Codex + CoSkin**で両方を起動できます。開発ツールは不要です。
 
-**Windows x64**で同じWindows権限を使用してください。原本の署名と実際の接続機能を確認します。本書の機能と画面は**CoSkin 0.1.18を基にした現在のmainソース**が基準です。[対応環境](docs/support-matrix.md)もご確認ください。
+**Windows x64**で同じWindows権限を使用してください。原本の署名と実際の接続機能を確認します。現在のソースは**CoSkin 0.1.19**です。画面例のバージョンは[素材情報](docs/media/current/README.md)、独立した画面互換ホットフィックスは[互換性の設計](docs/app-compatibility.md)を参照してください。[対応環境](docs/support-matrix.md)もご確認ください。
 
 ## カスタマイズできること
 

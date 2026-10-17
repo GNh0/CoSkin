@@ -1,6 +1,7 @@
 import { keyframes } from "../core/engine.ts";
 import { MediaPlayer } from "./media.js";
 import { NativePaintScope } from "./native-paint.js";
+import { NativePseudoPaint } from "./pseudo-paint.js";
 import { TextPaint } from "./text-paint.js";
 import { blendColors, readableThemeColor } from "../core/theme-colors.js";
 import { containedBackgroundTop } from "./media-viewport.js";
@@ -78,6 +79,9 @@ export class Decoration {
     if (target.target === "sidebar.thread-row")
       this.threadIconLayout = new ThreadIconLayout(target.el);
     this.paintScope = new NativePaintScope();
+    this.pseudoPaint = new NativePseudoPaint(
+      target.el.ownerDocument || document,
+    );
     this.paintSources = new Map();
     this.paintSurfaces = [];
     if (target.target === "summary.surface") {
@@ -107,7 +111,7 @@ export class Decoration {
         fileTree,
       } = source;
       this.paintSources.set(element, source);
-      if (this.style?.background) {
+      if (this.style?.background && !source.pseudoOnly) {
         const paint =
           summaryHeader || chromeHeader || panelBackdrop
             ? rgba(
@@ -132,6 +136,7 @@ export class Decoration {
       }
     }
     this.paintSurfaces = [...this.paintSources.values()];
+    this.pseudoPaint?.sync(this.style?.background ? this.paintSurfaces : []);
   }
   paintChromeText(element) {
     const background = this.style?.background?.color || "#17191f";
@@ -241,6 +246,7 @@ export class Decoration {
           "important",
         );
         for (const surface of this.paintSurfaces) {
+          if (surface.pseudoOnly) continue;
           this.paintScope.set(
             surface.element,
             "background-color",
@@ -685,6 +691,7 @@ export class Decoration {
     this.textPaint = null;
   }
   restoreBackground() {
+    this.pseudoPaint?.sync([]);
     if (this.summaryStyles)
       this.target.el.removeAttribute("data-coskin-summary-paint");
     for (const surface of this.paintSurfaces) {
@@ -704,6 +711,7 @@ export class Decoration {
     this.restoreText();
     this.restoreBackground();
     this.paintScope.dispose();
+    this.pseudoPaint?.dispose();
     this.summaryStyles?.remove();
     if (this.summaryStyles)
       this.target.el.removeAttribute("data-coskin-summary-paint");

@@ -22,6 +22,7 @@ try
     Reject(() => ExternalImportOptions.ShowLibrary(new JsonObject { ["op"] = "import", ["previewDiagnostics"] = true }), "진단 옵션으로 테마 가져오기 동작을 변경하지 않음");
     Reject(() => ExternalImportOptions.ShowLibrary(new JsonObject { ["op"] = "health", ["previewDiagnostics"] = "true" }), "미리보기 진단 상태 읽기 형식 경계 유지");
     WindowCapacityTests.Run(Check);
+    AppCompatibilityTests.Run(Check, Reject, scratch);
     MediaMetadataTests.Run(Check);
     await RendererRepliesTests.Run(Check);
     await RendererReadinessTests.Run(Check);

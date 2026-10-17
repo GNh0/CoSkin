@@ -93,6 +93,7 @@ internal static class PipeTransportTests
             await CheckInvocationBudget(main, renderer, check);
             await CheckRefreshIsolation(main, renderer, check);
             await CheckWindowIsolation(main, renderer, check);
+            await CheckCompatibilityDelivery(main, renderer, check, scratch, repository);
             var pending = renderer.Evaluate("await-binding");
             await main.DisposeAsync();
             try { await pending; check(false, "연결 종료 취소"); }
@@ -106,6 +107,30 @@ internal static class PipeTransportTests
             if (!child.HasExited) { child.Kill(); await child.WaitForExitAsync(); }
             await errors;
         }
+    }
+
+    private static async Task CheckCompatibilityDelivery(Cdp main, Cdp renderer, Action<bool, string> check, string scratch, string repository)
+    {
+        var root = Path.Combine(scratch, "compatibility-delivery");
+        var host = new AppCompatibilityHost(root);
+        await Task.WhenAll(host.Synchronize(renderer), host.Synchronize(renderer));
+        check((await renderer.Evaluate("fixture-compatibility-count"))?.GetValue<int>() == 1,
+            "동시 상태 확인은 같은 창에 같은 호환 규칙을 한 번만 전달");
+        var example = Path.Combine(repository, "compatibility/codex-26.1013.json");
+        var applied = await host.Apply(example, false, [renderer]);
+        await host.Synchronize(renderer);
+        check(applied["appliedWindows"]?.GetValue<int>() == 1 && (await renderer.Evaluate("fixture-compatibility-count"))?.GetValue<int>() == 2,
+            "독립 핫픽스 적용 후 동일 정책 확인은 renderer 재평가를 생략");
+        await using var reconnected = new Cdp(main, 1);
+        await host.Synchronize(reconnected);
+        check((await renderer.Evaluate("fixture-compatibility-count"))?.GetValue<int>() == 3,
+            "재연결한 창은 기존 controller가 있어도 현재 호환 정책을 받음");
+        await host.Apply(null, true, [renderer]);
+        check(host.Current is null && (await renderer.Evaluate("fixture-compatibility-count"))?.GetValue<int>() == 4,
+            "핫픽스 되돌리기는 연결된 renderer에 기본 정책을 전달");
+        using var cancelled = new CancellationTokenSource(); cancelled.Cancel();
+        try { await host.Apply(example, false, [renderer], cancelled.Token); check(false, "취소된 핫픽스 저장 거절"); }
+        catch (OperationCanceledException) { check(host.Current is null && !File.Exists(Path.Combine(root, "app-compatibility.json")), "저장 전 취소된 핫픽스가 원본 정책을 바꾸지 않음"); }
     }
 
     private static async Task CheckInvocationBudget(Cdp main, Cdp survivor, Action<bool, string> check)

@@ -300,7 +300,10 @@ export class BackgroundView {
         this.focus.focus({ preventScroll: true });
       this.focus = null;
     }
-    this.lastToggle = { active: value, totalMs: Math.round(performance.now() - started) };
+    this.lastToggle = {
+      active: value,
+      totalMs: Math.round(performance.now() - started),
+    };
     return true;
   }
   syncNative() {
@@ -309,7 +312,11 @@ export class BackgroundView {
     this.nativeActive = active;
     // Preserve toggle order, including Esc and disposal during a pending hide.
     this.nativeTask = this.nativeTask
-      .then(() => active && this.c.disposed ? null : this.c.request("background-view", { active }))
+      .then(() =>
+        active && this.c.disposed
+          ? null
+          : this.c.request("background-view", { active }),
+      )
       .then((result) => {
         this.nativeSupported = result?.supported === true;
         this.nativeViews = result?.views ?? 0;
@@ -329,13 +336,19 @@ export class BackgroundView {
     this.lifted = null;
   }
   diagnostics() {
-    const hosts = [...document.querySelectorAll("[data-embedded-frame-host-root],webview,iframe")];
+    const hosts = [
+      ...document.querySelectorAll(
+        "[data-embedded-frame-host-root],webview,iframe",
+      ),
+    ];
     const hidden = (element) => {
       for (let node = element; node; node = node.parentElement) {
         const style = getComputedStyle(node);
         if (style.display === "none" || style.opacity === "0") return true;
       }
-      return ["hidden", "collapse"].includes(getComputedStyle(element).visibility);
+      return ["hidden", "collapse"].includes(
+        getComputedStyle(element).visibility,
+      );
     };
     return {
       active: this.active,
@@ -347,14 +360,17 @@ export class BackgroundView {
     };
   }
   refreshButton(header) {
-    this.button.textContent = appearanceText(
-      this.active ? "restore" : "backgroundOnly",
-    );
-    this.button.title =
+    const label = appearanceText(this.active ? "restore" : "backgroundOnly");
+    const title =
       appearanceText(this.active ? "restoreHelp" : "backgroundOnly") +
       " · Alt+Shift+B";
-    this.button.setAttribute("aria-pressed", String(this.active));
-    this.button.disabled = !this.available;
+    if (this.button.textContent !== label) this.button.textContent = label;
+    if (this.button.title !== title) this.button.title = title;
+    const pressed = String(this.active),
+      disabled = !this.available;
+    if (this.button.getAttribute("aria-pressed") !== pressed)
+      this.button.setAttribute("aria-pressed", pressed);
+    if (this.button.disabled !== disabled) this.button.disabled = disabled;
     const style = header && getComputedStyle(header);
     if (
       !header ||

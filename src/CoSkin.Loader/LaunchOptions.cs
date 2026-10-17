@@ -2,10 +2,10 @@ namespace CoSkin;
 
 internal enum LaunchCommand
 {
-    Connect, Coupled, Prepare, Install, Uninstall, Import, Update, Quit
+    Connect, Coupled, Prepare, Install, Uninstall, Import, Update, Quit, CompatibilityHotfix, CompatibilityRollback
 }
 
-internal sealed record LaunchOptions(LaunchCommand Command, string Store, int? Port, string? ImportPath, bool Associate, int? CodexProcess)
+internal sealed record LaunchOptions(LaunchCommand Command, string Store, int? Port, string? ImportPath, bool Associate, int? CodexProcess, string? CompatibilityPath = null)
 {
     internal static LaunchOptions Parse(string[] arguments)
     {
@@ -15,6 +15,7 @@ internal sealed record LaunchOptions(LaunchCommand Command, string Store, int? P
         int? port = null;
         int? codexProcess = null;
         string? importPath = null;
+        string? compatibilityPath = null;
         var associate = false;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (var index = 0; index < arguments.Length; index++)
@@ -67,6 +68,13 @@ internal sealed record LaunchOptions(LaunchCommand Command, string Store, int? P
                 case "--quit":
                     Select(LaunchCommand.Quit);
                     break;
+                case "--compatibility-hotfix":
+                    Select(LaunchCommand.CompatibilityHotfix);
+                    compatibilityPath = Path.GetFullPath(Value());
+                    break;
+                case "--compatibility-rollback":
+                    Select(LaunchCommand.CompatibilityRollback);
+                    break;
                 case "--codex-pid":
                     if (!int.TryParse(Value(), out var processId) || processId <= 0)
                         throw new InvalidDataException("Codex 프로세스 번호는 양수여야 합니다.");
@@ -91,6 +99,6 @@ internal sealed record LaunchOptions(LaunchCommand Command, string Store, int? P
             throw new InvalidDataException("설치 등록 명령에서는 별도 저장소를 지정할 수 없습니다.");
         if (codexProcess is not null && (port is not null || command is not (LaunchCommand.Connect or LaunchCommand.Import)))
             throw new InvalidDataException("대상 Codex 지정은 독립 연결 명령에서만 사용할 수 있습니다.");
-        return new(command, Path.TrimEndingDirectorySeparator(Path.GetFullPath(store)), port, importPath, associate, codexProcess);
+        return new(command, Path.TrimEndingDirectorySeparator(Path.GetFullPath(store)), port, importPath, associate, codexProcess, compatibilityPath);
     }
 }

@@ -17,6 +17,7 @@
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/ExternalImportOptions.cs" Link="ExternalImportOptions.cs" /></ItemGroup>
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/RendererRefresh.cs" Link="RendererRefresh.cs" /></ItemGroup>
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/BackgroundExport.cs" Link="BackgroundExport.cs" /></ItemGroup>
+ <ItemGroup><Compile Include="../../src/CoSkin.Loader/AppCompatibilityStore.cs;../../src/CoSkin.Loader/AppCompatibilityHost.cs" Link="%(Filename)%(Extension)" /></ItemGroup>
 </Project>
 
 

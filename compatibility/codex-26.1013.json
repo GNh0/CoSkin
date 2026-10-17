@@ -1,0 +1,14 @@
+{
+  "format": "coskin.app-compatibility",
+  "formatVersion": 1,
+  "id": "codex-26.1013-surface-markers",
+  "appId": "openai.codex.desktop",
+  "minAppVersion": "26.1013",
+  "maxAppVersion": "26.1013.65535.65535",
+  "anchors": [
+    { "tag": "div", "classToken": "_WorkspaceContent_etoz9_2" }
+  ],
+  "messageAnchors": [
+    { "tag": "div", "classToken": "message-bubble" }
+  ]
+}

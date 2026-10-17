@@ -31,7 +31,10 @@ import {
 import { CodexAdapter } from "./adapter.js";
 import { McpAppBackground } from "./mcp-app-background.js";
 import { Decoration } from "./layers.js";
-import { mutationNeedsDiscovery } from "./mutation-impact.js";
+import {
+  mutationNeedsDiscovery,
+  discoveryMutationOptions,
+} from "./mutation-impact.js";
 import { Panel } from "./panel.js";
 import { decodeMedia, disposeMedia } from "./media.js";
 import { ResourceQueue } from "./resource-queue.js";
@@ -125,8 +128,8 @@ export class Controller {
     validateCustomEffects(value.effects);
     this._summary = value;
   }
-  constructor(appVersion) {
-    this.adapter = new CodexAdapter(document, appVersion);
+  constructor(appVersion, hotfix = null) {
+    this.adapter = new CodexAdapter(document, appVersion, hotfix);
     this.decorations = new Map();
     this.pending = new Map();
     this.next = 0;
@@ -143,12 +146,37 @@ export class Controller {
     this.nativeSuspended = window.__coskinNativeSuspended === true;
     this.suspended = this.nativeSuspended || document.hidden;
   }
+  receiveCompatibility(hotfix) {
+    if (this.disposed) return { applied: false, reason: "disposed" };
+    this.adapter.compatibility.update(hotfix);
+    this.adapter.paintDiscovery.invalidate();
+    this.observeNativeSurfaces();
+    this.render();
+    return { applied: true, ...this.compatibilityDiagnostics() };
+  }
+  observeNativeSurfaces() {
+    this.observer?.observe(
+      document.body,
+      discoveryMutationOptions(this.adapter.compatibility.profile),
+    );
+  }
+  compatibilityDiagnostics() {
+    return {
+      policy: this.adapter.compatibility.diagnostics(),
+      discovery: this.adapter.paintDiscovery.lastStats || null,
+      recentRenders: (this.renderTimings || [])
+        .slice(-8)
+        .map((row) => ({ ...row })),
+    };
+  }
   request(op, data = {}) {
-    const cleanup = [
-      "transfer-cancel",
-      "transfer-cancel-owner",
-      "asset-media-release",
-    ].includes(op) || (op === "background-view" && data.active === false);
+    const cleanup =
+      [
+        "transfer-cancel",
+        "transfer-cancel-owner",
+        "asset-media-release",
+      ].includes(op) ||
+      (op === "background-view" && data.active === false);
     if (this.disposed && !cleanup)
       return Promise.reject(Error("연결이 종료되었습니다."));
     this.requestEpoch ??= crypto.randomUUID().replaceAll("-", "");
@@ -172,8 +200,13 @@ export class Controller {
       }
     }
     return new Promise((resolve, reject) => {
-      const timing = { op, startedAt: Date.now(), preview: !!this.preview,
-        state: "pending", clock: performance.now() };
+      const timing = {
+        op,
+        startedAt: Date.now(),
+        preview: !!this.preview,
+        state: "pending",
+        clock: performance.now(),
+      };
       this.requestTimings ??= [];
       this.requestTimings.push(timing);
       if (this.requestTimings.length > 40) this.requestTimings.shift();
@@ -188,7 +221,13 @@ export class Controller {
           reject(Error("연결 요청 시간이 초과되었습니다."));
           if (this.decorationRefreshPending) this.schedule();
         },
-        ["runtime-settings-write", "asset-storage-pick", "background-export-start", "background-export-converter-pick", "theme-export-save"].includes(op)
+        [
+          "runtime-settings-write",
+          "asset-storage-pick",
+          "background-export-start",
+          "background-export-converter-pick",
+          "theme-export-save",
+        ].includes(op)
           ? 15 * 60 * 1000
           : [
                 "asset-write",
@@ -328,49 +367,12 @@ export class Controller {
       },
     );
     this.observer = new MutationObserver((records) => {
-      if (mutationNeedsDiscovery(records)) this.schedule();
+      if (mutationNeedsDiscovery(records, this.adapter.compatibility.profile)) {
+        this.adapter.paintDiscovery.invalidate();
+        this.schedule();
+      }
     });
-    this.observer.observe(document.body, {
-      subtree: true,
-      childList: true,
-      characterData: true,
-      attributes: true,
-      attributeFilter: [
-        "hidden",
-        "aria-hidden",
-        "data-composer-surface-variant",
-        "data-composer-layout",
-        "data-composer-body",
-        "data-composer-rail",
-        "data-composer-rail-item",
-        "aria-selected",
-        "aria-current",
-        "aria-disabled",
-        "disabled",
-        "href",
-        "data-project-id",
-        "data-state",
-        "data-app-shell-main-surface",
-        "data-app-shell-frame",
-        "data-app-shell-page-surface",
-        "data-app-shell-workspace-row",
-        "data-new-slate-layout",
-        "data-app-shell-overlay-page-header",
-        "data-app-shell-focus-area",
-        "data-codex-cloud-computer",
-        "data-dot-computer-preview",
-        "data-start-screen-greeting",
-        "data-home-empty-state",
-        "data-feature",
-        "data-home-suggestion-id",
-        "aria-describedby",
-        "role",
-        "data-app-action-sidebar-thread-id",
-        "data-app-action-sidebar-thread-selected",
-        "data-app-action-sidebar-thread-active",
-        "data-app-action-sidebar-project-id",
-      ],
-    });
+    this.observeNativeSurfaces();
     this.timer = setInterval(() => {
       if (heartbeatExpired(Date.now(), this.lastHeartbeat)) this.dispose();
     }, 5000);
@@ -394,12 +396,18 @@ export class Controller {
       }
     });
     this.resizeObserver = new ResizeObserver((entries) => {
+      this.adapter.paintDiscovery.invalidate();
+      const finish = this.adapter.paintDiscovery.beginPass();
       let mainSurfaceResized = false;
-      for (const entry of entries) {
-        const decoration = this.decorations.get(entry.target);
-        if (decoration?.target.target === "main.surface")
-          mainSurfaceResized = true;
-        decoration?.position();
+      try {
+        for (const entry of entries) {
+          const decoration = this.decorations.get(entry.target);
+          if (decoration?.target.target === "main.surface")
+            mainSurfaceResized = true;
+          decoration?.position();
+        }
+      } finally {
+        finish();
       }
       // Codex keeps inactive tab mains mounted at 0×0. A tab switch can
       // change only geometry, so ordinary mutation discovery will not run.
@@ -528,7 +536,11 @@ export class Controller {
     }
     if (this.assetPending.has(hash)) return this.assetPending.get(hash);
     const started = performance.now();
-    const metric = { startedAt: Date.now(), preview: !!this.preview, state: "queued" };
+    const metric = {
+      startedAt: Date.now(),
+      preview: !!this.preview,
+      state: "queued",
+    };
     this.mediaLoadMetrics ??= [];
     this.mediaLoadMetrics.push(metric);
     if (this.mediaLoadMetrics.length > 10) this.mediaLoadMetrics.shift();
@@ -622,11 +634,16 @@ export class Controller {
       cachedMedia: this.assetCache.size,
       recentLoads: (this.mediaLoadMetrics || []).map((row) => ({ ...row })),
       recentRequests: (this.requestTimings || []).map(({ clock, ...row }) => ({
-        ...row, elapsedMs: row.elapsedMs ?? Math.round(performance.now() - clock),
+        ...row,
+        elapsedMs: row.elapsedMs ?? Math.round(performance.now() - clock),
       })),
       recentRenders: (this.renderTimings || []).map((row) => ({ ...row })),
-      lastPreviewAction: this.lastPreviewAction ? { ...this.lastPreviewAction } : null,
-      lastBackgroundToggle: this.backgroundView?.lastToggle ? { ...this.backgroundView.lastToggle } : null,
+      lastPreviewAction: this.lastPreviewAction
+        ? { ...this.lastPreviewAction }
+        : null,
+      lastBackgroundToggle: this.backgroundView?.lastToggle
+        ? { ...this.backgroundView.lastToggle }
+        : null,
       backgroundView: this.backgroundView?.diagnostics() ?? null,
       mcpAppBackground: this.mcpAppBackground?.diagnostics() ?? null,
       nativePaintSurfaces: [...this.decorations.values()]
@@ -659,7 +676,9 @@ export class Controller {
     const poster = this.assetCache.get(key);
     if (poster && this.assetCache.has(hash)) {
       const active = [...this.decorations.values()].some((decoration) =>
-        [...decoration.players.values()].some((player) => player.media === poster),
+        [...decoration.players.values()].some(
+          (player) => player.media === poster,
+        ),
       );
       if (!active) {
         this.assetCache.delete(key);
@@ -878,6 +897,14 @@ export class Controller {
     }
   }
   render(subset = null, partial = false) {
+    const finish = this.adapter.paintDiscovery?.beginPass();
+    try {
+      return this.renderPass(subset, partial);
+    } finally {
+      finish?.();
+    }
+  }
+  renderPass(subset = null, partial = false) {
     if (this.scrolling) {
       this.scrollRenderPending = true;
       return;
@@ -1039,12 +1066,15 @@ export class Controller {
       }
     this.mcpAppBackground?.refresh(
       !!(this.summary.enabled || this.preview) &&
-        [...this.decorations.values()].some((decoration) =>
-          decoration.target.target === "app.background" &&
-          !!decoration.style?.background && !decoration.closing,
+        [...this.decorations.values()].some(
+          (decoration) =>
+            decoration.target.target === "app.background" &&
+            !!decoration.style?.background &&
+            !decoration.closing,
         ),
     );
-    const decorationsMs = Math.round(performance.now() - renderStarted) - discoveryMs;
+    const decorationsMs =
+      Math.round(performance.now() - renderStarted) - discoveryMs;
     const releaseStarted = performance.now();
     this.releaseUnusedMedia();
     const mediaReleaseMs = Math.round(performance.now() - releaseStarted);
@@ -1059,10 +1089,19 @@ export class Controller {
     const backgroundStarted = performance.now();
     this.backgroundView?.refresh();
     this.renderTimings ??= [];
-    this.renderTimings.push({ startedAt: Date.now(), preview: !!this.preview, partial,
-      targets: targets.length, discoveryMs, decorationsMs, mediaReleaseMs, entryMs,
-      greetingMs, backgroundMs: Math.round(performance.now() - backgroundStarted),
-      totalMs: Math.round(performance.now() - renderStarted) });
+    this.renderTimings.push({
+      startedAt: Date.now(),
+      preview: !!this.preview,
+      partial,
+      targets: targets.length,
+      discoveryMs,
+      decorationsMs,
+      mediaReleaseMs,
+      entryMs,
+      greetingMs,
+      backgroundMs: Math.round(performance.now() - backgroundStarted),
+      totalMs: Math.round(performance.now() - renderStarted),
+    });
     if (this.renderTimings.length > 10) this.renderTimings.shift();
   }
   removeDecoration(element) {
@@ -1104,6 +1143,8 @@ export class Controller {
         decoration.setScrollPaused(false);
       if (this.scrollRenderPending) {
         this.scrollRenderPending = false;
+        this.render();
+      } else if (this.adapter?.messageViewportActive) {
         this.render();
       }
       if (this.replay) this.armReplay(this.replayRemaining);
@@ -1191,6 +1232,8 @@ export class Controller {
     this.resizeObserver?.disconnect();
     this.events?.abort();
     this.observer?.disconnect();
+    this.adapter.compatibility?.dispose();
+    this.adapter.paintDiscovery?.dispose();
     this.localeObserver?.dispose();
     this.backgroundView?.dispose();
     const mcpCleanup = this.mcpAppBackground?.dispose();

@@ -3,12 +3,17 @@ import { Controller, validateDocument, decodeImage } from "./controller.js";
 import { decodeVideoURL, decodeMedia, disposeMedia } from "./media.js";
 import { fetchAssetSource, canUseNativeAssetURLs } from "./media-source.js";
 import { isVideoMime } from "../core/media-limits.js";
+import { validateCompatibilityHotfix } from "./app-compatibility.js";
 window.__coskinReadyState = "pending";
 window.__coskinReady = (async () => {
   if (window.__coskin) return window.__coskin.status();
-  const controller = new Controller(window.__coskinHostVersion);
+  const controller = new Controller(
+    window.__coskinHostVersion,
+    window.__coskinCompatibilityHotfix || null,
+  );
   window.__coskin = controller;
   window.__coskinValidate = validateDocument;
+  window.__coskinValidateCompatibility = validateCompatibilityHotfix;
   window.__coskinDirectMediaAvailable = canUseNativeAssetURLs();
   window.__coskinDecode = async (transfer, mime) =>
     decodeImage(

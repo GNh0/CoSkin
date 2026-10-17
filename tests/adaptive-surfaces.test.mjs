@@ -1,0 +1,288 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { fixture } from "./paint-fixture.mjs";
+import { AppCompatibility } from "../src/renderer/app-compatibility.js";
+
+const full = (api, tag = "div", attributes = {}, computed = {}) =>
+  new api.Element(tag, attributes, computed, { ...api.main.rect });
+test("native Dot message roles use existing theme paint, skip cached history and restore their original cards", () => {
+  const api = fixture();
+  const messages = full(api, "div", {
+    class: "messaging-root messaging-embedded",
+  });
+  api.main.append(messages);
+  const bubble = full(api, "div", { class: "message-bubble" });
+  bubble.style.setProperty("background-color", "rgb(42, 42, 42)");
+  const offscreen = full(api, "div", { class: "message-bubble" });
+  offscreen.rect = { ...offscreen.rect, y: -3000, height: 600 };
+  messages.append(bubble, offscreen);
+  const nested = full(api, "div", { class: "message-bubble" });
+  api.popover.append(nested);
+  assert.deepEqual([...api.discoverMessageSurfaces(api.document)], [bubble]);
+  const decoration = api.decorate("message.surface", bubble);
+  decoration.set({ background: { color: "#101727", opacity: 0.83 } });
+  assert.equal(
+    bubble.style.getPropertyValue("background-color"),
+    "transparent",
+  );
+  decoration.dispose();
+  assert.equal(
+    bubble.style.getPropertyValue("background-color"),
+    "rgb(42, 42, 42)",
+  );
+  offscreen.rect = { ...api.main.rect };
+  assert.ok(api.discoverMessageSurfaces(api.document).includes(offscreen));
+});
+test("a data-only message hotfix maps new native cards and protects excluded subtrees", () => {
+  const api = fixture();
+  const candidate = full(api, "div", { class: "new-native-card" });
+  api.main.append(candidate);
+  const input = {
+    format: "coskin.app-compatibility",
+    formatVersion: 1,
+    id: "message-marker",
+    appId: "openai.codex.desktop",
+    minAppVersion: "26.1013",
+    maxAppVersion: "26.1013.65535.65535",
+    messageAnchors: [{ classToken: "new-native-card" }],
+    protect: [{ attribute: "data-preserve-card" }],
+  };
+  const policy = new AppCompatibility("26.1013.4894.0", input);
+  assert.ok(
+    api
+      .discoverMessageSurfaces(api.document, policy.profile)
+      .includes(candidate),
+  );
+  candidate.setAttribute("data-preserve-card", "");
+  assert.equal(
+    api.discoverMessageSurfaces(api.document, policy.profile).length,
+    0,
+  );
+});
+test("hotfix protection also excludes legacy shell selectors from paint plans", () => {
+  const api = fixture();
+  const preserved = full(api, "div", {
+    "data-app-shell-compact-page-gutter": "true",
+    "data-native-preserve": "true",
+  });
+  api.main.append(preserved);
+  const profile = {
+    ...api.defaultCompatibility,
+    protect: ['[data-native-preserve="true"]'],
+  };
+  assert.ok(
+    !api
+      .sources("app.background", new Map(), profile)
+      .some((source) => source.element === preserved),
+  );
+});
+test("renamed, overlapping native pane wrappers are discovered while hidden overlays and message cards remain intact", () => {
+  const api = fixture(),
+    outer = full(api, "div", { class: "future-native-wrapper" }),
+    inner = full(api),
+    overlay = full(api, "div", {}, { opacity: "0" }),
+    message = full(api, "div", { class: "message-bubble" });
+  api.main.append(outer, overlay);
+  outer.append(inner);
+  inner.append(message);
+  const elements = api.sources().map((s) => s.element);
+  assert.ok(elements.includes(outer));
+  assert.ok(elements.includes(inner));
+  assert.ok(!elements.includes(overlay));
+  assert.ok(!elements.includes(message));
+});
+test("full-pane empty pseudo backgrounds share ownership and restore without leaving style sheets after the last decoration", () => {
+  const api = fixture();
+  api.main.pseudos = {
+    "::before": {
+      content: '""',
+      position: "absolute",
+      pointerEvents: "none",
+      width: String(api.main.rect.width),
+      height: String(api.main.rect.height),
+      backgroundColor: "rgb(24, 24, 24)",
+    },
+  };
+  const app = api.decorate(),
+    main = api.decorate("main.surface", api.main);
+  app.set({ background: { color: "#101727", opacity: 0.6 } });
+  main.set({ background: { color: "#101727", opacity: 0.2 } });
+  assert.equal(
+    api.main.style.getPropertyValue("--coskin-native-before-background"),
+    "transparent",
+  );
+  assert.equal(api.document.head.children.length, 1);
+  app.dispose();
+  assert.equal(
+    api.main.style.getPropertyValue("--coskin-native-before-background"),
+    "transparent",
+  );
+  main.dispose();
+  assert.equal(
+    api.main.style.getPropertyValue("--coskin-native-before-background"),
+    "",
+  );
+  assert.equal(api.document.head.children.length, 0);
+});
+test("pseudo icons, text-bearing pseudo content, interactive overlays and embedded content do not become page paint", () => {
+  for (const mutation of [
+    (s) => (s.width = "16"),
+    (s) => (s.content = '"status"'),
+    (s) => (s.pointerEvents = "auto"),
+    (s) => (s.position = "relative"),
+  ]) {
+    const api = fixture(),
+      p = {
+        content: '""',
+        position: "absolute",
+        pointerEvents: "none",
+        width: String(api.main.rect.width),
+        height: String(api.main.rect.height),
+      };
+    mutation(p);
+    api.main.pseudos = { "::before": p };
+    assert.equal(
+      api.sources().find((s) => s.element === api.main)?.pseudoBackdrops.length,
+      0,
+    );
+  }
+});
+test("auto-sized workspace pseudo paint is found on ambiguous branches without clearing their own paint", () => {
+  const api = fixture();
+  const workspace = full(api),
+    sibling = full(api);
+  workspace.style.setProperty("background-color", "navy");
+  workspace.pseudos = {
+    "::before": {
+      content: '\"\"',
+      position: "absolute",
+      pointerEvents: "none",
+      width: "auto",
+      height: "auto",
+      top: "46px",
+      bottom: "0px",
+      left: "0px",
+      right: "0px",
+    },
+  };
+  api.main.append(workspace, sibling);
+  const plan = api.sources().find((source) => source.element === workspace);
+  assert.equal(plan.pseudoOnly, true);
+  assert.deepEqual([...plan.pseudoBackdrops], ["before"]);
+  const decoration = api.decorate();
+  decoration.set({ background: { color: "#101727", opacity: 0.6 } });
+  assert.equal(workspace.style.getPropertyValue("background-color"), "navy");
+  assert.equal(
+    workspace.style.getPropertyValue("--coskin-native-before-background"),
+    "transparent",
+  );
+  decoration.dispose();
+  assert.equal(
+    workspace.style.getPropertyValue("--coskin-native-before-background"),
+    "",
+  );
+});
+test("paint plans reuse structural discovery until mutation, resize or policy invalidation and cannot outlive disposal", () => {
+  const api = fixture(),
+    session = new api.PaintDiscoverySession();
+  let discoveries = 0;
+  const discover = () => {
+    discoveries++;
+    return [api.main];
+  };
+  let finish = session.beginPass();
+  session.plan(api.root, "app.background", discover);
+  session.plan(api.root, "app.background", discover);
+  finish();
+  finish = session.beginPass();
+  session.plan(api.root, "app.background", discover);
+  assert.equal(discoveries, 1);
+  assert.equal(session.snapshot.stats.planHits, 1);
+  finish();
+  session.invalidate();
+  session.plan(api.root, "app.background", discover);
+  assert.equal(discoveries, 2);
+  session.dispose();
+  assert.equal(session.plan(api.root, "app.background", discover).length, 0);
+});
+test("a new footer fade without old utility classes is cleared and restores its exact original background image", () => {
+  const api = fixture(),
+    mask = new api.Element(
+      "div",
+      { "aria-hidden": "true", class: "native-unknown-mask" },
+      {
+        position: "absolute",
+        pointerEvents: "none",
+        backgroundImage: "linear-gradient(black, transparent)",
+      },
+      { ...api.footer.rect, y: api.footer.rect.y - 32, height: 32 },
+    );
+  api.timeline.append(mask);
+  assert.ok(api.sources().some((s) => s.element === mask && s.clearImage));
+  const decoration = api.decorate();
+  decoration.set({ background: { color: "#101727", opacity: 0.6 } });
+  assert.equal(mask.style.getPropertyValue("background-image"), "none");
+  decoration.dispose();
+  assert.equal(mask.style.getPropertyValue("background-image"), "");
+});
+test("one-pass discovery reuses geometry, then resize and a new pass invalidate it", () => {
+  const api = fixture(),
+    snapshot = new api.PaintSnapshot();
+  api.sources("app.background", new Map(), undefined, snapshot);
+  const reads = snapshot.stats.boundsReads,
+    styles = snapshot.stats.styleReads;
+  api.sources("app.background", new Map(), undefined, snapshot);
+  assert.equal(snapshot.stats.boundsReads, reads);
+  assert.equal(snapshot.stats.styleReads, styles);
+  assert.ok(snapshot.stats.boundsHits > 0);
+  const wrapper = full(api);
+  api.main.append(wrapper);
+  assert.ok(api.sources().some((s) => s.element === wrapper));
+  wrapper.rect.width = 20;
+  assert.ok(!api.sources().some((s) => s.element === wrapper));
+});
+test("discovery pass ownership is idempotent and does not survive shutdown or out-of-order completion", () => {
+  const api = fixture(),
+    session = new api.PaintDiscoverySession(),
+    first = session.beginPass(),
+    a = session.snapshot,
+    second = session.beginPass(),
+    b = session.snapshot;
+  assert.notEqual(a, b);
+  first();
+  first();
+  assert.equal(session.snapshot, b);
+  second();
+  assert.equal(session.snapshot, null);
+  const finish = session.beginPass();
+  session.dispose();
+  finish();
+  session.beginPass()();
+  assert.equal(session.snapshot, null);
+});
+test("a bounded hotfix can discover a new native marker without updating renderer code", () => {
+  const api = fixture(),
+    extra = full(api, "section", { "data-future-main": "true" });
+  api.root.append(extra);
+  assert.ok(!api.sources().some((s) => s.element === extra));
+  const policy = new AppCompatibility("26.1013.4894.0", {
+    format: "coskin.app-compatibility",
+    formatVersion: 1,
+    id: "new-marker",
+    appId: "openai.codex.desktop",
+    minAppVersion: "26.1013",
+    maxAppVersion: "26.1013.65535.65535",
+    anchors: [{ tag: "section", attribute: "data-future-main", value: "true" }],
+  });
+  assert.ok(
+    api
+      .sources("app.background", new Map(), policy.profile)
+      .some((s) => s.element === extra),
+  );
+  policy.update(null);
+  assert.ok(
+    !api
+      .sources("app.background", new Map(), policy.profile)
+      .some((s) => s.element === extra),
+  );
+});
