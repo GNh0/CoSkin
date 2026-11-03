@@ -21,9 +21,9 @@ internal static class UpdateWorker
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         using var hosts = new WindowsUpdateHostLifecycle(store, origin);
         var acknowledgement = Path.Combine(ticket.Directory, "worker-ready.json");
-        File.WriteAllText(acknowledgement, new JsonObject { ["pid"] = Environment.ProcessId, ["origin"] = origin.Id }.ToJsonString());
+        AtomicFile.Write(acknowledgement, System.Text.Encoding.UTF8.GetBytes(new JsonObject { ["pid"] = Environment.ProcessId, ["origin"] = origin.Id }.ToJsonString()));
         var result = await new UpdateSwitch(installation, hosts).Run(stage, ticket.Update, origin.Id, deadline.Token);
-        File.WriteAllText(Path.Combine(ticket.Directory, "result.json"), new JsonObject { ["status"] = result.ToString(), ["version"] = ticket.Update.Version.ToString() }.ToJsonString());
+        AtomicFile.Write(Path.Combine(ticket.Directory, "result.json"), System.Text.Encoding.UTF8.GetBytes(new JsonObject { ["status"] = result.ToString(), ["version"] = ticket.Update.Version.ToString() }.ToJsonString()));
     }
 }
 

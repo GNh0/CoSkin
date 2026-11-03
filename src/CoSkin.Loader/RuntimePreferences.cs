@@ -2,7 +2,7 @@ using System.Text.Json.Nodes;
 namespace CoSkin;
 
 internal sealed record RuntimePreferences(bool LaunchWithCodex = true, bool ExitWithCodex = false, bool AutomaticUpdates = false, bool StartAtSignIn = false, string? AssetStoragePath = null,
-    int MaxConnectedWindows = WindowCapacity.DefaultConnected, int MaxPlayingWindows = WindowCapacity.DefaultPlaying, bool HideStartGreeting = true)
+    int MaxConnectedWindows = WindowCapacity.DefaultConnected, int MaxPlayingWindows = WindowCapacity.DefaultPlaying, bool HideStartGreeting = true, bool AutomaticCompatibilityUpdates = true)
 {
     internal void ValidateWindowLimits()
     {
@@ -31,7 +31,7 @@ internal sealed class RuntimePreferenceStore
                 return new();
             RejectLink(path);
             var data = JsonContract.Read(File.ReadAllBytes(path), 16 * 1024);
-            JsonContract.Fields(data, "formatVersion", "launchWithCodex", "exitWithCodex", "automaticUpdates", "startAtSignIn", "assetStoragePath", "maxConnectedWindows", "maxPlayingWindows", "hideStartGreeting");
+            JsonContract.Fields(data, "formatVersion", "launchWithCodex", "exitWithCodex", "automaticUpdates", "startAtSignIn", "assetStoragePath", "maxConnectedWindows", "maxPlayingWindows", "hideStartGreeting", "automaticCompatibilityUpdates");
             if (data["formatVersion"]?.GetValue<int>() != 1)
                 throw new InvalidDataException("실행 설정 버전을 지원하지 않습니다.");
             try
@@ -39,7 +39,7 @@ internal sealed class RuntimePreferenceStore
                 var preferences = new RuntimePreferences(data["launchWithCodex"]!.GetValue<bool>(), data["exitWithCodex"]!.GetValue<bool>(), data["automaticUpdates"]?.GetValue<bool>() ?? false, data["startAtSignIn"]?.GetValue<bool>() ?? false,
                     ValidateAssetPath(data["assetStoragePath"]?.GetValue<string>()),
                     data["maxConnectedWindows"]?.GetValue<int>() ?? WindowCapacity.DefaultConnected,
-                    data["maxPlayingWindows"]?.GetValue<int>() ?? WindowCapacity.DefaultPlaying, data["hideStartGreeting"]?.GetValue<bool>() ?? true);
+                    data["maxPlayingWindows"]?.GetValue<int>() ?? WindowCapacity.DefaultPlaying, data["hideStartGreeting"]?.GetValue<bool>() ?? true, data["automaticCompatibilityUpdates"]?.GetValue<bool>() ?? true);
                 preferences.ValidateWindowLimits();
                 return preferences;
             }
@@ -74,7 +74,7 @@ internal sealed class RuntimePreferenceStore
         try
         {
             var data = new JsonObject { ["formatVersion"] = 1, ["launchWithCodex"] = preferences.LaunchWithCodex, ["exitWithCodex"] = preferences.ExitWithCodex, ["automaticUpdates"] = preferences.AutomaticUpdates, ["startAtSignIn"] = preferences.StartAtSignIn,
-                ["maxConnectedWindows"] = preferences.MaxConnectedWindows, ["maxPlayingWindows"] = preferences.MaxPlayingWindows, ["hideStartGreeting"] = preferences.HideStartGreeting };
+                ["maxConnectedWindows"] = preferences.MaxConnectedWindows, ["maxPlayingWindows"] = preferences.MaxPlayingWindows, ["hideStartGreeting"] = preferences.HideStartGreeting, ["automaticCompatibilityUpdates"] = preferences.AutomaticCompatibilityUpdates };
             if (preferences.AssetStoragePath is not null) data["assetStoragePath"] = preferences.AssetStoragePath;
             using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {

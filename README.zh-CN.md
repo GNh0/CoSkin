@@ -23,7 +23,7 @@
 
 先启动 CoSkin 时，它会在托盘等待 Codex。通过桌面 **CoSkin** 独立启动，或在开始菜单选择 **Codex + CoSkin** 同时启动。不需要开发工具。
 
-在 **Windows x64** 中以相同 Windows 权限运行两者。连接会检查原应用签名和实际连接能力。当前源码为 **CoSkin 0.1.19**，截图版本见[素材说明](docs/media/current/README.md)，独立界面兼容热修复见[兼容性设计](docs/app-compatibility.md)，验证环境见[支持说明](docs/support-matrix.md)。
+在 **Windows x64** 中以相同 Windows 权限运行两者。连接会检查原应用签名和实际连接能力。当前源码为 **CoSkin 0.1.20**，截图版本见[素材说明](docs/media/current/README.md)，独立界面兼容热修复见[兼容性设计](docs/app-compatibility.md)，验证环境见[支持说明](docs/support-matrix.md)。
 
 ## 可以自定义什么？
 

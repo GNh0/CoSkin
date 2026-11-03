@@ -6,6 +6,7 @@ import {
 } from "../core/media-timeline.ts";
 import gifWorkerSource from "../../dist/gif-worker.json";
 import { MEDIA_LIMITS, isVideoMime } from "../core/media-limits.js";
+import { throwIfAborted } from "./file-transfer.js";
 export function disposeMedia(media) {
   if (media.disposed) return;
   media.disposed = true;
@@ -14,7 +15,8 @@ export function disposeMedia(media) {
     URL.revokeObjectURL(media.videoUrl);
   media.releaseSource?.();
 }
-async function decodeVideo(bytes, mime, poster = null, directURL = false) {
+async function decodeVideo(bytes, mime, poster = null, directURL = false, { signal } = {}) {
+  throwIfAborted(signal);
   const blob = directURL
     ? null
     : bytes instanceof Blob
@@ -40,6 +42,7 @@ async function decodeVideo(bytes, mime, poster = null, directURL = false) {
     await new Promise((resolve, reject) => {
       const finish = (error) => {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
         video.onloadedmetadata = video.onerror = null;
         error ? reject(error) : resolve();
       };
@@ -47,6 +50,9 @@ async function decodeVideo(bytes, mime, poster = null, directURL = false) {
         () => finish(Error("영상 디코딩 시간이 초과되었습니다.")),
         10000,
       );
+      const abort = () => finish(signal.reason);
+      signal?.addEventListener("abort", abort, { once: true });
+      if (signal?.aborted) { abort(); return; }
       video.onloadedmetadata = () => finish();
       video.onerror = () => finish(Error("영상을 재생할 수 없습니다."));
       video.src = videoUrl;
@@ -64,20 +70,25 @@ async function decodeVideo(bytes, mime, poster = null, directURL = false) {
       video.duration * 1000 > MEDIA_LIMITS.maxDurationMs
     )
       throw Error("영상 해상도 또는 길이 제한을 초과했습니다.");
-    if (!poster)
+    throwIfAborted(signal);
+    if (!poster && Number.isFinite(video.readyState) && video.readyState < 2)
       await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          video.onseeked = null;
-          reject(Error("영상 미리보기를 준비하지 못했습니다."));
-        }, 10000);
-        video.onseeked = () => {
+        const finish = (error) => {
           clearTimeout(timer);
-          video.onseeked = null;
-          resolve();
+          signal?.removeEventListener("abort", abort);
+          video.onloadeddata = video.onerror = null;
+          error ? reject(error) : resolve();
         };
-        video.currentTime = Math.min(15, video.duration * 0.15);
+        const abort = () => finish(signal.reason);
+        const timer = setTimeout(() => finish(Error("영상 미리보기를 준비하지 못했습니다.")), 10000);
+        signal?.addEventListener("abort", abort, { once: true });
+        video.onloadeddata = () => finish();
+        video.onerror = () => finish(Error("영상을 재생할 수 없습니다."));
+        if (signal?.aborted) abort();
       });
+    throwIfAborted(signal);
     const image = poster || (await createImageBitmap(video));
+    if (signal?.aborted) { if (image !== poster) image.close(); throwIfAborted(signal); }
     return {
       mime,
       width: video.videoWidth,
@@ -98,16 +109,18 @@ async function decodeVideo(bytes, mime, poster = null, directURL = false) {
     video.remove();
   }
 }
-export const decodeVideoURL = (url, mime, poster) =>
-  decodeVideo(url, mime, poster, true);
-export async function decodeMedia(data, mime, poster = null) {
+export const decodeVideoURL = (url, mime, poster, options) =>
+  decodeVideo(url, mime, poster, true, options);
+export async function decodeMedia(data, mime, poster = null, options = {}) {
+  const { signal } = options;
+  throwIfAborted(signal);
   if (data instanceof Blob) {
     if (
       data.size >
       (isVideoMime(mime) ? MEDIA_LIMITS.videoBytes : MEDIA_LIMITS.bytes)
     )
       throw Error("미디어 파일 크기 제한을 초과했습니다.");
-    if (isVideoMime(mime)) return decodeVideo(data, mime, poster);
+    if (isVideoMime(mime)) return decodeVideo(data, mime, poster, false, options);
     data = new Uint8Array(await data.arrayBuffer());
   }
   const bytes =
@@ -119,7 +132,8 @@ export async function decodeMedia(data, mime, poster = null) {
     throw Error(
       video ? "영상 파일 크기 제한을 초과했습니다." : "이미지 크기 제한",
     );
-  if (video) return decodeVideo(bytes, mime, poster);
+  throwIfAborted(signal);
+  if (video) return decodeVideo(bytes, mime, poster, false, options);
   if (mime === "image/gif")
     return await new Promise((resolve, reject) => {
       const url = URL.createObjectURL(
@@ -135,6 +149,7 @@ export async function decodeMedia(data, mime, poster = null) {
       }
       const clean = () => {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
         worker.terminate();
         URL.revokeObjectURL(url);
       };
@@ -142,6 +157,9 @@ export async function decodeMedia(data, mime, poster = null) {
         clean();
         reject(Error("GIF 디코딩 시간이 초과되었습니다."));
       }, 5000);
+      const abort = () => { clean(); reject(signal.reason); };
+      signal?.addEventListener("abort", abort, { once: true });
+      if (signal?.aborted) { abort(); return; }
       worker.onerror = () => {
         clean();
         reject(Error("GIF 디코딩에 실패했습니다."));
@@ -163,6 +181,7 @@ export async function decodeMedia(data, mime, poster = null) {
       worker.postMessage(bytes.buffer, [bytes.buffer]);
     });
   const image = await createImageBitmap(new Blob([bytes], { type: mime }));
+  if (signal?.aborted) { image.close(); throwIfAborted(signal); }
   if (
     !image.width ||
     !image.height ||

@@ -72,7 +72,11 @@ export function mutationNeedsDiscovery(
     (node.matches(selector) ||
       !!node.querySelector(selector) ||
       greetingInSubtree(node));
-  const selector = [discoverySelector, ...profile.messageAnchors].join(",");
+  const selector = [
+    discoverySelector,
+    ...profile.messageAnchors,
+    ...profile.surfaceFixes.map((fix) => fix.selector),
+  ].join(",");
   return records.some(
     (record) =>
       !owned(record.target) &&
@@ -138,6 +142,7 @@ export function discoveryMutationOptions(profile = defaultCompatibility) {
     ...profile.anchors,
     ...profile.protect,
     ...profile.messageAnchors,
+    ...profile.surfaceFixes.map((fix) => fix.selector),
   ])
     for (const [, attribute] of selector.matchAll(/\[([a-z][a-z0-9-]*)/g))
       attributes.add(attribute);

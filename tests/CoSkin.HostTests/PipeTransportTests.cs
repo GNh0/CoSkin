@@ -131,6 +131,24 @@ internal static class PipeTransportTests
         using var cancelled = new CancellationTokenSource(); cancelled.Cancel();
         try { await host.Apply(example, false, [renderer], cancelled.Token); check(false, "취소된 핫픽스 저장 거절"); }
         catch (OperationCanceledException) { check(host.Current is null && !File.Exists(Path.Combine(root, "app-compatibility.json")), "저장 전 취소된 핫픽스가 원본 정책을 바꾸지 않음"); }
+        var policy = AppCompatibilityStore.ReadFile(example);
+        await renderer.Evaluate("fixture-compatibility-mode:busy");
+        var deferred = await host.ApplyDocument(policy, [renderer], true);
+        check(deferred["deferredWindows"]?.GetValue<int>() == 1, "편집 중 창은 규칙 수신 완료로 처리하지 않고 적용 보류");
+        await renderer.Evaluate("fixture-compatibility-mode:");
+        check(await host.Synchronize(renderer) == "applied", "편집 종료 후 기존 연결의 다음 동기화가 대기 규칙 적용");
+        var previous = host.Current;
+        var changed = (JsonObject)policy.DeepClone(); changed["id"] = "bad-render-fixture";
+        await renderer.Evaluate("fixture-compatibility-mode:render");
+        var renderFailure = await host.ApplyDocument(changed, [renderer], true);
+        check(renderFailure["ok"]?.GetValue<bool>() == false && renderFailure["retryable"]?.GetValue<bool>() == false && JsonNode.DeepEquals(host.Current, previous),
+            "규칙 출력 실패는 이전 정책 복원과 배포 거절로 구별");
+        changed["id"] = "transient-fixture";
+        await renderer.Evaluate("fixture-compatibility-mode:transport");
+        var transportFailure = await host.ApplyDocument(changed, [renderer], true);
+        check(transportFailure["ok"]?.GetValue<bool>() == false && transportFailure["retryable"]?.GetValue<bool>() == true && JsonNode.DeepEquals(host.Current, previous),
+            "창 종료·전송 지연은 불량 규칙 거절과 구별하여 복원 후 재시도 가능");
+        check((await host.ApplyDocument(changed, [renderer], true))["ok"]?.GetValue<bool>() == true, "일시 전송 장애가 풀리면 같은 규칙도 정상 적용");
     }
 
     private static async Task CheckInvocationBudget(Cdp main, Cdp survivor, Action<bool, string> check)

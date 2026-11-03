@@ -19,6 +19,12 @@ internal sealed class AppCompatibilityStore(string root)
         while (parts.Count < 4) parts.Add(0);
         return new Version(parts[0], parts[1], parts[2], parts[3]);
     }
+    internal static bool Supports(JsonObject document, string appVersion)
+    {
+        if (!Version.TryParse(appVersion, out var app)) return false;
+        var normalized = new Version(app.Major, app.Minor, Math.Max(0, app.Build), Math.Max(0, app.Revision));
+        return VersionValue(document, "minAppVersion") <= normalized && normalized <= VersionValue(document, "maxAppVersion");
+    }
     internal static JsonObject Validate(JsonObject document)
     {
         try { return ValidateCore(document); }
@@ -27,7 +33,7 @@ internal sealed class AppCompatibilityStore(string root)
     }
     private static JsonObject ValidateCore(JsonObject document)
     {
-        JsonContract.Fields(document, "format", "formatVersion", "id", "appId", "minAppVersion", "maxAppVersion", "strategies", "anchors", "protect", "messageAnchors");
+        JsonContract.Fields(document, "format", "formatVersion", "id", "appId", "minAppVersion", "maxAppVersion", "strategies", "anchors", "protect", "messageAnchors", "surfaceFixes");
         if (JsonContract.String(document, "format") != "coskin.app-compatibility" || document["formatVersion"]?.GetValue<int>() != 1 ||
             JsonContract.String(document, "appId") != "openai.codex.desktop" ||
             !Pattern(JsonContract.String(document, "id"), @"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$")) throw new InvalidDataException("앱 호환 핫픽스 계약 오류");
@@ -63,18 +69,39 @@ internal sealed class AppCompatibilityStore(string root)
                 foreach (var node in locators)
                 {
                     var locator = node as JsonObject ?? throw new InvalidDataException("호환 표식 형식 오류");
-                    JsonContract.Fields(locator, "tag", "attribute", "value", "classToken");
-                    if (locator.ContainsKey("tag") && JsonContract.String(locator, "tag") is not ("div" or "main" or "section" or "aside")) throw new InvalidDataException("호환 표식 요소 오류");
-                    if (locator.ContainsKey("classToken"))
-                    {
-                        if (!Pattern(JsonContract.String(locator, "classToken"), @"^[a-zA-Z_][a-zA-Z0-9_-]{0,95}$") || locator.ContainsKey("attribute") || locator.ContainsKey("value")) throw new InvalidDataException("호환 표식 클래스 오류");
-                        continue;
-                    }
-                    if (!Pattern(JsonContract.String(locator, "attribute"), @"^data-[a-z][a-z0-9-]{0,63}$")) throw new InvalidDataException("호환 표식 속성 오류");
-                    if (locator.ContainsKey("value") && !Pattern(JsonContract.String(locator, "value"), @"^[a-zA-Z0-9_.:-]{1,64}$")) throw new InvalidDataException("호환 표식 값 오류");
+                    ValidateLocator(locator);
                 }
             }
+        if (document.ContainsKey("surfaceFixes"))
+        {
+            if (document["surfaceFixes"] is not JsonArray fixes || fixes.Count > 16) throw new InvalidDataException("호환 표면 수정 개수 제한");
+            foreach (var node in fixes)
+            {
+                var fix = node as JsonObject ?? throw new InvalidDataException("호환 표면 수정 형식 오류");
+                JsonContract.Fields(fix, "locator", "clear");
+                ValidateLocator(fix["locator"] as JsonObject ?? throw new InvalidDataException("호환 표면 표식 오류"));
+                if (fix["clear"] is not JsonArray properties || properties.Count is < 1 or > 4) throw new InvalidDataException("호환 표면 수정 속성 오류");
+                var unique = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var property in properties)
+                {
+                    var name = property?.GetValue<string>() ?? "";
+                    if (name is not ("background" or "backgroundImage" or "border" or "shadow") || !unique.Add(name)) throw new InvalidDataException("지원하지 않는 표면 수정 속성");
+                }
+            }
+        }
         return (JsonObject)document.DeepClone();
+    }
+    private static void ValidateLocator(JsonObject locator)
+    {
+        JsonContract.Fields(locator, "tag", "attribute", "value", "classToken");
+        if (locator.ContainsKey("tag") && JsonContract.String(locator, "tag") is not ("div" or "main" or "section" or "aside")) throw new InvalidDataException("호환 표식 요소 오류");
+        if (locator.ContainsKey("classToken"))
+        {
+            if (!Pattern(JsonContract.String(locator, "classToken"), @"^[a-zA-Z_][a-zA-Z0-9_-]{0,95}$") || locator.ContainsKey("attribute") || locator.ContainsKey("value")) throw new InvalidDataException("호환 표식 클래스 오류");
+            return;
+        }
+        if (!Pattern(JsonContract.String(locator, "attribute"), @"^data-[a-z][a-z0-9-]{0,63}$")) throw new InvalidDataException("호환 표식 속성 오류");
+        if (locator.ContainsKey("value") && !Pattern(JsonContract.String(locator, "value"), @"^[a-zA-Z0-9_.:-]{1,64}$")) throw new InvalidDataException("호환 표식 값 오류");
     }
     internal static JsonObject ReadFile(string path)
     {

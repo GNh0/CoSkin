@@ -3,6 +3,7 @@ namespace CoSkin;
 
 internal sealed class NativeRendererSession : IAsyncDisposable
 {
+    internal string BackendId { get; } = Guid.NewGuid().ToString("N");
     internal Cdp Main { get; } = new();
     private bool connected;
     internal async Task Initialize(NativeConnection connection)

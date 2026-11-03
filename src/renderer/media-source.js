@@ -12,13 +12,13 @@ export async function releaseAssetSource(controller, source) {
 }
 
 // The URL is a short-lived capability on CoSkin's own loopback server.
-export async function openAssetSource(controller, hash, signal) {
+export async function openAssetSource(controller, hash, signal, diagnostics) {
   throwIfAborted(signal);
-  if (!canUseNativeAssetURLs()) return null;
+  if (!canUseNativeAssetURLs()) { if (diagnostics) Object.assign(diagnostics, { source: "blob", fallbackReason: "csp" }); return null; }
   let source;
   try {
     source = await controller.request("asset-open", { hash });
-    if (source?.available === false) { throwIfAborted(signal); return null; }
+    if (source?.available === false) { if (diagnostics) Object.assign(diagnostics, { source: "blob", fallbackReason: "no-host" }); throwIfAborted(signal); return null; }
     const url = new URL(source?.url);
     if (source?.available !== true || !/^[a-f0-9]{64}$/.test(source.token) ||
         url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port ||
@@ -28,12 +28,14 @@ export async function openAssetSource(controller, hash, signal) {
         source.length > (isVideoMime(source.mime) ? MEDIA_LIMITS.videoBytes : MEDIA_LIMITS.bytes))
       throw Error("미디어 직접 연결 계약 오류");
     throwIfAborted(signal);
+    if (diagnostics) Object.assign(diagnostics, { source: "direct", verificationCacheHit: source.verificationCacheHit, verificationMs: source.verificationMs, verificationBytes: source.verificationBytes });
     return source;
   } catch (error) {
     await releaseAssetSource(controller, source);
     throwIfAborted(signal);
     if (error?.name === "AbortError") throw error;
     if (source?.available === true) throw error;
+    if (diagnostics) Object.assign(diagnostics, { source: "blob", fallbackReason: "register-failure" });
     return null; // An older host keeps its bounded transfer path.
   }
 }
@@ -54,8 +56,8 @@ export async function decodeAssetSource(controller, source, signal, poster) {
   try {
     if (isVideoMime(source.mime)) {
       const ownedPoster = poster; poster = null;
-      media = await decodeVideoURL(source.url, source.mime, ownedPoster);
-    } else media = await decodeMedia(await fetchAssetSource(source, signal), source.mime);
+      media = await decodeVideoURL(source.url, source.mime, ownedPoster, { signal });
+    } else media = await decodeMedia(await fetchAssetSource(source, signal), source.mime, null, { signal });
     if (isVideoMime(source.mime)) {
       media.sourceBytes = source.length;
       media.releaseSource = () => releaseAssetSource(controller, source);

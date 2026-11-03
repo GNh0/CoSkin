@@ -12,6 +12,7 @@ export const defaultCompatibility = Object.freeze({
   anchors: Object.freeze([]),
   protect: Object.freeze([]),
   messageAnchors: Object.freeze([]),
+  surfaceFixes: Object.freeze([]),
 });
 
 function freezeProfile(value) {
@@ -92,6 +93,7 @@ export function validateCompatibilityHotfix(value) {
     "anchors",
     "protect",
     "messageAnchors",
+    "surfaceFixes",
   ]);
   if (
     value.format !== FORMAT ||
@@ -133,6 +135,27 @@ export function validateCompatibilityHotfix(value) {
   locators(value.anchors);
   locators(value.protect);
   locators(value.messageAnchors);
+  if (value.surfaceFixes !== undefined) {
+    if (!Array.isArray(value.surfaceFixes) || value.surfaceFixes.length > 16)
+      throw Error("호환 표면 수정 개수 제한");
+    for (const fix of value.surfaceFixes) {
+      fields(fix, ["locator", "clear"]);
+      locators([fix.locator]);
+      if (
+        !Array.isArray(fix.clear) ||
+        !fix.clear.length ||
+        fix.clear.length > 4 ||
+        new Set(fix.clear).size !== fix.clear.length ||
+        fix.clear.some(
+          (key) =>
+            !["background", "backgroundImage", "border", "shadow"].includes(
+              key,
+            ),
+        )
+      )
+        throw Error("지원하지 않는 표면 수정 속성");
+    }
+  }
   return structuredClone(value);
 }
 
@@ -170,6 +193,13 @@ export class AppCompatibility {
       anchors: selected?.anchors?.map(locatorSelector) || [],
       protect: selected?.protect?.map(locatorSelector) || [],
       messageAnchors: selected?.messageAnchors?.map(locatorSelector) || [],
+      surfaceFixes:
+        selected?.surfaceFixes?.map((fix) =>
+          Object.freeze({
+            selector: locatorSelector(fix.locator),
+            clear: Object.freeze([...fix.clear]),
+          }),
+        ) || [],
     });
     this.hotfix = candidate;
     this.applicable = applicable;

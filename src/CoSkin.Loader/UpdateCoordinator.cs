@@ -90,7 +90,7 @@ internal sealed class UpdateCoordinator : IAsyncDisposable
                 if (worker.HasExited) throw new IOException("업데이트 작업이 준비 전에 종료되었습니다.");
                 await Task.Delay(100, readyDeadline.Token);
             }
-            var ready = JsonContract.Read(File.ReadAllBytes(readyPath), 4096);
+            var ready = JsonContract.Read(AtomicFile.Read(readyPath, 4096), 4096);
             if (ready["pid"]?.GetValue<int>() != worker.Id || ready["origin"]?.GetValue<int>() != Environment.ProcessId)
                 throw new InvalidDataException("업데이트 준비 응답이 다릅니다.");
             switching = handoff = true;
@@ -131,6 +131,9 @@ internal sealed class UpdateCoordinator : IAsyncDisposable
         library.CheckUpdate = null; library.ApplyUpdate = null;
         await stop.CancelAsync();
         await loop;
-        feed.Dispose(); stop.Dispose();
+        await gate.WaitAsync();
+        try { feed.Dispose(); }
+        finally { gate.Release(); }
+        stop.Dispose();
     }
 }

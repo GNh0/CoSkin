@@ -1,5 +1,8 @@
 export const controlMessages = {
   ko: {
+    runtimeCompatibilityUpdates: "화면 호환 자동 수정",
+    runtimeCompatibilityUpdatesHelp:
+      "배경 가림·선·여백 같은 화면 호환 수정만 실행 중에 받아 적용합니다. 기능 추가·코어 업데이트와 별개입니다.",
     runtimeTrayBusy: "편집 또는 미리보기를 마친 뒤 테마를 적용해 주세요.",
     runtimeTitle: "CoSkin 설정",
     runtimeSection: "실행 및 업데이트",
@@ -134,6 +137,9 @@ export const controlMessages = {
     styleTab: "스타일",
   },
   en: {
+    runtimeCompatibilityUpdates: "Automatic display compatibility fixes",
+    runtimeCompatibilityUpdatesHelp:
+      "Apply signed fixes for covered backgrounds, lines and spacing while running. Separate from features and core updates.",
     runtimeTrayBusy: "Finish editing or previewing before applying a theme.",
     runtimeTitle: "CoSkin settings",
     runtimeSection: "Launch and updates",
@@ -267,6 +273,9 @@ export const controlMessages = {
     styleTab: "Style",
   },
   ja: {
+    runtimeCompatibilityUpdates: "画面互換性を自動修正",
+    runtimeCompatibilityUpdatesHelp:
+      "背景の隠れ・線・余白などの修正を実行中に適用します。機能追加やコア更新とは別です。",
     runtimeTrayBusy: "テーマを適用する前に編集やプレビューを終了してください。",
     runtimeTitle: "CoSkinの設定",
     runtimeSection: "起動と更新",
@@ -401,6 +410,9 @@ export const controlMessages = {
     styleTab: "スタイル",
   },
   "zh-CN": {
+    runtimeCompatibilityUpdates: "自动修复界面兼容问题",
+    runtimeCompatibilityUpdatesHelp:
+      "运行时接收并应用背景遮挡、线条和间距等修复，与功能和核心更新分开。",
     runtimeTrayBusy: "请先完成编辑或预览，再应用主题。",
     runtimeTitle: "CoSkin设置",
     runtimeSection: "启动与更新",

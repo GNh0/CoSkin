@@ -443,7 +443,9 @@ export function editorContext(panel, inspectorRoot) {
       const scope = panel.scopeUndo.get(panel.doc);
       if (scope) Object.assign(panel, scope);
       panel.dirty = true;
+      panel.declare();
       panel.preview();
+      panel.scheduleDraft();
     },
     !panel.history.length,
   );
@@ -455,7 +457,9 @@ export function editorContext(panel, inspectorRoot) {
       const scope = panel.scopeUndo.get(panel.doc);
       if (scope) Object.assign(panel, scope);
       panel.dirty = true;
+      panel.declare();
       panel.preview();
+      panel.scheduleDraft();
     },
     !panel.redo.length,
   );

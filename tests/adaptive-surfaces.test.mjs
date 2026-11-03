@@ -76,6 +76,39 @@ test("hotfix protection also excludes legacy shell selectors from paint plans", 
       .some((source) => source.element === preserved),
   );
 });
+test("a signed-rule paint fix can remove a separator border and shadow without changing its geometry or background", () => {
+  const api = fixture(),
+    line = new api.Element(
+      "div",
+      { class: "new-separator" },
+      {},
+      { x: 0, y: 100, width: 900, height: 1 },
+    );
+  line.style.setProperty("background-color", "navy");
+  line.style.setProperty("border-color", "red");
+  line.style.setProperty("box-shadow", "0 1px 1px black");
+  api.main.append(line);
+  const profile = {
+    ...api.defaultCompatibility,
+    surfaceFixes: [{ selector: ".new-separator", clear: ["border", "shadow"] }],
+  };
+  const target = {
+    target: "app.background",
+    el: api.root,
+    paintSources: (retained) =>
+      api.sources("app.background", retained, profile),
+  };
+  const decoration = api.decorate();
+  decoration.target = target;
+  decoration.set({ background: { color: "#101727", opacity: 0.6 } });
+  assert.equal(line.style.getPropertyValue("border-color"), "transparent");
+  assert.equal(line.style.getPropertyValue("box-shadow"), "none");
+  assert.equal(line.style.getPropertyValue("background-color"), "navy");
+  assert.equal(line.getBoundingClientRect().height, 1);
+  decoration.dispose();
+  assert.equal(line.style.getPropertyValue("border-color"), "red");
+  assert.equal(line.style.getPropertyValue("box-shadow"), "0 1px 1px black");
+});
 test("renamed, overlapping native pane wrappers are discovered while hidden overlays and message cards remain intact", () => {
   const api = fixture(),
     outer = full(api, "div", { class: "future-native-wrapper" }),

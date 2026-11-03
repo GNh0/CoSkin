@@ -7,6 +7,7 @@ namespace CoSkin;
 internal sealed class GitHubUpdateFeed : IUpdateFeed, IDisposable
 {
     private static readonly Uri Manifest = new("https://github.com/GNh0/CoSkin/releases/latest/download/coskin-update.json");
+    internal static readonly Uri CompatibilityManifest = new("https://raw.githubusercontent.com/GNh0/CoSkin/main/compatibility/updates.json");
     private readonly HttpClient client;
 
     internal GitHubUpdateFeed(HttpMessageHandler? handler = null)
@@ -16,17 +17,19 @@ internal sealed class GitHubUpdateFeed : IUpdateFeed, IDisposable
         client.DefaultRequestHeaders.UserAgent.ParseAdd("CoSkin/" + ProductVersion.Display);
     }
 
-    public async Task<UpdateFeedResult> Check(string? etag, CancellationToken cancellationToken)
+    public Task<UpdateFeedResult> Check(string? etag, CancellationToken cancellationToken) => CheckDocument(Manifest, 8192, etag, cancellationToken);
+    internal Task<UpdateFeedResult> CheckCompatibility(string? etag, CancellationToken cancellationToken) => CheckDocument(CompatibilityManifest, CompatibilityUpdateContract.MaximumEnvelopeBytes, etag, cancellationToken);
+    private async Task<UpdateFeedResult> CheckDocument(Uri source, int maximumBytes, string? etag, CancellationToken cancellationToken)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         cancellationToken = deadline.Token;
-        using var response = await Send(Manifest, etag, cancellationToken);
+        using var response = await Send(source, etag, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound) return new(null, null, false);
         if (response.StatusCode == HttpStatusCode.NotModified)
             return new(null, response.Headers.ETag?.ToString() ?? etag);
         response.EnsureSuccessStatusCode();
-        if (response.Content.Headers.ContentLength is > 8192)
+        if (response.Content.Headers.ContentLength > maximumBytes)
             throw new InvalidDataException("업데이트 안내 파일 제한을 초과했습니다.");
         await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var bytes = new MemoryStream();
@@ -34,7 +37,7 @@ internal sealed class GitHubUpdateFeed : IUpdateFeed, IDisposable
         int count;
         while ((count = await input.ReadAsync(buffer, cancellationToken)) > 0)
         {
-            if (bytes.Length + count > 8192)
+            if (bytes.Length + count > maximumBytes)
                 throw new InvalidDataException("업데이트 안내 파일 제한을 초과했습니다.");
             bytes.Write(buffer, 0, count);
         }
@@ -61,7 +64,7 @@ internal sealed class GitHubUpdateFeed : IUpdateFeed, IDisposable
         var current = initial;
         for (var redirect = 0; redirect <= 4; redirect++)
         {
-            ValidateTransport(current);
+            ValidateTransport(current, initial == CompatibilityManifest);
             using var request = new HttpRequestMessage(HttpMethod.Get, current);
             if (etag is not null && EntityTagHeaderValue.TryParse(etag, out var parsed))
                 request.Headers.IfNoneMatch.Add(parsed);
@@ -77,10 +80,10 @@ internal sealed class GitHubUpdateFeed : IUpdateFeed, IDisposable
         throw new InvalidDataException("업데이트 리디렉션 횟수를 초과했습니다.");
     }
 
-    private static void ValidateTransport(Uri url)
+    private static void ValidateTransport(Uri url, bool compatibility = false)
     {
         if (url.Scheme != Uri.UriSchemeHttps || url.Port != 443 || url.UserInfo.Length != 0 || url.Fragment.Length != 0 ||
-            url.Host is not ("github.com" or "release-assets.githubusercontent.com" or "objects.githubusercontent.com"))
+            (url.Host is not ("github.com" or "release-assets.githubusercontent.com" or "objects.githubusercontent.com") && !(compatibility && url.Host == "raw.githubusercontent.com")))
             throw new InvalidDataException("업데이트 전송 주소가 안전하지 않습니다.");
     }
 

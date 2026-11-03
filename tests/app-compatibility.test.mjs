@@ -53,6 +53,12 @@ test("invalid or unbounded hotfixes never replace a working policy", () => {
     (d) => (d.messageAnchors[0].tag = "script"),
     (d) => (d.messageAnchors[0].classToken = "message,body"),
     (d) => (d.messageAnchors[0].attribute = "data-conflict"),
+    (d) =>
+      (d.surfaceFixes = [{ locator: { classToken: "x" }, clear: ["display"] }]),
+    (d) =>
+      (d.surfaceFixes = [
+        { locator: { classToken: "x" }, clear: ["border", "border"] },
+      ]),
     (d) => (d.anchors[0].value = 'true"] *'),
     (d) => (d.maxAppVersion = "26.1012"),
     (d) => (d.strategies.pseudo = { enabled: "true" }),

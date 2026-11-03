@@ -18,6 +18,11 @@
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/RendererRefresh.cs" Link="RendererRefresh.cs" /></ItemGroup>
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/BackgroundExport.cs" Link="BackgroundExport.cs" /></ItemGroup>
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/AppCompatibilityStore.cs;../../src/CoSkin.Loader/AppCompatibilityHost.cs" Link="%(Filename)%(Extension)" /></ItemGroup>
+ <ItemGroup><Compile Include="../../src/CoSkin.Loader/CompatibilityUpdateContract.cs;../../src/CoSkin.Loader/CompatibilityUpdateService.cs" Link="%(Filename)%(Extension)" /></ItemGroup>
+ <ItemGroup><Compile Include="../../src/CoSkin.Loader/StableVersion.cs" Link="StableVersion.cs" /></ItemGroup>
+ <ItemGroup><Compile Include="../../src/CoSkin.Loader/AtomicFile.cs" Link="AtomicFile.cs" /></ItemGroup>
+ <ItemGroup><Compile Include="../../src/CoSkin.Loader/DraftStore.cs;../../src/CoSkin.Loader/RendererOwners.cs" Link="%(Filename)%(Extension)" /></ItemGroup>
+ <ItemGroup><Compile Include="../../src/CoSkin.Loader/VerifiedAssetCache.cs" Link="VerifiedAssetCache.cs" /></ItemGroup>
 </Project>
 
 

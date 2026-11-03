@@ -194,8 +194,8 @@ function setup(location = "all") {
     async request(op, data = {}) {
       requests.push({ op, ...data });
       if (op === "list") return catalog;
-      if (op === "read")
-        return {
+      if (op === "read" || op === "read-snapshot") {
+        const document = {
           manifest: {
             id: data.id,
             name: catalog.themes[data.id].name,
@@ -205,6 +205,8 @@ function setup(location = "all") {
           theme: { profiles: [{ id: "default", name: "Default", rules: [] }] },
           assets: {},
         };
+        return op === "read" ? document : { id: data.id, revision: catalog.themes[data.id].revision, document };
+      }
       if (op === "organization-write")
         Object.assign(catalog.organization.themes[data.id], data.metadata);
       if (op === "organization-batch") {
@@ -322,7 +324,7 @@ test("real gallery navigates 1200 themes by numbers, jump and keyboard, preservi
   assert.equal(panel.filter, "Battle");
   assert.equal(panel.selected, selected);
   assert.equal(panel.shadow.querySelector("section").scrollTop, 275);
-  assert.equal(requests.filter((request) => request.op === "read").length, 1);
+  assert.equal(requests.filter((request) => request.op === "read-snapshot").length, 1);
 });
 
 function nestedCatalog(panel, catalog) {
@@ -899,7 +901,7 @@ test("main contents mix folders and themes; single-click selects and double-clic
   await byFocus(mainItems(panel), "theme-theme.0004").emit("click");
   assert.equal(panel.detail, true);
   assert.equal(panel.selected, "theme.0004");
-  assert.equal(requests.filter(({ op }) => op === "read").length, 1);
+  assert.equal(requests.filter(({ op }) => op === "read-snapshot").length, 1);
 });
 
 test("back, forward, parent and breadcrumb navigation preserve filters, pages, scroll and theme selection", async () => {
@@ -1045,7 +1047,7 @@ test("both folder and tree lists mount no preview observers or media requests an
   await byFocus(panel.shadow, "explorer-display-list").emit("click");
   await byClass(mainItems(panel), "card-body")[0].emit("click");
   assert.equal(panel.detail, true);
-  assert.equal(requests.filter(({ op }) => op === "read").length, 1);
+  assert.equal(requests.filter(({ op }) => op === "read-snapshot").length, 1);
 });
 
 test("all four explorer view combinations support keyboard folder opening and ordinary theme management", async () => {
@@ -1068,7 +1070,7 @@ test("all four explorer view combinations support keyboard folder opening and or
       await byFocus(mainItems(panel), "theme-theme.0003").emit("click");
       assert.equal(panel.detail, true);
       assert.equal(panel.selected, "theme.0003");
-      assert.equal(requests.filter(({ op }) => op === "read").length, 1);
+      assert.equal(requests.filter(({ op }) => op === "read-snapshot").length, 1);
     }
 });
 

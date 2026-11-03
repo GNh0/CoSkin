@@ -30,6 +30,7 @@ let secondWindow = false, receivedSummaries = 0;
 let secondRefresh = 'deferred', refreshCount = 0;
 let windowDelay = 0, callDelay = 0, preparingWindow = false;
 let compatibilityDeliveries = 0;
+let compatibilityFailure = '';
 const rendererContext = vm.createContext({window: {
   __fixtureWait(key, value) {
     if (waits.has(key)) throw Error('Duplicate fixture binding');
@@ -74,7 +75,15 @@ start(input, output, () => {
       if (method === 'Runtime.evaluate') {
         const expression = parameters.expression;
         if (expression === 'fixture-compatibility-count') return {result: {value: compatibilityDeliveries}};
-        if (expression.startsWith('window.__coskinCompatibilityHotfix=')) { compatibilityDeliveries++; return {result: {value: {applied: true}}}; }
+        if (expression.startsWith('fixture-compatibility-mode:')) { compatibilityFailure = expression.split(':')[1]; return {result: {value: true}}; }
+        if (expression.startsWith('window.__coskinCompatibilityHotfix=')) {
+          compatibilityDeliveries++;
+          if (compatibilityFailure === 'busy') return {result: {value: {applied: false, reason: 'busy'}}};
+          const failure = compatibilityFailure; compatibilityFailure = '';
+          if (failure === 'transport') throw Error('target closed while applying compatibility');
+          if (failure === 'render') return {result: {value: {applied: false, reason: 'render'}}};
+          return {result: {value: {applied: true}}};
+        }
         if (expression.startsWith('fixture-refresh-second:')) { secondRefresh = expression.split(':')[1]; return {result: {value: true}}; }
         if (expression === 'fixture-refresh-count') return {result: {value: refreshCount}};
         if (expression === 'window.__coskin?.refreshDecorations()') { refreshCount++; return {result: {value: true}}; }

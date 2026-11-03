@@ -104,7 +104,9 @@ internal sealed class InstallationService(string root, IInstallationPlatform pla
             desktopBytes = File.Exists(desktop) ? File.ReadAllBytes(desktop) : null;
         }
         var retained = previous?.Files.Where(file => !files.Any(next => next.Path.Equals(file.Path, StringComparison.OrdinalIgnoreCase))) ?? [];
-        var record = new InstallationRecord(1, executable, files.Concat(retained).ToArray(), changes, shortcut, previous is null ? shortcutBytes : previous.PreviousShortcut, desktop, previous?.PreviousDesktopShortcut);
+        var ownedChanges = associate ? changes : changes.Where(change => !IsAssociation(change.Key)).ToArray();
+        var record = new InstallationRecord(1, executable, files.Concat(retained).ToArray(), ownedChanges, shortcut, previous is null ? shortcutBytes : previous.PreviousShortcut,
+            desktopShortcut ? desktop : null, desktopShortcut ? previous?.PreviousDesktopShortcut : null);
         if (record.Files.Length > 4096)
             throw new InvalidDataException("보존 중인 설치 버전이 많습니다. 설치 등록 해제 후 다시 설치해 주세요.");
         Validate(record);
@@ -129,7 +131,9 @@ internal sealed class InstallationService(string root, IInstallationPlatform pla
             if (!File.Exists(file.Path) || Hash(file.Path) != file.Hash)
                 throw new InvalidDataException("설치 폴더의 배포 파일이 변경되었습니다.");
         var rollback = changes.Select(change => change with { Before = platform.Read(change.Key, change.Name) }).ToArray();
-        Atomic(Journal, JsonSerializer.SerializeToUtf8Bytes(new InstallationJournal(record, previousBytes, shortcutBytes, rollback, DesktopRollback: desktopBytes)));
+        // The rollback journal retains paths/registrations being released; the committed marker retains only current ownership.
+        var journalRecord = record with { Registrations = changes, DesktopShortcut = desktop };
+        Atomic(Journal, JsonSerializer.SerializeToUtf8Bytes(new InstallationJournal(journalRecord, previousBytes, shortcutBytes, rollback, DesktopRollback: desktopBytes)));
         try
         {
             foreach (var change in changes)
@@ -244,7 +248,7 @@ internal sealed class InstallationService(string root, IInstallationPlatform pla
         Add(UninstallKey, "UninstallString", Quote(executable) + " --uninstall");
         values.Add((UninstallKey, "NoModify", new("DWord", JsonValue.Create(1)!)));
         values.Add((UninstallKey, "NoRepair", new("DWord", JsonValue.Create(1)!)));
-        if (associate || previous?.Registrations.Any(change => change.Key == @"Software\Classes\.coskin") == true)
+        if (associate)
         {
             var commandKey = @"Software\Classes\" + ProgramId + @"\shell\open\command";
             var existing = platform.Read(commandKey, "");
@@ -254,6 +258,12 @@ internal sealed class InstallationService(string root, IInstallationPlatform pla
             Add(@"Software\Classes\" + ProgramId, "", "CoSkin theme package");
             Add(commandKey, "", Quote(executable) + " --import " + Quote("%1"));
         }
+        else if (previous is not null)
+        {
+            foreach (var old in previous.Registrations.Where(change => IsAssociation(change.Key)))
+                if (Equal(platform.Read(old.Key, old.Name), old.After))
+                    values.Add((old.Key, old.Name, old.Before));
+        }
         return values.Select(value =>
         {
             var old = previous?.Registrations.FirstOrDefault(change => change.Key == value.Key && change.Name == value.Name);
@@ -262,6 +272,7 @@ internal sealed class InstallationService(string root, IInstallationPlatform pla
             return new RegistrationChange(value.Key, value.Name, before, value.Value);
         }).ToArray();
     }
+    private static bool IsAssociation(string key) => key is @"Software\Classes\.coskin" or @"Software\Classes\CoSkin.ThemeFile" or @"Software\Classes\CoSkin.ThemeFile\shell\open\command";
 
     private void Recover()
     {

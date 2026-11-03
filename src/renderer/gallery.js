@@ -1,4 +1,5 @@
 import { t } from "./messages.js";
+import { draftRecovery } from "./draft-recovery.js";
 import { rememberDetailList } from "./detail-navigation.js";
 import { h, busyImage, icon } from "./components.js";
 import { mountPreview } from "./previews.js";
@@ -104,6 +105,8 @@ export function galleryPage(panel, section) {
       ]),
     ]),
   );
+  const recovery = draftRecovery(panel);
+  if (recovery) section.append(recovery);
   if (panel.requestPromptOpen) {
     const prompt = h("textarea", {
       "aria-label": t("requestPromptLabel"),

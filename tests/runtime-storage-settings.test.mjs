@@ -45,7 +45,7 @@ test("one global storage path and usage are shown; saving retains lifecycle edit
   assert.equal(panel.runtimeSettingsDraft.assetStoragePath, "D:\\AllThemes");
   assert.equal(requests.length, 0);
   await save(form);
-  assert.deepEqual(requests, [{ op: "runtime-settings-write", data: { settings: { startAtSignIn: false, launchWithCodex: true, exitWithCodex: true, automaticUpdates: false, assetStoragePath: "D:\\AllThemes" } } }]);
+  assert.deepEqual(requests, [{ op: "runtime-settings-write", data: { settings: { startAtSignIn: false, launchWithCodex: true, exitWithCodex: true, automaticUpdates: false, automaticCompatibilityUpdates: true, assetStoragePath: "D:\\AllThemes" } } }]);
   assert.equal(panel.runtimeSettings.assetStorage.currentPath, "D:\\AllThemes");
   assert.equal(panel.runtimeSettingsDraft, null);
   assert.equal(panel.busy, false);

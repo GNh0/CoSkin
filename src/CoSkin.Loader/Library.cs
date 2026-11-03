@@ -7,6 +7,8 @@ internal sealed class Library : IDisposable
     private const int LibraryJsonLimit = 16 * 1024 * 1024;
     private readonly TransferStore transfers;
     private readonly AssetStorageLocation assetStorage;
+    private readonly DraftStore drafts;
+    private readonly VerifiedAssetCache verifiedAssets = new();
     internal Func<string, string, long, string, Task<JsonObject>>? OpenAssetMedia { get; set; }
     internal Func<string, Task>? ReleaseAssetMedia { get; set; }
     private sealed record MediaLease(string? Owner, Func<string, Task> Release);
@@ -15,6 +17,16 @@ internal sealed class Library : IDisposable
     {
         if (mediaLeases.TryRemove(token, out var lease))
             try { await lease.Release(token); } catch { }
+    }
+    internal async Task ReleaseOwner(string owner)
+    {
+        drafts.Detach(owner);
+        transfers.CancelOwner(owner);
+        foreach (var lease in mediaLeases.Where(pair => pair.Value.Owner == owner).ToArray()) await ReleaseMedia(lease.Key);
+    }
+    internal async Task ReleaseAllMedia()
+    {
+        foreach (var token in mediaLeases.Keys.ToArray()) await ReleaseMedia(token);
     }
     internal Func<string?, string?>? PickAssetStoragePath { get; set; }
     internal Func<string, string, string?>? PickBackgroundExportPath { get; set; }
@@ -46,21 +58,35 @@ internal sealed class Library : IDisposable
         transfers = new TransferStore(Path.GetTempPath());
         Preferences = new RuntimePreferenceStore(this.root);
         assetStorage = new AssetStorageLocation(this.root, Preferences);
+        drafts = new DraftStore(this.root);
         BackgroundExports = new BackgroundExport(this.root);
     }
     private string FilePath(string name) => Path.Combine(root, name);
-    private JsonObject State() => File.Exists(FilePath("library.json")) ? JsonContract.Read(File.ReadAllBytes(FilePath("library.json")), LibraryJsonLimit) : new JsonObject { ["themes"] = new JsonObject(), ["bindings"] = new JsonObject(), ["enabled"] = true };
+    private JsonObject State() => File.Exists(FilePath("library.json")) ? JsonContract.Read(AtomicFile.Read(FilePath("library.json"), LibraryJsonLimit), LibraryJsonLimit) : new JsonObject { ["themes"] = new JsonObject(), ["bindings"] = new JsonObject(), ["enabled"] = true };
     private void Write(string name, JsonObject value)
     {
         var dest = FilePath(name);
-        var tmp = dest + "." + Guid.NewGuid().ToString("N") + ".tmp";
         var serialized = JsonContract.Serialize(value);
         if (name == "library.json" && System.Text.Encoding.UTF8.GetByteCount(serialized) > LibraryJsonLimit)
             throw new InvalidDataException("라이브러리 분류 정보의 크기 제한을 초과했습니다.");
-        File.WriteAllText(tmp, serialized);
-        File.Move(tmp, dest, true);
+        AtomicFile.Write(dest, System.Text.Encoding.UTF8.GetBytes(serialized));
         if (name == "library.json")
-            StateChanged?.Invoke(new JsonObject { ["themes"] = value["themes"]!.DeepClone(), ["bindings"] = value["bindings"]!.DeepClone(), ["enabled"] = value["enabled"]!.DeepClone() });
+            foreach (Action<JsonObject> listener in StateChanged?.GetInvocationList() ?? [])
+                try { listener(new JsonObject { ["themes"] = value["themes"]!.DeepClone(), ["bindings"] = value["bindings"]!.DeepClone(), ["enabled"] = value["enabled"]!.DeepClone() }); }
+                catch (Exception error) { Console.Error.WriteLine("CoSkin 저장 후 알림 실패: " + error.Message); }
+    }
+    private async Task CommitPlan(JsonObject state, JsonObject previous, Func<JsonObject, JsonObject, Task>? applyPlan)
+    {
+        var next = Summary(state);
+        if (applyPlan is not null) await applyPlan(next, previous);
+        try { Write("library.json", state); }
+        catch
+        {
+            if (applyPlan is not null)
+                try { await applyPlan(previous, next); }
+                catch (Exception error) { Console.Error.WriteLine("CoSkin 화면 복구 실패: " + error.Message); }
+            throw;
+        }
     }
     internal async Task<JsonNode> Handle(JsonObject request, Func<JsonObject, Task> validate, Func<byte[], string, Task> decode, Func<JsonObject, JsonObject, Task>? applyPlan = null)
     {
@@ -116,9 +142,7 @@ internal sealed class Library : IDisposable
                 return new JsonObject { ["ok"] = true };
             case "transfer-cancel-owner":
                 if (transferOwner is null) throw new InvalidDataException("전송 소유자 계약 오류");
-                transfers.CancelOwner(transferOwner);
-                foreach (var lease in mediaLeases.Where(pair => pair.Value.Owner == transferOwner).ToArray())
-                    await ReleaseMedia(lease.Key);
+                await ReleaseOwner(transferOwner);
                 return new JsonObject { ["ok"] = true };
         }
         byte[] InputBytes() => request["token"] is not null ? transfers.Consume(JsonContract.String(request, "token")) : Convert.FromBase64String(JsonContract.String(request, "data"));
@@ -136,17 +160,12 @@ internal sealed class Library : IDisposable
             var hash = JsonContract.String(request, "hash");
             if (!System.Text.RegularExpressions.Regex.IsMatch(hash, "^[a-f0-9]{64}$")) throw new InvalidDataException("자산 해시 오류");
             var path = assetStorage.PathForHash(hash);
-            var descriptor = await Task.Run(() => {
-                using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.SequentialScan);
-                if (source.Length < 1 || source.Length > MediaLimits.VideoBytes) throw new InvalidDataException("미디어 파일 크기 제한을 초과했습니다.");
-                var header = new byte[(int)Math.Min(64 * 1024, source.Length)]; source.ReadExactly(header);
-                var mime = ImageProbe.Mime(header); source.Position = 0;
-                if (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(source)).ToLowerInvariant() != hash)
-                    throw new InvalidDataException("내부 자산이 손상되었습니다.");
-                return (mime, source.Length);
-            });
+            var descriptor = await verifiedAssets.Read(path, hash);
             if (transfers.IsOwnerCanceled(transferOwner)) throw new InvalidDataException("이 창의 전송 요청은 취소되었습니다.");
-            var source = await open(path, descriptor.mime, descriptor.Length, hash);
+            var source = await open(path, descriptor.Mime, descriptor.Length, hash);
+            source["verificationCacheHit"] = descriptor.CacheHit;
+            source["verificationMs"] = descriptor.VerificationMs;
+            source["verificationBytes"] = descriptor.VerificationBytes;
             var mediaToken = JsonContract.String(source, "token");
             mediaLeases[mediaToken] = new MediaLease(transferOwner, release);
             if (transfers.IsOwnerCanceled(transferOwner) || !ReferenceEquals(open, OpenAssetMedia) || !ReferenceEquals(release, ReleaseAssetMedia))
@@ -274,13 +293,14 @@ internal sealed class Library : IDisposable
                     return UpdateDocument(ApplyUpdate is null ? new(UpdateState.Unavailable) : await ApplyUpdate());
                 case "runtime-settings-write":
                     var settings = request["settings"]?.AsObject() ?? throw new InvalidDataException("실행 설정이 필요합니다.");
-                    JsonContract.Fields(settings, "launchWithCodex", "exitWithCodex", "automaticUpdates", "startAtSignIn", "assetStoragePath", "maxConnectedWindows", "maxPlayingWindows", "hideStartGreeting");
+                    JsonContract.Fields(settings, "launchWithCodex", "exitWithCodex", "automaticUpdates", "startAtSignIn", "assetStoragePath", "maxConnectedWindows", "maxPlayingWindows", "hideStartGreeting", "automaticCompatibilityUpdates");
                     var before = Preferences.Read();
                     var preferences = new RuntimePreferences(settings["launchWithCodex"]!.GetValue<bool>(), settings["exitWithCodex"]!.GetValue<bool>(), settings["automaticUpdates"]!.GetValue<bool>(), settings["startAtSignIn"]?.GetValue<bool>() ?? before.StartAtSignIn,
                         settings.ContainsKey("assetStoragePath") ? settings["assetStoragePath"]?.GetValue<string>() : before.AssetStoragePath,
                         settings.ContainsKey("maxConnectedWindows") ? settings["maxConnectedWindows"]!.GetValue<int>() : before.MaxConnectedWindows,
                         settings.ContainsKey("maxPlayingWindows") ? settings["maxPlayingWindows"]!.GetValue<int>() : before.MaxPlayingWindows,
-                        settings.ContainsKey("hideStartGreeting") ? settings["hideStartGreeting"]!.GetValue<bool>() : before.HideStartGreeting);
+                        settings.ContainsKey("hideStartGreeting") ? settings["hideStartGreeting"]!.GetValue<bool>() : before.HideStartGreeting,
+                        settings.ContainsKey("automaticCompatibilityUpdates") ? settings["automaticCompatibilityUpdates"]!.GetValue<bool>() : before.AutomaticCompatibilityUpdates);
                     preferences.ValidateWindowLimits();
                     preferences = preferences with { AssetStoragePath = assetStorage.Normalize(preferences.AssetStoragePath) };
                     var startupChanged = before.StartAtSignIn != preferences.StartAtSignIn;
@@ -302,9 +322,13 @@ internal sealed class Library : IDisposable
                 case "list":
                     return Summary(state);
                 case "read":
+                case "read-snapshot":
                     {
                         var e = Entry();
-                        return Revision(e, request["revision"]?.GetValue<int>() ?? e["revision"]!.GetValue<int>());
+                        var revision = request["revision"]?.GetValue<int>() ?? e["revision"]!.GetValue<int>();
+                        if (revision < 1 || revision > e["revision"]!.GetValue<int>()) throw new InvalidDataException("테마 리비전 오류");
+                        var document = Revision(e, revision);
+                        return op == "read" ? document : new JsonObject { ["id"] = Id(), ["revision"] = revision, ["document"] = document };
                     }
                 case "import":
                     {
@@ -407,14 +431,22 @@ internal sealed class Library : IDisposable
                         Write("library.json", state);
                         return new JsonObject { ["revision"] = rev, ["id"] = id };
                     }
+                case "draft-open":
+                    var openedDraft = drafts.Open(transferOwner, Id(), request["baseRevision"]!.GetValue<int>(), request["restoreDraftId"]?.GetValue<string>());
+                    try { if (openedDraft["document"] is JsonObject restoredDraft) await validate(restoredDraft); }
+                    catch { drafts.DetachHandle(transferOwner, JsonContract.String(openedDraft, "draftId")); throw; }
+                    return openedDraft;
                 case "draft":
-                    Write("draft.json", request);
-                    return new JsonObject { ["saved"] = true };
+                    await validate(request["document"]?.AsObject() ?? throw new InvalidDataException("초안 문서가 필요합니다."));
+                    return drafts.Write(transferOwner, request);
+                case "draft-list":
+                    return drafts.List();
+                case "draft-detach":
+                    return drafts.DetachHandle(transferOwner, JsonContract.String(request, "draftId"));
                 case "draft-read":
                     return File.Exists(FilePath("draft.json")) ? JsonContract.Read(File.ReadAllBytes(FilePath("draft.json"))) : new JsonObject();
                 case "draft-clear":
-                    File.Delete(FilePath("draft.json"));
-                    return new JsonObject();
+                    return drafts.Clear(transferOwner, JsonContract.String(request, "draftId"), request["expectedGeneration"]!.GetValue<long>());
                 case "apply":
                     {
                         var previous = Summary(state);
@@ -429,13 +461,7 @@ internal sealed class Library : IDisposable
                         var scope = Scope(request);
                         state["bindings"]![scope] = new JsonObject { ["id"] = Id(), ["revision"] = rev, ["profile"] = profile };
                         state["enabled"] = true;
-                        if (applyPlan is not null)
-                            await applyPlan(Summary(state), previous);
-                        try
-                        {
-                            Write("library.json", state);
-                        }
-                        catch { if (applyPlan is not null) await applyPlan(previous, Summary(state)); throw; }
+                        await CommitPlan(state, previous, applyPlan);
                         return Summary(state);
                     }
                 case "inherit":
@@ -459,9 +485,7 @@ internal sealed class Library : IDisposable
                             bindings.Remove(scope);
                         themes.Remove(id);
                         ThemeOrganization.DeleteTheme(state, id);
-                        if (applyPlan is not null)
-                            await applyPlan(Summary(state), previous);
-                        Write("library.json", state);
+                        await CommitPlan(state, previous, applyPlan);
                         return Summary(state);
                     }
                 case "export":
@@ -474,7 +498,7 @@ internal sealed class Library : IDisposable
                         if (request["chunked"]?.GetValue<bool>() == true)
                         {
                             var exportChunkBytes = request["largeChunks"]?.GetValue<bool>() == true ? TransferStore.LargeChunkBytes : TransferStore.ChunkBytes;
-                            return new JsonObject { ["token"] = transfers.Stage(bytes, exportChunkBytes), ["length"] = bytes.Length, ["chunkBytes"] = exportChunkBytes };
+                            return new JsonObject { ["token"] = transfers.Stage(bytes, exportChunkBytes, transferOwner), ["length"] = bytes.Length, ["chunkBytes"] = exportChunkBytes };
                         }
                         return new JsonObject { ["data"] = Convert.ToBase64String(bytes) };
                     }
@@ -497,7 +521,7 @@ internal sealed class Library : IDisposable
         return kind + ":" + id;
     }
     internal static JsonObject PreferenceDocument(RuntimePreferences value) => new() { ["launchWithCodex"] = value.LaunchWithCodex, ["exitWithCodex"] = value.ExitWithCodex, ["automaticUpdates"] = value.AutomaticUpdates, ["startAtSignIn"] = value.StartAtSignIn, ["assetStoragePath"] = value.AssetStoragePath,
-        ["maxConnectedWindows"] = value.MaxConnectedWindows, ["maxPlayingWindows"] = value.MaxPlayingWindows, ["hideStartGreeting"] = value.HideStartGreeting };
+        ["maxConnectedWindows"] = value.MaxConnectedWindows, ["maxPlayingWindows"] = value.MaxPlayingWindows, ["hideStartGreeting"] = value.HideStartGreeting, ["automaticCompatibilityUpdates"] = value.AutomaticCompatibilityUpdates };
     private JsonObject RuntimeSettingsDocument()
     {
         var snapshot = Preferences.Read();

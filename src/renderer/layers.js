@@ -109,6 +109,8 @@ export class Decoration {
         chromeHeader,
         panelBackdrop,
         fileTree,
+        clearBorder,
+        clearShadow,
       } = source;
       this.paintSources.set(element, source);
       if (this.style?.background && !source.pseudoOnly) {
@@ -123,7 +125,11 @@ export class Decoration {
                     : (this.style.background.opacity ?? 1),
               )
             : "transparent";
-        this.paintScope.set(element, "background-color", paint);
+        if (!source.preserveBackground)
+          this.paintScope.set(element, "background-color", paint);
+        if (clearBorder)
+          this.paintScope.set(element, "border-color", "transparent");
+        if (clearShadow) this.paintScope.set(element, "box-shadow", "none");
         if (chromeHeader) this.paintChromeText(element);
         if (summaryHeader)
           this.paintScope.set(element, "--coskin-summary-header-paint", paint);
@@ -247,23 +253,28 @@ export class Decoration {
         );
         for (const surface of this.paintSurfaces) {
           if (surface.pseudoOnly) continue;
-          this.paintScope.set(
-            surface.element,
-            "background-color",
-            surface.summaryHeader ||
-              surface.chromeHeader ||
-              surface.panelBackdrop
-              ? rgba(
-                  v.color,
-                  surface.chromeHeader
-                    ? 0.96
-                    : surface.panelBackdrop
-                      ? 0.45
-                      : (v.opacity ?? 1),
-                )
-              : "transparent",
-            "important",
-          );
+          if (surface.clearBorder)
+            this.paintScope.set(surface.element, "border-color", "transparent");
+          if (surface.clearShadow)
+            this.paintScope.set(surface.element, "box-shadow", "none");
+          if (!surface.preserveBackground)
+            this.paintScope.set(
+              surface.element,
+              "background-color",
+              surface.summaryHeader ||
+                surface.chromeHeader ||
+                surface.panelBackdrop
+                ? rgba(
+                    v.color,
+                    surface.chromeHeader
+                      ? 0.96
+                      : surface.panelBackdrop
+                        ? 0.45
+                        : (v.opacity ?? 1),
+                  )
+                : "transparent",
+              "important",
+            );
           if (surface.chromeHeader) this.paintChromeText(surface.element);
           if (surface.summaryHeader)
             this.paintScope.set(

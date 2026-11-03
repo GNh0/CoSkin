@@ -15,6 +15,7 @@ import { disposePreviews } from "./previews.js";
 import { text } from "./strings.js";
 import { validateTheme } from "../core/engine.ts";
 import { h } from "./components.js";
+import { EditorDraftSession } from "./editor-draft-session.js";
 export class Panel {
   constructor(controller) {
     this.c = controller;
@@ -131,6 +132,7 @@ export class Panel {
     this.pageCleanup = this.c.adapter.openPage(this.host);
     this.host.hidden = false;
     this.render();
+    this.refreshDrafts();
   }
   closePage() {
     for (const dispose of this.pageResources) dispose();
@@ -308,19 +310,51 @@ export class Panel {
     return { scope, contextId: this.c.adapter.context()[scope] };
   }
   async stopDraft() {
-    clearTimeout(this.draftTimer);
-    this.draftGeneration++;
-    await this.draftWrite;
+    await this.drafts?.flush();
+  }
+  async refreshDrafts() {
+    try {
+      const result = await this.c.request("draft-list");
+      this.recoverableDrafts = result.drafts || [];
+      if (!this.host.hidden && this.session.view.kind === "page") this.render();
+    } catch { /* Draft availability must not block the library. */ }
+  }
+  async restoreDraft(record) {
+    this.drafts ??= new EditorDraftSession((op, data) => this.c.request(op, data), (error) => this.notify(error.message));
+    const restored = await this.drafts.restore(record);
+    if (!this.c.summary.themes[record.id]) {
+      const document = structuredClone(restored.document);
+      document.manifest.id = "local." + crypto.randomUUID();
+      await this.c.update("create", { document });
+      await this.drafts.clear();
+      await this.load(document.manifest.id);
+    } else {
+      this.selected = record.id;
+      this.doc = restored.document;
+      this.baseRevision = restored.baseRevision;
+      this.profile = restored.editor?.profile || this.doc.manifest.defaultProfile;
+      this.history = [];
+      this.redo = [];
+      this.dirty = true;
+      this.scheduleDraft();
+    }
+    this.detail = true;
+    await this.refreshDrafts();
+    this.render();
   }
   async load(id) {
+    const generation = this.loadGeneration = (this.loadGeneration || 0) + 1;
     await this.stopDraft();
+    const snapshot = await this.c.request("read-snapshot", { id });
+    if (generation !== this.loadGeneration) return false;
     this.selected = id;
-    this.doc = await this.c.request("read", { id });
-    this.baseRevision = this.c.summary.themes[id].revision;
+    this.doc = snapshot.document;
+    this.baseRevision = snapshot.revision;
     this.dirty = false;
     this.history = [];
     this.redo = [];
     this.profile = this.doc.manifest.defaultProfile;
+    return true;
   }
   builtin() {
     const id = "local." + crypto.randomUUID();
@@ -413,23 +447,16 @@ export class Panel {
     this.dirty = true;
     this.declare();
     if (options.preview !== false) this.preview();
-    clearTimeout(this.draftTimer);
-    const generation = ++this.draftGeneration;
-    const snapshot = {
+    this.scheduleDraft();
+  }
+  scheduleDraft() {
+    this.drafts ??= new EditorDraftSession((op, data) => this.c.request(op, data), (error) => this.notify(error.message));
+    this.drafts.changed({
       id: this.selected,
       baseRevision: this.baseRevision,
       document: structuredClone(this.doc),
-    };
-    this.draftTimer = setTimeout(() => {
-      this.draftWrite = this.draftWrite
-        .then(() => {
-          if (generation !== this.draftGeneration) return;
-          return this.c.request("draft", snapshot);
-        })
-        .catch((error) => {
-          if (generation === this.draftGeneration) this.notify(error.message);
-        });
-    }, 400);
+      editor: { profile: this.profile },
+    });
   }
   declare() {
     const required = new Set(this.doc.manifest.requirements?.required || []);
@@ -453,13 +480,18 @@ export class Panel {
   }
   async save() {
     await this.stopDraft();
+    const generation = this.drafts?.generation;
+    const document = structuredClone(this.doc);
     const result = await this.c.update("save", {
-      document: this.doc,
+      document,
       baseRevision: this.baseRevision,
     });
     this.baseRevision = result.revision;
-    this.dirty = false;
-    await this.c.request("draft-clear");
+    this.drafts?.committed(this.selected, result.revision);
+    this.dirty = !!this.drafts && this.drafts.generation !== generation;
+    if (this.dirty) this.scheduleDraft();
+    else try { await this.drafts?.clear(generation); }
+    catch (error) { this.notify(error.message); }
     this.message = t("panel.saved");
   }
   async apply() {
@@ -485,9 +517,9 @@ export class Panel {
   async cancel() {
     this.c.stopReplay(false);
     await this.stopDraft();
+    await this.drafts?.clear();
     this.c.preview = null;
     await this.load(this.selected);
-    await this.c.request("draft-clear");
     this.c.render();
     this.message = t("panel.restored");
   }
@@ -636,8 +668,7 @@ export class Panel {
     editorContext(this, section);
   }
   dispose() {
-    this.draftGeneration++;
-    clearTimeout(this.draftTimer);
+    this.drafts?.dispose();
     clearTimeout(this.noticeTimer);
     this.contextAbort?.abort();
     this.modeLayout.dispose();

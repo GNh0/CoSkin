@@ -89,7 +89,7 @@ export async function drawPreviewScene(context, controller, document, signal) {
           const bytes = await (isVideoMime(mime) ? downloadBlob : downloadBytes)(controller, transfer, signal);
           throwIfAborted(signal);
           if (isVideoMime(mime)) {
-            const media = await decodeMedia(bytes, mime);
+            const media = await decodeMedia(bytes, mime, null, { signal });
             videos.push(media);
             images.set(hash, media.frames[0].image);
             storePosterLater(controller, hash, media.frames[0].image, signal);

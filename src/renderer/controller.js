@@ -11,8 +11,6 @@ import {
   mediaCacheLimits,
 } from "../core/media-budget.js";
 import { t } from "./messages.js";
-import { downloadBytes, downloadBlob } from "./file-transfer.js";
-import { isVideoMime } from "../core/media-limits.js";
 import { isMotionPaused } from "../core/motion-policy.ts";
 import { validateCustomEffects } from "../core/custom-effects.ts";
 import { playbackBudget } from "../core/motion-playback.ts";
@@ -23,14 +21,15 @@ import {
 import { localizedFailure } from "./error-messages.js";
 import { applicationLocale, observeApplicationLocale } from "./locale.js";
 import {
-  resolve,
   validateTheme,
   validateManifest,
   capabilities,
 } from "../core/engine.ts";
 import { CodexAdapter } from "./adapter.js";
 import { McpAppBackground } from "./mcp-app-background.js";
-import { Decoration } from "./layers.js";
+import { DecorationManager } from "./decoration-manager.js";
+import { renderPlan } from "./render-plan.js";
+import { MediaRepository } from "./media-repository.js";
 import {
   mutationNeedsDiscovery,
   discoveryMutationOptions,
@@ -38,12 +37,6 @@ import {
 import { Panel } from "./panel.js";
 import { decodeMedia, disposeMedia } from "./media.js";
 import { ResourceQueue } from "./resource-queue.js";
-import {
-  openAssetSource,
-  decodeAssetSource,
-  releaseAssetSource,
-} from "./media-source.js";
-import { readPoster, storePosterLater } from "./poster-cache.js";
 export async function decodeImage(data, mime) {
   const media = await decodeMedia(data, mime);
   disposeMedia(media);
@@ -121,6 +114,29 @@ export async function validateDocument(doc) {
   return true;
 }
 export class Controller {
+  get mediaRepository() {
+    if (!this.mediaStore) {
+      this.mediaLoadMetrics ??= [];
+      this.mediaStore = new MediaRepository({
+        request: (op, data) => this.request(op, data),
+        activeMedia: () => new Set([...this.decorations.values()].flatMap((decoration) => [...decoration.players.values()].map((player) => player.media))),
+        isPreview: () => !!this.preview,
+        onReady: (hash) => this.renderMediaTargets(hash),
+        cache: this.assetCache, pending: this.assetPending, queue: this.assetQueue, abort: this.assetAbort, metrics: this.mediaLoadMetrics,
+      });
+      this.assetQueue = this.mediaStore.assetQueue;
+      this.assetAbort = this.mediaStore.assetAbort;
+    }
+    return this.mediaStore;
+  }
+  get themeRenderer() {
+    return this.decorationManager ??= new DecorationManager({
+      decorations: this.decorations,
+      asset: (path) => this.asset(path),
+      observe: (element) => { this.viewportObserver?.observe(element); this.resizeObserver?.observe(element); },
+      unobserve: (element) => { this.viewportObserver?.unobserve(element); this.resizeObserver?.unobserve(element); },
+    });
+  }
   get summary() {
     return this._summary;
   }
@@ -133,7 +149,7 @@ export class Controller {
     this.decorations = new Map();
     this.pending = new Map();
     this.next = 0;
-    this.requestEpoch = crypto.randomUUID().replaceAll("-", "");
+    this.requestEpoch = window.__coskinRequestEpoch || crypto.randomUUID().replaceAll("-", "");
     this.lastHeartbeat = Date.now();
     this.summary = { enabled: false, bindings: {}, documents: {}, themes: {} };
     this.preview = null;
@@ -148,11 +164,37 @@ export class Controller {
   }
   receiveCompatibility(hotfix) {
     if (this.disposed) return { applied: false, reason: "disposed" };
-    this.adapter.compatibility.update(hotfix);
-    this.adapter.paintDiscovery.invalidate();
-    this.observeNativeSurfaces();
-    this.render();
-    return { applied: true, ...this.compatibilityDiagnostics() };
+    if (this.connectionProtected()) return { applied: false, reason: "busy" };
+    const previous = this.adapter.compatibility.hotfix;
+    const apply = (value) => {
+      this.adapter.compatibility.update(value);
+      this.adapter.paintDiscovery.invalidate();
+      this.observeNativeSurfaces();
+      this.render();
+    };
+    try {
+      apply(hotfix);
+      return { applied: true, ...this.compatibilityDiagnostics() };
+    } catch {
+      try {
+        apply(previous);
+      } catch {
+        /* Host rollback retries the last known policy. */
+      }
+      return { applied: false, reason: "render" };
+    }
+  }
+  receiveMediaBackend(id) {
+    if (this.disposed || typeof id !== "string") return false;
+    const repository = this.mediaRepository;
+    if (repository.backendId != null && repository.backendId !== id)
+      for (const [element, decoration] of this.decorations)
+        if ([...decoration.players.values()].some((player) => !!player.media.releaseSource)) this.themeRenderer.remove(element);
+    const changed = repository.resetBackend(id);
+    this.assetQueue = repository.assetQueue;
+    this.assetAbort = repository.assetAbort;
+    if (changed) this.render();
+    return changed;
   }
   observeNativeSurfaces() {
     this.observer?.observe(
@@ -496,136 +538,9 @@ export class Controller {
     }
     return result;
   }
-  mediaBytes(media) {
-    return mediaMemoryBytes(media);
-  }
-  storeMedia(hash, media) {
-    const active = new Set();
-    for (const decoration of this.decorations.values())
-      for (const player of decoration.players.values())
-        active.add(player.media);
-    const budget = mediaCacheBudget(media, active);
-    let bytes = this.mediaBytes(media);
-    for (const cached of this.assetCache.values())
-      bytes += this.mediaBytes(cached);
-    for (const [key, cached] of this.assetCache) {
-      if (bytes <= budget && this.assetCache.size < mediaCacheLimits.assets)
-        break;
-      if (active.has(cached)) continue;
-      this.assetCache.delete(key);
-      bytes -= this.mediaBytes(cached);
-      disposeMedia(cached);
-    }
-    if (bytes > budget || this.assetCache.size >= mediaCacheLimits.assets) {
-      disposeMedia(media);
-      throw Error(
-        "움직이는 이미지와 이미지의 메모리 예산을 초과했습니다. 이미지 크기나 프레임 수를 줄여 주세요.",
-      );
-    }
-    this.assetCache.set(hash, media);
-    return media;
-  }
-  async loadMedia(hash) {
-    this.assetQueue ??= new ResourceQueue(2);
-    this.assetAbort ??= new AbortController();
-    const cached = this.assetCache.get(hash);
-    if (cached) {
-      this.assetCache.delete(hash);
-      this.assetCache.set(hash, cached);
-      return cached;
-    }
-    if (this.assetPending.has(hash)) return this.assetPending.get(hash);
-    const started = performance.now();
-    const metric = {
-      startedAt: Date.now(),
-      preview: !!this.preview,
-      state: "queued",
-    };
-    this.mediaLoadMetrics ??= [];
-    this.mediaLoadMetrics.push(metric);
-    if (this.mediaLoadMetrics.length > 10) this.mediaLoadMetrics.shift();
-    const elapsed = () => Math.round(performance.now() - started);
-    const pending = this.assetQueue
-      .run(async () => {
-        metric.queueMs = elapsed();
-        metric.state = "poster";
-        let source, media, poster;
-        try {
-          poster = await readPoster(this, hash, this.assetAbort.signal);
-          metric.posterMs = elapsed();
-          metric.cachedPoster = !!poster;
-          if (poster && this.preview && !this.disposed) {
-            const image = await createImageBitmap(poster);
-            if (this.disposed) {
-              image.close();
-              throw Error("연결이 종료되었습니다.");
-            }
-            this.storeMedia("poster:" + hash, {
-              mime: "image/png",
-              width: image.width,
-              height: image.height,
-              frames: [{ image, delay: 0 }],
-            });
-            this.renderMediaTargets(hash);
-            metric.firstImageMs = elapsed();
-          }
-          metric.state = "transfer";
-          source = await openAssetSource(this, hash, this.assetAbort.signal);
-          const transfer =
-            source ||
-            (await this.request("asset-read", { hash, largeChunks: true }));
-          metric.sourceMs = elapsed();
-          metric.bytes = transfer.length;
-          if (!isVideoMime(transfer.mime)) {
-            poster?.close();
-            poster = null;
-          }
-          const hadPoster = !!poster;
-          if (source) {
-            const ownedPoster = poster;
-            poster = null;
-            media = await decodeAssetSource(
-              this,
-              source,
-              this.assetAbort.signal,
-              ownedPoster,
-            );
-          } else {
-            const data = await (
-              isVideoMime(transfer.mime) ? downloadBlob : downloadBytes
-            )(this, transfer, this.assetAbort.signal);
-            metric.transferMs = elapsed();
-            metric.state = "decode";
-            const ownedPoster = poster;
-            poster = null;
-            media = await decodeMedia(data, transfer.mime, ownedPoster);
-          }
-          if (this.disposed) throw Error("연결이 종료되었습니다.");
-          const result = this.storeMedia(hash, media);
-          metric.totalMs = elapsed();
-          metric.firstImageMs ??= metric.totalMs;
-          metric.state = "ready";
-          if (isVideoMime(media.mime) && !hadPoster)
-            storePosterLater(
-              this,
-              hash,
-              media.frames[0].image,
-              this.assetAbort.signal,
-            );
-          return result;
-        } catch (error) {
-          metric.totalMs = elapsed();
-          metric.state = "failed";
-          poster?.close();
-          if (media) disposeMedia(media);
-          else await releaseAssetSource(this, source);
-          throw error;
-        }
-      })
-      .finally(() => this.assetPending.delete(hash));
-    this.assetPending.set(hash, pending);
-    return pending;
-  }
+  mediaBytes(media) { return mediaMemoryBytes(media); }
+  storeMedia(hash, media) { return this.mediaRepository.storeMedia(hash, media); }
+  loadMedia(hash) { return this.mediaRepository.loadMedia(hash); }
   previewDiagnostics() {
     return {
       previewing: !!this.preview,
@@ -689,7 +604,7 @@ export class Controller {
   asset(path) {
     const hash = path.startsWith("sha256:") ? path.slice(7) : null;
     if (!hash) return "";
-    const cached = this.assetCache.get(hash);
+    const cached = this.mediaRepository.get(hash);
     if (cached) {
       this.assetCache.delete(hash);
       this.assetCache.set(hash, cached);
@@ -713,7 +628,7 @@ export class Controller {
   get motionBlocked() {
     return isMotionPaused(
       this.summary.motionPolicy,
-      this.reduced.matches,
+      this.reduced?.matches || false,
       !!this.nativeMotionPaused,
     );
   }
@@ -827,13 +742,8 @@ export class Controller {
     return true;
   }
   async persistDraftForExit() {
+    if (this.panel.dirty && this.panel.doc) this.panel.scheduleDraft();
     await this.panel.stopDraft();
-    if (this.panel.dirty && this.panel.doc)
-      await this.request("draft", {
-        id: this.panel.selected,
-        baseRevision: this.panel.baseRevision,
-        document: structuredClone(this.panel.doc),
-      });
     return true;
   }
   async openSettings() {
@@ -880,22 +790,7 @@ export class Controller {
       );
     return true;
   }
-  releaseUnusedMedia() {
-    const active = new Set();
-    for (const decoration of this.decorations.values())
-      for (const player of decoration.players.values())
-        active.add(player.media);
-    let unusedBytes = 0;
-    for (const cached of this.assetCache.values())
-      if (!active.has(cached)) unusedBytes += this.mediaBytes(cached);
-    for (const [hash, media] of this.assetCache) {
-      if (unusedBytes <= 8 * 1024 * 1024) break;
-      if (active.has(media)) continue;
-      this.assetCache.delete(hash);
-      unusedBytes -= this.mediaBytes(media);
-      disposeMedia(media);
-    }
-  }
+  releaseUnusedMedia() { this.mediaRepository.releaseUnusedMedia(); }
   render(subset = null, partial = false) {
     const finish = this.adapter.paintDiscovery?.beginPass();
     try {
@@ -930,140 +825,21 @@ export class Controller {
     const targets = subset || this.adapter.discover();
     const discoveryMs = Math.round(performance.now() - renderStarted);
     if (!partial) this.targets = targets;
-    const live = new Set();
+    const plans = [];
     if (this.summary.enabled || this.preview) {
-      for (const t of targets) {
-        live.add(t.el);
-        let dec = this.decorations.get(t.el);
-        if (
-          dec &&
-          (dec.target.item !== t.item || dec.target.target !== t.target)
-        ) {
-          dec.dispose();
-          this.removeDecoration(t.el);
-          dec = null;
-        }
-        const profiles = this.profiles(t);
-        const final = resolve(
-          profiles,
-          t.target,
-          t.item,
-          this.replay?.element === t.el
-            ? this.replay.flags
-            : this.adapter.state(t.el),
-        );
-        applyThemeTypography(
-          final,
-          profiles,
-          (image) => this.asset(image),
-          t.target,
-        );
-        const nativeEffects = Object.values(final.motion?.events || {})
-          .flat()
-          .some(
-            (effect) =>
-              effect.layer === "text" ||
-              (effect.layer === "icon" &&
-                t.el.querySelectorAll("svg").length === 1),
-          );
-        if (
-          (!final.style || !Object.values(final.style).some(Boolean)) &&
-          !nativeEffects
-        ) {
-          if (dec) {
-            if (
-              !dec.closing &&
-              !this.scrolling &&
-              !this.motionBlocked &&
-              !this.suspended &&
-              dec.activeMotion?.events?.exit?.length &&
-              !dec.hidden
-            ) {
-              dec.closing = true;
-              const duration = dec.transition(
-                {},
-                { mode: "none" },
-                dec.activeMotion,
-                false,
-              );
-              dec.final = final;
-              dec.activeMotion = { mode: "none" };
-              dec.closingTimer = setTimeout(() => {
-                if (dec.closing && this.decorations.get(t.el) === dec) {
-                  dec.dispose();
-                  this.removeDecoration(t.el);
-                }
-              }, duration);
-            } else if (
-              !dec.closing ||
-              this.motionBlocked ||
-              this.suspended ||
-              dec.hidden
-            ) {
-              dec.dispose();
-              this.removeDecoration(t.el);
-            }
-          }
-          continue;
-        }
-        if (!dec) {
-          dec = new Decoration(t, (p) => this.asset(p));
-          this.decorations.set(t.el, dec);
-          this.viewportObserver?.observe(t.el);
-          this.resizeObserver?.observe(t.el);
-        }
-        if (dec.closing) {
-          clearTimeout(dec.closingTimer);
-          dec.closing = false;
-          dec.serialized = null;
-        }
-        const flags =
-          this.replay?.element === t.el
-            ? this.replay.flags
-            : this.adapter.state(t.el);
-        const trigger = final.motion?.trigger;
-        const active =
-          !trigger ||
-          trigger === "always" ||
-          this.replay?.element === t.el ||
-          (trigger !== "click" && flags[trigger]);
-        const activeMotion = active ? final.motion : { mode: "none" };
-        const serialized = JSON.stringify([
-          final,
-          this.motionBlocked,
-          !!active,
-        ]);
-        if (dec.serialized !== serialized) {
-          const previous = dec.activeMotion;
-          dec.transition(
-            final.style,
-            activeMotion,
-            previous,
-            this.motionBlocked || !!this.scrolling,
-          );
-          dec.final = final;
-          dec.activeMotion = activeMotion;
-          dec.serialized = serialized;
-        }
-        if (!partial && t.paintSources) dec.position();
-        dec.setScrollPaused(!!this.scrolling);
-        dec.setPlaying(
-          !this.suspended &&
-            !this.motionBlocked &&
-            (!this.backgroundView?.active ||
-              dec === this.backgroundView.background) &&
-            !this.adapter.state(t.el).disabled,
-        );
-        if (document.hidden || dec.hidden || this.motionBlocked) {
-          dec.cancel();
-        }
+      for (const target of targets) {
+        const profiles = this.profiles(target);
+        const replay = this.replay?.element === target.el;
+        const flags = replay ? this.replay.flags : this.adapter.state(target.el);
+        const plan = renderPlan(profiles, target, flags, { replay, svgCount: target.el.querySelectorAll("svg").length });
+        applyThemeTypography(plan.final, profiles, (image) => this.asset(image), target.target);
+        plans.push(plan);
       }
     }
-    for (const [el, dec] of this.decorations)
-      if ((!partial && !live.has(el)) || !el.isConnected) {
-        dec.dispose();
-        this.removeDecoration(el);
-      }
+    this.themeRenderer.reconcile(plans, {
+      partial, blocked: this.motionBlocked, scrolling: !!this.scrolling,
+      suspended: this.suspended, hidden: document.hidden, background: this.backgroundView,
+    });
     this.mcpAppBackground?.refresh(
       !!(this.summary.enabled || this.preview) &&
         [...this.decorations.values()].some(
@@ -1224,8 +1000,6 @@ export class Controller {
     if (this.disposed) return;
     this.disposed = true;
     this.request("transfer-cancel-owner").catch(() => {});
-    this.assetAbort?.abort();
-    this.assetQueue?.dispose(Error("연결이 종료되었습니다."));
     clearInterval(this.timer);
     clearTimeout(this.scrollTimer);
     this.viewportObserver?.disconnect();
@@ -1239,16 +1013,14 @@ export class Controller {
     const mcpCleanup = this.mcpAppBackground?.dispose();
     this.greetingVisibility?.dispose();
     this.backgroundInfo?.dispose();
-    for (const dec of this.decorations.values()) dec.dispose();
-    this.decorations.clear();
+    this.themeRenderer.clear();
     this.panel?.dispose();
     for (const p of this.pending.values()) {
       clearTimeout(p.timer);
       p.reject(Error("연결이 종료되었습니다."));
     }
     this.pending.clear();
-    for (const media of this.assetCache.values()) disposeMedia(media);
-    this.assetCache.clear();
+    this.mediaRepository.dispose();
     delete window.__coskin;
     return mcpCleanup;
   }

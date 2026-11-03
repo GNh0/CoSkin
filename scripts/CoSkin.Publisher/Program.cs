@@ -3,10 +3,12 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.IO.Compression;
 using System.Diagnostics;
+using CoSkin;
 
 const string keyName = "CoSkin.GitHubReleasePublisher.v1";
-if (args.Length is not (2 or 5)) throw new InvalidDataException("Usage: initialize PUBLIC-SPKI | sign VERSION ZIP MANIFEST PUBLIC-SPKI");
-if (args[0] != "initialize" && args[0] != "sign") throw new InvalidDataException("Unknown publisher command");
+if (args.Length is not (2 or 5 or 6)) throw new InvalidDataException("Usage: initialize PUBLIC-SPKI | sign VERSION ZIP MANIFEST PUBLIC-SPKI | sign-compatibility REVISION MINIMUM-ENGINE CATALOG OUTPUT PUBLIC-SPKI");
+if (args[0] != "initialize" && args[0] != "sign" && args[0] != "sign-compatibility") throw new InvalidDataException("Unknown publisher command");
+if ((args[0] == "initialize" && args.Length != 2) || (args[0] == "sign" && args.Length != 5) || (args[0] == "sign-compatibility" && args.Length != 6)) throw new InvalidDataException("Incorrect publisher argument count");
 var exists = CngKey.Exists(keyName, CngProvider.MicrosoftSoftwareKeyStorageProvider);
 if (!exists && args[0] != "initialize") throw new InvalidDataException("Initialize the current user's publisher key first.");
 using var key = exists ? CngKey.Open(keyName, CngProvider.MicrosoftSoftwareKeyStorageProvider) : CngKey.Create(CngAlgorithm.ECDsaP256, keyName, new CngKeyCreationParameters { Provider = CngProvider.MicrosoftSoftwareKeyStorageProvider, KeyUsage = CngKeyUsages.Signing, ExportPolicy = CngExportPolicies.None });
@@ -21,6 +23,25 @@ if (args[0] == "initialize")
     return;
 }
 if (!File.Exists(publicFile)) throw new InvalidDataException("Publisher SPKI is required.");
+if (args[0] == "sign-compatibility")
+{
+    if (!long.TryParse(args[1], out var revision) || revision is < 1 or > 9007199254740991) throw new InvalidDataException("Compatibility revision is invalid.");
+    var minimum = StableVersion.Parse(args[2]).ToString();
+    var catalogPath = Path.GetFullPath(args[3]);
+    if (new FileInfo(catalogPath).Length is < 2 or > AppCompatibilityStore.MaximumBytes) throw new InvalidDataException("Compatibility catalog size limit.");
+    var payload = File.ReadAllBytes(catalogPath);
+    var digest = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
+    var signed = Encoding.UTF8.GetBytes(CompatibilityUpdateContract.Canonical(revision, minimum, payload.Length, digest));
+    var signatureBytes = signer.SignData(signed, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+    var envelope = new JsonObject { ["formatVersion"] = 1, ["revision"] = revision, ["minimumEngineVersion"] = minimum,
+        ["bytes"] = payload.Length, ["sha256"] = digest, ["payload"] = Convert.ToBase64String(payload), ["signature"] = Convert.ToBase64String(signatureBytes) };
+    var encoded = Encoding.UTF8.GetBytes(envelope.ToJsonString());
+    CompatibilityUpdateContract.Verify(encoded, publicKey);
+    using var destination = new FileStream(Path.GetFullPath(args[4]), FileMode.CreateNew);
+    destination.Write(encoded);
+    Console.WriteLine("Signed compatibility revision " + revision + ". Private key remains in Windows CNG.");
+    return;
+}
 var version = args[1];
 if (!System.Text.RegularExpressions.Regex.IsMatch(version, @"^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$")) throw new InvalidDataException("Stable SemVer is required.");
 var zip = Path.GetFullPath(args[2]);

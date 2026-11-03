@@ -6,6 +6,7 @@ import {
   ShellSurfaceStrategy,
   discoveryContext,
   paintBoundarySelector,
+  surfaceFixPaintSources,
 } from "./surface-discovery.js";
 const shellStrategy = new ShellSurfaceStrategy();
 const pseudoStrategy = new PseudoBackdropStrategy();
@@ -264,6 +265,18 @@ export function discoverPaintSources(
   if (!composer)
     for (const source of pseudoStrategy.discoverPaneBackdrops(context))
       if (!plans.has(source.element)) plans.set(source.element, source);
+  if (!composer)
+    for (const source of surfaceFixPaintSources(context)) {
+      const old = plans.get(source.element);
+      plans.set(source.element, {
+        ...old,
+        ...source,
+        preserveBackground: old
+          ? !!old.preserveBackground
+          : source.preserveBackground,
+        clearImage: !!(old?.clearImage || source.clearImage),
+      });
+    }
   return [...plans.values()].filter(
     (source) =>
       !profile.protect.length ||

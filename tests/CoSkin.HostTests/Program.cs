@@ -23,6 +23,8 @@ try
     Reject(() => ExternalImportOptions.ShowLibrary(new JsonObject { ["op"] = "health", ["previewDiagnostics"] = "true" }), "미리보기 진단 상태 읽기 형식 경계 유지");
     WindowCapacityTests.Run(Check);
     AppCompatibilityTests.Run(Check, Reject, scratch);
+    await CompatibilityUpdateTests.Run(Check, Reject, scratch);
+    await DraftLifecycleTests.Run(Check, Reject, scratch);
     MediaMetadataTests.Run(Check);
     await RendererRepliesTests.Run(Check);
     await RendererReadinessTests.Run(Check);
@@ -576,6 +578,22 @@ try
     Check(fake.Read(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\CoSkin", "DisplayVersion")?.Data.GetValue<string>() == "0.1.1", "상위 안정 버전 설치 등록 갱신");
     Check(fake.Read(InstallationService.StartupKey, InstallationService.StartupName)?.Data.GetValue<string>() == "\"" + intermediate.Executable + "\" --resident", "새 버전 설치 때 로그인 대상 원자 전환");
     Check(fake.ShortcutTarget(intermediate.DesktopShortcut!) == intermediate.Executable, "새 버전 설치 때 바탕화면 대상 갱신");
+    Check(fake.Read(extensionKey, "")?.Data.GetValue<string>() == "%ORIGINAL%" && !intermediate.Registrations.Any(change => change.Key == extensionKey), "파일 연결 명시적 해제는 이전 연결 복구 후 소유 기록에서도 제거");
+
+    var optOutPlatform = new FakeInstallationPlatform(Path.Combine(scratch, "opt-out-programs", "CoSkin.lnk"));
+    var optOutInstaller = new InstallationService(Path.Combine(scratch, "opt-out-installation"), optOutPlatform);
+    var optedIn = optOutInstaller.Install(bundle, true, "0.1.0");
+    var optedOut = optOutInstaller.Install(bundle, false, "0.1.1", desktopShortcut: false);
+    Check(optedOut.DesktopShortcut is null && !File.Exists(optedIn.DesktopShortcut) && optOutPlatform.Read(extensionKey, "") is null, "설치 옵션 해제는 바로가기와 파일 연결을 기록까지 해제");
+    var optOutUpdate = new TrustedUpdate(StableVersion.Parse("0.1.2"), new Uri(payloadUrl), 1, "fixture");
+    await new UpdateSwitch(optOutInstaller, new FakeUpdateHosts(true)).Run(bundle, optOutUpdate, 103, CancellationToken.None);
+    Check(optOutInstaller.Current().DesktopShortcut is null && !File.Exists(optedIn.DesktopShortcut) && optOutPlatform.Read(extensionKey, "") is null, "후속 자동 업데이트는 사용자가 해제한 설치 옵션을 되살리지 않음");
+    var externalPlatform = new FakeInstallationPlatform(Path.Combine(scratch, "external-association-programs", "CoSkin.lnk"));
+    var externalInstaller = new InstallationService(Path.Combine(scratch, "external-association-installation"), externalPlatform);
+    externalInstaller.Install(bundle, true, "0.1.0");
+    externalPlatform.Write(extensionKey, "", new RegistrationValue("String", JsonValue.Create("External.Theme")!));
+    externalInstaller.Install(bundle, false, "0.1.1", desktopShortcut: false);
+    Check(externalPlatform.Read(extensionKey, "")?.Data.GetValue<string>() == "External.Theme", "연결 해제는 설치 후 다른 앱이 바꾼 파일 연결을 보존");
 
     var upgraded = installer.Install(bundle, false, "1.0.0");
     Check(installed.Executable != upgraded.Executable && intermediate.Executable != upgraded.Executable && !File.Exists(installed.Executable) && File.Exists(intermediate.Executable) && upgraded.Files.Length == 6, "0.1.0→0.1.1→1.0.0 설치 후 직전 정상 버전만 보존");
@@ -979,6 +997,7 @@ try
     await TransferOwnerTests.Run(Check, scratch);
     await LibraryMediaTests.Run(Check, scratch);
     await BackgroundExportTests.Run(Check, scratch);
+    await LibraryTransactionTests.Run(Check, scratch);
     TrayIconRecoveryTests.Run(Check);
     Console.WriteLine($"{passed} tests passed");
 }

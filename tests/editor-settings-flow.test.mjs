@@ -129,7 +129,7 @@ function setup(values = {}) {
       },
       request: async (operation) => {
         calls.push(operation);
-        return operation === "read" ? structuredClone(original) : {};
+        return operation === "read-snapshot" ? { document: structuredClone(original), revision: 1 } : {};
       },
       update: async (operation) => {
         calls.push(operation);
@@ -398,7 +398,7 @@ test("visible inspector preview cancel restores the saved draft while preserving
   assert.deepEqual(panel.c.summary.bindings, binding);
   assert.deepEqual(
     calls.filter((operation) => !["stopReplay", "render"].includes(operation)),
-    ["read", "draft-clear"],
+    ["read-snapshot"],
   );
 });
 
@@ -419,7 +419,7 @@ test("saving an unchanged inspector is disabled and a draft save retains separat
   ).listeners.click();
   assert.equal(panel.baseRevision, 2);
   assert.equal(panel.dirty, false);
-  assert.deepEqual(calls, ["save", "draft-clear"]);
+  assert.deepEqual(calls, ["save"]);
   assert.equal(panel.c.summary.bindings.global.id, "applied.other");
 });
 

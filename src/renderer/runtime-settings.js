@@ -79,13 +79,21 @@ export function settingsPage(panel, section) {
       "control.runtimeUpdates",
       "control.runtimeUpdatesHelp",
     ],
+    [
+      "automaticCompatibilityUpdates",
+      "control.runtimeCompatibilityUpdates",
+      "control.runtimeCompatibilityUpdatesHelp",
+    ],
   ]) {
     const input = h("input", {
       type: "checkbox",
       class: "panel-switch",
       "aria-label": t(title),
     });
-    input.checked = preferences[key];
+    input.checked =
+      key === "automaticCompatibilityUpdates"
+        ? preferences[key] !== false
+        : preferences[key];
     input.disabled =
       panel.busy ||
       (key === "startAtSignIn" &&

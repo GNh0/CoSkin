@@ -4,7 +4,7 @@ import { featurePageContentRoots } from "./page-surfaces.js";
 export const paneSelector =
   '[data-app-shell-focus-area="secondary"],[data-app-shell-focus-area="right-panel"],[data-app-shell-focus-area="bottom-panel"],[data-app-shell-right-panel]';
 export const shellSelector =
-  '[data-app-shell-focus-area="main"],[data-app-shell-main-surface],main,[role="main"],' +
+  '[data-app-shell-focus-area="main"],[data-app-shell-main-surface],main,[role="main"],.messaging-root.messaging-embedded,' +
   paneSelector;
 export const paintBoundarySelector =
   '[data-coskin-ui],[data-coskin-decoration],[data-coskin-transition],iframe,webview,[role="dialog"],[role="menu"],[role="listbox"],[role="tooltip"],[popover],[data-message-id],[data-message-author-role],article,pre,canvas,video,input,textarea,button,[contenteditable="true"],.monaco-editor,.cm-editor,[data-summary-panel-variant],[data-codex-cloud-computer],[data-dot-computer-preview],.message-row,.message-surface,.message-bubble,[role="listitem"]';
@@ -403,4 +403,36 @@ export function compatibilityMutationNeedsDiscovery(
       return true;
   }
   return false;
+}
+
+export function surfaceFixPaintSources(ctx) {
+  const plans = new Map();
+  let remaining = 128;
+  for (const fix of ctx.profile.surfaceFixes)
+    for (const element of ctx.snapshot.query(ctx.root, fix.selector)) {
+      if (--remaining < 0) return [...plans.values()];
+      if (
+        !visible(element, ctx) ||
+        !element.closest(
+          'main,aside,[role="main"],[data-app-shell-main-surface]',
+        )
+      )
+        continue;
+      const old = plans.get(element);
+      const next = {
+        element,
+        preserveBackground: !fix.clear.includes("background"),
+        clearImage: fix.clear.includes("backgroundImage"),
+        clearBorder: fix.clear.includes("border"),
+        clearShadow: fix.clear.includes("shadow"),
+        reason: "hotfix-paint",
+      };
+      if (old) {
+        next.preserveBackground &&= old.preserveBackground;
+        for (const key of ["clearImage", "clearBorder", "clearShadow"])
+          next[key] ||= old[key];
+      }
+      plans.set(element, next);
+    }
+  return [...plans.values()];
 }
