@@ -1,11 +1,17 @@
+// @ts-check
+import { defaultPaint } from "./profile-selectors.js";
+
 /** Reserve real layout space for temporary mode controls, then restore exact inline styles. */
 export function createModeLayout(doc = document, readStyle = getComputedStyle) {
+  /** @type {HTMLElement | null | undefined} */
   let surface;
-  let saved;
+  /** @type {string[][]} */
+  let saved = [];
   return {
+    /** @param {boolean} active */
     update(active) {
       const next = active
-        ? doc.querySelector("[data-app-shell-workspace-row]")
+        ? /** @type {HTMLElement | null} */ (doc.querySelector(defaultPaint.workspaceMarker))
         : null;
       if (surface === next) return;
       if (surface) {
@@ -16,10 +22,11 @@ export function createModeLayout(doc = document, readStyle = getComputedStyle) {
       }
       surface = next;
       if (!surface) return;
+      const target = surface;
       saved = ["padding-top", "box-sizing"].map((property) => [
         property,
-        surface.style.getPropertyValue(property),
-        surface.style.getPropertyPriority(property),
+        target.style.getPropertyValue(property),
+        target.style.getPropertyPriority(property),
       ]);
       const top = parseFloat(readStyle(surface).paddingTop) || 0;
       surface.style.setProperty("box-sizing", "border-box", "important");

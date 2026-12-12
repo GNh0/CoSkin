@@ -1,3 +1,4 @@
+// @ts-check
 import { decodeMedia, disposeMedia } from "./media.js";
 import { isVideoMime } from "../core/media-limits.js";
 import { downloadBytes, downloadBlob, throwIfAborted } from "./file-transfer.js";
@@ -6,16 +7,29 @@ import { applyThemeTypography } from "./theme-typography.js";
 import { t } from "./messages.js";
 import { readPoster, storePosterLater } from "./poster-cache.js";
 import { openAssetSource, decodeAssetSource } from "./media-source.js";
-/** Draws a code-owned sample workspace. No current Codex content is read. */
+/** @typedef {import("./theme-typography.js").FinalLayer} FinalLayer */
+/** @typedef {Partial<Record<import("../core/contracts.ts").LayerName, FinalLayer | null>>} SceneStyle */
+/**
+ * Draws a code-owned sample workspace. No current Codex content is read.
+ * @param {CanvasRenderingContext2D} context
+ * @param {import("./file-transfer.js").HostRequester} controller
+ * @param {import("../core/contracts.ts").ThemeDocument} document
+ * @param {AbortSignal} [signal]
+ */
 export async function drawPreviewScene(context, controller, document, signal) {
   throwIfAborted(signal);
   const profile = document.theme.profiles.find(
     (p) => p.id === document.manifest.defaultProfile,
   );
+  /** @type {Map<string, SceneStyle>} */
   const styles = new Map();
+  /** @type {Map<string, ImageBitmap>} */
   const images = new Map();
+  /** @type {import("./media.js").DecodedMedia[]} */
   const videos = [];
+  /** @type {Map<string, import("./theme-typography.js").PaletteMedia & { width: number, height: number }>} */
   const previewMedia = new Map();
+  /** @type {Set<string>} */
   const animatedAssets = new Set();
   const styledProfile = {
     ...profile,
@@ -23,6 +37,11 @@ export async function drawPreviewScene(context, controller, document, signal) {
     fontFamily: document.theme.fontFamily,
   };
   let loaded = false;
+  /**
+   * @param {string} target
+   * @param {import("../core/contracts.ts").Flags} [state]
+   * @returns {SceneStyle}
+   */
   const style = (target, state = {}) => {
     const key = target + JSON.stringify(state);
     if (!styles.has(key)) {
@@ -30,13 +49,13 @@ export async function drawPreviewScene(context, controller, document, signal) {
       if (loaded)
         applyThemeTypography(
           final,
-          [styledProfile],
+          [/** @type {import("./theme-typography.js").TypographyProfile} */ (styledProfile)],
           (image) => previewMedia.get(document.assets[image]),
           target,
         );
       styles.set(key, final.style || {});
     }
-    return styles.get(key);
+    return /** @type {SceneStyle} */ (styles.get(key));
   };
   try {
     for (const target of [
@@ -64,7 +83,7 @@ export async function drawPreviewScene(context, controller, document, signal) {
             animatedAssets.add(hash);
             continue;
           }
-          const source = await openAssetSource(controller, hash, signal);
+          const source = await openAssetSource(controller, hash, signal, undefined, { video: videoAsset });
           if (source) {
             const media = await decodeAssetSource(controller, source, signal);
             if (isVideoMime(source.mime)) {
@@ -112,10 +131,27 @@ export async function drawPreviewScene(context, controller, document, signal) {
       });
     loaded = true;
     styles.clear();
+    /**
+     * @param {number} x
+     * @param {number} y
+     * @param {number} w
+     * @param {number} h
+     * @param {number} r
+     */
     const rounded = (x, y, w, h, r) => {
       context.beginPath();
       context.roundRect(x, y, w, h, r);
     };
+    /**
+     * @param {string} target
+     * @param {number} x
+     * @param {number} y
+     * @param {number} w
+     * @param {number} h
+     * @param {string} color
+     * @param {number} [r]
+     * @param {import("../core/contracts.ts").Flags} [state]
+     */
     const surface = (target, x, y, w, h, color, r = 0, state = {}) => {
       const values = style(target, state);
       context.save();
@@ -123,7 +159,7 @@ export async function drawPreviewScene(context, controller, document, signal) {
       context.clip();
       context.fillStyle = color;
       context.fillRect(x, y, w, h);
-      for (const name of ["background", "decoration"]) {
+      for (const name of /** @type {const} */ (["background", "decoration"])) {
         const layer = values[name];
         if (!layer) continue;
         context.globalAlpha = layer.opacity ?? 1;
@@ -131,7 +167,7 @@ export async function drawPreviewScene(context, controller, document, signal) {
           context.fillStyle = layer.color;
           context.fillRect(x, y, w, h);
         }
-        const image = images.get(document.assets[layer.image]);
+        const image = images.get(document.assets[/** @type {string} */ (layer.image)]);
         if (image) {
           let iw = w,
             ih = h;
@@ -164,6 +200,14 @@ export async function drawPreviewScene(context, controller, document, signal) {
       }
       return values;
     };
+    /**
+     * @param {string} value
+     * @param {number} x
+     * @param {number} y
+     * @param {number} [size]
+     * @param {string} [color]
+     * @param {number} [weight]
+     */
     const label = (value, x, y, size = 11, color = "#aeb5c5", weight = 400) => {
       context.fillStyle = color;
       context.font =
@@ -190,39 +234,42 @@ export async function drawPreviewScene(context, controller, document, signal) {
       context.fill();
     }
     label("Codex", 72, 24, 10, "#a9afbd");
-    surface("navigation.bar", 8, 33, 36, 359, "#151820");
-    surface("sidebar.surface", 44, 33, 150, 359, "#191d26");
+    // Codex 26.1209 layout: one sidebar with its own header and destination
+    // list; the separate icon rail is gone.
+    surface("sidebar.surface", 8, 33, 186, 359, "#191d26");
     surface("main.surface", 194, 33, 438, 359, "transparent");
-    for (const [target, glyph, y] of [
-      ["navigation.home", "⌂", 68],
-      ["navigation.library", "▤", 108],
-      ["navigation.images", "▧", 148],
-    ]) {
-      const values = surface(target, 14, y - 17, 24, 26, "#ffffff03", 7);
-      const image = images.get(document.assets[values.icon?.image]);
-      if (image) context.drawImage(image, 18, y - 13, 16, 16);
-      else label(glyph, 20, y, 18, "#b8c0cf");
+    label("Codex", 20, 58, 12, sidebarInk, 600);
+    label("⌕", 156, 58, 12, sidebarInk);
+    label("✦", 174, 58, 11, sidebarInk);
+    for (const [glyph, width, y] of /** @type {[string, number, number][]} */ ([
+      ["✎", 58, 86],
+      ["◇", 46, 108],
+      ["▦", 54, 130],
+    ])) {
+      label(glyph, 20, y, 11, sidebarInk);
+      context.fillStyle = "#69758b55";
+      rounded(38, y - 7, width, 5, 2);
+      context.fill();
     }
-    label("CoSkin", 64, 64, 13, sidebarInk, 600);
-    label(t("sampleProject"), 64, 106, 10, sidebarInk, 500);
-    surface("sidebar.project-row", 55, 118, 129, 25, "#ffffff04", 6);
-    label("▱", 64, 135, 12, projectInk);
-    label(t("sampleProject"), 81, 134, 10, projectInk);
+    label(t("sampleProject"), 20, 160, 10, sidebarInk, 500);
+    surface("sidebar.project-row", 15, 170, 172, 25, "#ffffff04", 6);
+    label("▱", 24, 187, 12, projectInk);
+    label(t("sampleProject"), 41, 186, 10, projectInk);
     const selected = surface(
       "sidebar.thread-row",
-      55,
-      151,
-      129,
+      15,
+      203,
+      172,
       27,
       "#363b51",
       7,
       { selected: true },
     );
-    label(t("sampleChat"), 70, 169, 10, selected.text?.color || sidebarInk);
+    label(t("sampleChat"), 30, 221, 10, selected.text?.color || sidebarInk);
     for (let i = 0; i < 3; i++) {
-      surface("sidebar.thread-row", 55, 186 + i * 31, 129, 25, "#ffffff02", 6);
+      surface("sidebar.thread-row", 15, 238 + i * 31, 172, 25, "#ffffff02", 6);
       context.fillStyle = "#69758b33";
-      rounded(69, 195 + i * 31, 82 - i * 14, 5, 2);
+      rounded(30, 247 + i * 31, 96 - i * 16, 5, 2);
       context.fill();
     }
     label("✦", 397, 131, 27, mainInk);

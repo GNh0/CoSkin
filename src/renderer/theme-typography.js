@@ -1,3 +1,4 @@
+// @ts-check
 import {
   paletteFromPixels,
   readableThemeColor,
@@ -5,13 +6,25 @@ import {
   contrastRatio,
 } from "../core/theme-colors.js";
 import { resolve } from "../core/engine.ts";
+/** @typedef {import("../core/contracts.ts").LayerName} LayerName */
+/** @typedef {import("../core/contracts.ts").LayerStyle & { cascade?: boolean }} FinalLayer */
+/** @typedef {{ style?: Partial<Record<LayerName, FinalLayer | null>> }} FinalState */
+/** @typedef {import("../core/contracts.ts").Profile & { fontFamily?: string, autoTextColor?: boolean }} TypographyProfile */
+/**
+ * Decoded media as far as palette sampling cares.
+ * @typedef {{ frames?: { image: CanvasImageSource }[], videoUrl?: string, animated?: boolean }} PaletteMedia
+ */
+/** @type {WeakMap<PaletteMedia, ReturnType<typeof paletteFromPixels>>} */
 const palettes = new WeakMap();
+/** @param {PaletteMedia | null | undefined} media */
 export function mediaPalette(media) {
   if (!media?.frames?.[0]?.image) return null;
   if (!palettes.has(media)) {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 24;
-    const context = canvas.getContext("2d", { willReadFrequently: true });
+    const context = /** @type {CanvasRenderingContext2D} */ (
+      canvas.getContext("2d", { willReadFrequently: true })
+    );
     context.drawImage(media.frames[0].image, 0, 0, 24, 24);
     palettes.set(
       media,
@@ -20,6 +33,12 @@ export function mediaPalette(media) {
   }
   return palettes.get(media);
 }
+/**
+ * @param {FinalState} final resolved style, updated in place
+ * @param {(TypographyProfile | undefined)[]} profiles missing when a binding names an absent profile
+ * @param {(image: string) => PaletteMedia | "" | null | undefined} asset
+ * @param {string} target
+ */
 export function applyThemeTypography(final, profiles, asset, target) {
   const text = final.style?.text;
   if (text === null) return;
@@ -28,8 +47,10 @@ export function applyThemeTypography(final, profiles, asset, target) {
     final.style ??= {};
     final.style.text = { ...text, family, cascade: true };
   }
+  /** Present whenever `final` carried a text layer. */
+  const style = () => /** @type {NonNullable<FinalState["style"]>} */ (final.style);
   if (text?.autoColor === false && text.color) {
-    final.style.text = { ...final.style.text, cascade: true };
+    style().text = { ...style().text, cascade: true };
     return;
   }
   if (
@@ -40,23 +61,29 @@ export function applyThemeTypography(final, profiles, asset, target) {
     return;
   const wallpaper = [...profiles]
     .reverse()
-    .flatMap((profile) => profile.rules)
+    .flatMap((profile) => profile?.rules || [])
     .find(
       (rule) =>
         ["app.background", "main.surface"].includes(rule.target) &&
         rule.states.base?.style?.background?.image,
-    )?.states.base.style.background;
+    )?.states.base?.style?.background;
   const themePalette = mediaPalette(
-    wallpaper?.image ? asset(wallpaper.image) : null,
+    wallpaper?.image ? asset(wallpaper.image) || null : null,
   );
   const own = final.style?.background;
+  /** @param {FinalLayer | null | undefined} layer */
   const mediaBounds = (layer) => {
-    const media = layer?.image ? asset(layer.image) : null;
+    const media = layer?.image ? asset(layer.image) || null : null;
     const palette = mediaPalette(media);
-    return media?.videoUrl || media?.animated || media?.frames?.length > 1
+    return media?.videoUrl || media?.animated || (media?.frames?.length ?? 0) > 1
       ? ["#000000", "#ffffff"]
       : palette?.bounds || [layer?.color || "#20232c"];
   };
+  /**
+   * @param {FinalLayer | null | undefined} layer
+   * @param {string[]} behind
+   * @returns {string[]}
+   */
   const paint = (layer, behind) => {
     if (!layer) return behind;
     return [
@@ -103,7 +130,7 @@ export function applyThemeTypography(final, profiles, asset, target) {
       backgrounds = paint({ ...own, opacity }, behind);
       color = readableThemeColor(accent, backgrounds);
     }
-    final.style.background = { ...own, opacity };
+    style().background = { ...own, opacity };
   }
   final.style ??= {};
   final.style.text = {

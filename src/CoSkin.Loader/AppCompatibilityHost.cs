@@ -34,8 +34,9 @@ internal sealed class AppCompatibilityHost
         {
             var selected = Volatile.Read(ref policy);
             if (!force && delivery.Revision == selected.Revision) return "skipped";
-            var serialized = selected.Document?.ToJsonString() ?? "null";
-            var response = await window.Evaluate("window.__coskinCompatibilityHotfix=" + serialized + ";window.__coskin?.receiveCompatibility?.(" + serialized + ") ?? null", TimeSpan.FromSeconds(3));
+            var response = await window.Run(new RendererScript()
+                .Set(RendererGlobal.CompatibilityHotfix, selected.Document)
+                .Call(RendererMethod.ReceiveCompatibility.With(selected.Document).OrElse(null)), TimeSpan.FromSeconds(3));
             if (response?["reason"]?.GetValue<string>() == "busy") return "deferred";
             if (response?["reason"]?.GetValue<string>() == "render") return "failed";
             delivery.Revision = selected.Revision;
@@ -63,9 +64,8 @@ internal sealed class AppCompatibilityHost
     {
         if (candidate is not null) candidate = AppCompatibilityStore.Validate(candidate);
         var previous = Current;
-        var serialized = candidate?.ToJsonString() ?? "null";
         cancellationToken.ThrowIfCancellationRequested();
-        await Task.WhenAll(windows.Select(window => window.Evaluate("(() => { if (typeof window.__coskinValidateCompatibility === 'function') window.__coskinValidateCompatibility(" + serialized + "); return true; })()", TimeSpan.FromSeconds(3))));
+        await Task.WhenAll(windows.Select(window => window.Call(RendererMethod.ValidateCompatibility.With(candidate), TimeSpan.FromSeconds(3))));
         cancellationToken.ThrowIfCancellationRequested();
         store.Commit(candidate);
         Volatile.Write(ref policy, new(candidate, Volatile.Read(ref policy).Revision + 1)); LoadError = null;

@@ -1,5 +1,19 @@
+// @ts-check
+/** @typedef {{ value: string, priority: string }} PaintValue */
+/** @typedef {{ original: PaintValue, applied: PaintValue, owners: Map<symbol, PaintValue> }} PaintState */
+/** Painted nodes are always styleable (HTML/SVG); callers may hold them as plain `Element`. */
+/** @param {Element} element */
+const styleOf = (element) => /** @type {HTMLElement} */ (element).style;
+/** @type {WeakMap<Element, Map<string, PaintState>>} */
 const properties = new WeakMap();
+/** @type {WeakMap<Document, CSSStyleDeclaration>} */
 const parsers = new WeakMap();
+/**
+ * @param {Element} element
+ * @param {string} property
+ * @param {PaintValue} desired
+ * @returns {PaintValue}
+ */
 const normalized = (element, property, desired) => {
   const document = element.ownerDocument;
   if (!document?.createElement) return desired;
@@ -15,17 +29,24 @@ const normalized = (element, property, desired) => {
     priority: style.getPropertyPriority(property),
   };
 };
+/**
+ * @param {Element} element
+ * @param {string} property
+ * @returns {PaintValue}
+ */
 const read = (element, property) => ({
-  value: element.style.getPropertyValue(property),
-  priority: element.style.getPropertyPriority(property),
+  value: styleOf(element).getPropertyValue(property),
+  priority: styleOf(element).getPropertyPriority(property),
 });
+/** @param {PaintValue} left @param {PaintValue} right */
 const equal = (left, right) =>
   left.value === right.value && left.priority === right.priority;
+/** @param {Element} element @param {string} property @param {PaintValue} desired */
 const write = (element, property, desired) => {
   if (equal(read(element, property), desired)) return read(element, property);
   if (desired.value)
-    element.style.setProperty(property, desired.value, desired.priority);
-  else element.style.removeProperty(property);
+    styleOf(element).setProperty(property, desired.value, desired.priority);
+  else styleOf(element).removeProperty(property);
   return read(element, property);
 };
 
@@ -33,8 +54,15 @@ const write = (element, property, desired) => {
 export class NativePaintScope {
   constructor() {
     this.owner = Symbol("CoSkin native paint");
+    /** @type {Map<Element, Set<string>>} */
     this.entries = new Map();
   }
+  /**
+   * @param {Element} element
+   * @param {string} property
+   * @param {string} value
+   * @param {string} [priority]
+   */
   set(element, property, value, priority = "important") {
     let node = properties.get(element);
     if (!node) {
@@ -58,6 +86,7 @@ export class NativePaintScope {
     }
     tracked.add(property);
   }
+  /** @param {Element} element */
   release(element) {
     const tracked = this.entries.get(element);
     if (!tracked) return;
@@ -74,7 +103,7 @@ export class NativePaintScope {
         property,
         remaining.at(-1) || state.original,
       );
-      if (!remaining.length) node.delete(property);
+      if (!remaining.length) node?.delete(property);
     }
     if (!node?.size) properties.delete(element);
     this.entries.delete(element);

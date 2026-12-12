@@ -128,7 +128,9 @@
       do { token = crypto.randomBytes(32).toString("hex"); } while (registrations.has(token));
       registrations.set(token, {path: filePath, mime: parameters.mime, length: parameters.length,
         hash: parameters.hash, stat: opened.stat, streams: new Set()});
+      const proxyHost = globalThis.__coskinRendererBridge?.mediaProxyHost;
       return {available: true, url: endpoint.url + "/media/" + token,
+        ...(typeof proxyHost === "string" && parameters.mime.startsWith("video/") ? {proxyUrl: proxyHost + token} : {}),
         mime: parameters.mime, length: parameters.length, token};
     } finally { registering--; await opened?.file.close(); }
   };
@@ -312,10 +314,11 @@
     });
   });
   const metadata = http.createServer((incoming, response) => {
-    response.setHeader("Connection", "close");
     response.setHeader("Cache-Control", "no-store");
     response.setHeader("X-Content-Type-Options", "nosniff");
     const token = /^\/media\/([a-f0-9]{64})$/.exec(incoming.url || "")?.[1];
+    // Video playback issues many Range reads; keep those on one connection.
+    if (!token) response.setHeader("Connection", "close");
     if (token) {
       const origin = incoming.headers.origin;
       if (origin !== undefined && !["app://-", "null"].includes(origin)) {

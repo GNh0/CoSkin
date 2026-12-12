@@ -29,6 +29,19 @@ internal static class AppCompatibilityTests
             reject(()=>store.Commit(invalid),"유효하지 않은 호환 핫픽스는 원본 저장 전에 거절");
             check(before.SequenceEqual(File.ReadAllBytes(Path.Combine(root,"app-compatibility.json"))),"거절한 핫픽스가 현재 규칙을 바꾸지 않음");
         }
+        var withTargets = Document();
+        withTargets["targets"] = JsonNode.Parse("""{"main.surface":[{"role":"main"},{"tag":"div","classPrefix":"_WorkspaceContent_"}],"navigation.search":[{"label":"Search chats"},{"tag":"button","attribute":"data-search","value":"true"}]}""");
+        store.Commit(withTargets);
+        check(store.Read()!["targets"]!["main.surface"]!.AsArray().Count == 2, "프로파일 대상 표식(targets)을 가진 서명 핫픽스 허용");
+        foreach (var bad in new[] {
+            """{"main.surface":[{"selector":"main *"}]}""", """{"main.surface":[{"role":"main","label":"x"}]}""",
+            """{"main.surface":[{"role":"presentation"}]}""", """{"main.surface":[{"tag":"script","role":"main"}]}""",
+            """{"main.surface":[{"classPrefix":"a b"}]}""", """{"main.surface":[]}""", """{"Main Surface!":[{"role":"main"}]}""",
+            """{"main.surface":[{"label":"bad\u0001"}]}""", """{"main.surface":[{"role":"main","value":"x"}]}""" })
+        {
+            var invalid = Document(); invalid["targets"] = JsonNode.Parse(bad);
+            reject(() => store.Commit(invalid), "잘못된 대상 표식 거절: " + bad);
+        }
         store.Commit(null); check(store.Read() is null,"호환 규칙 제거는 코어의 기본 전략 복원");
         var oversized=Path.Combine(root,"oversized.json"); File.WriteAllText(oversized,new string(' ',AppCompatibilityStore.MaximumBytes+1));
         reject(()=>AppCompatibilityStore.ReadFile(oversized),"호환 핫픽스 파일 크기 제한");

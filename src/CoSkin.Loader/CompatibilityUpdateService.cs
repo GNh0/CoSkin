@@ -140,17 +140,10 @@ internal sealed class CompatibilityUpdateService
         if (file.Length is < 2 || file.Length > maximum) throw new InvalidDataException("화면 호환 수정 캐시 크기 제한");
         var bytes = new byte[file.Length]; file.ReadExactly(bytes); return bytes;
     }
-    private static void RejectLinks(string path)
-    {
-        for (var cursor = Path.GetFullPath(path); cursor is not null; cursor = Path.GetDirectoryName(cursor))
-            if ((File.Exists(cursor) || Directory.Exists(cursor)) && File.GetAttributes(cursor).HasFlag(FileAttributes.ReparsePoint))
-                throw new InvalidDataException("화면 호환 수정 캐시에 파일 연결을 사용할 수 없습니다.");
-    }
+    private static void RejectLinks(string path) => AtomicFile.RejectLinks(path, "화면 호환 수정 캐시에 파일 연결을 사용할 수 없습니다.");
     private static void Atomic(string path, byte[] bytes)
     {
         RejectLinks(path); Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try { File.WriteAllBytes(temporary, bytes); File.Move(temporary, path, true); }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        AtomicFile.Write(path, bytes);
     }
 }

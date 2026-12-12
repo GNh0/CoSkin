@@ -1,6 +1,19 @@
-import { h } from "./components.js";
+// @ts-check
+import { h, icon } from "./components.js";
 import { backgroundExportText } from "./background-export.js";
 
+/**
+ * One row of the host `background-export-list` reply.
+ * @typedef {{
+ *   jobId: string, name: string, state: string, format: string, resolution: string,
+ *   quality: string, width?: number, height?: number, timeSeconds: number,
+ *   error?: string, path?: string, destination: string, progress?: number,
+ * }} BackgroundDownloadJob
+ */
+/**
+ * @param {import("./background-export.js").BackgroundExportPanel} panel
+ * @param {HTMLElement} section
+ */
 export function backgroundDownloadsPage(panel, section) {
   const label = backgroundExportText;
   const root = h("div", { class: "panel-page background-downloads" });
@@ -19,12 +32,19 @@ export function backgroundDownloadsPage(panel, section) {
   const previous = h("button", { type: "button", text: label("previous") });
   const next = h("button", { type: "button", text: label("next") });
   const page = h("span");
+  const pager = h("div", { class: "row", hidden: "" }, [previous, page, next]);
+  // Same header shape as the library: title left, icon close right.
+  const close = panel.button("", () => {
+    panel.downloadsOpen = false;
+  });
+  close.className = "icon-button";
+  close.setAttribute("aria-label", label("close"));
+  close.setAttribute("title", label("close"));
+  close.append(icon("close"));
   root.append(
     h("header", { class: "page-header" }, [
       h("h1", { text: label("downloads") }),
-      panel.button(label("close"), () => {
-        panel.downloadsOpen = false;
-      }),
+      close,
     ]),
     h("p", { text: label("downloadsHint") }),
     h("div", { class: "row" }, [
@@ -35,27 +55,35 @@ export function backgroundDownloadsPage(panel, section) {
     error,
     empty,
     list,
-    h("div", { class: "row" }, [previous, page, next]),
+    pager,
     h("p", { class: "muted", text: label("clearHint") }),
   );
   section.append(root);
   let alive = true;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
   let busy = false;
   let pending = false;
   let changingLimit = false;
+  /** @type {Map<string, { element: HTMLElement, name: HTMLElement, options: HTMLElement, status: HTMLElement, path: HTMLElement, progress: HTMLProgressElement, cancel: HTMLButtonElement, retry: HTMLButtonElement }>} */
   const rows = new Map();
   panel.downloadsOffset ??= 0;
   panel.pageResources.push(() => {
     alive = false;
     clearTimeout(timer);
   });
+  /** @param {any} cause */
   const fail = (cause) => {
     if (alive) {
       error.hidden = false;
       error.textContent = label("failed") + " " + cause.message;
     }
   };
+  /**
+   * @param {string} operation
+   * @param {object} values
+   * @param {HTMLButtonElement | HTMLSelectElement} button
+   */
   const mutate = async (operation, values, button) => {
     button.disabled = true;
     try {
@@ -67,7 +95,7 @@ export function backgroundDownloadsPage(panel, section) {
     } catch (cause) {
       fail(cause);
     } finally {
-      if (alive) button.disabled = false;
+      if (alive) button.disabled = button === clear && !empty.hidden;
     }
   };
   const refresh = async () => {
@@ -78,7 +106,7 @@ export function backgroundDownloadsPage(panel, section) {
     }
     busy = true;
     clearTimeout(timer);
-    const offset = panel.downloadsOffset;
+    const offset = /** @type {number} */ (panel.downloadsOffset); // Defaulted above.
     try {
       const result = await panel.c.request("background-export-list", {
         offset,
@@ -101,6 +129,9 @@ export function backgroundDownloadsPage(panel, section) {
       empty.hidden = result.total !== 0;
       previous.disabled = offset === 0;
       next.disabled = offset + 50 >= result.total;
+      // One page needs no pager, and an empty list has nothing to clear.
+      pager.hidden = result.total <= 50;
+      clear.disabled = result.total === 0;
       page.textContent = result.total
         ? label("page", {
             start: offset + 1,
@@ -108,13 +139,15 @@ export function backgroundDownloadsPage(panel, section) {
             total: result.total,
           })
         : "";
-      const keys = new Set(result.jobs.map((job) => job.jobId));
+      /** @type {BackgroundDownloadJob[]} */
+      const jobs = result.jobs;
+      const keys = new Set(jobs.map((job) => job.jobId));
       for (const [key, row] of rows)
         if (!keys.has(key)) {
           row.element.remove();
           rows.delete(key);
         }
-      for (const job of result.jobs) {
+      for (const job of jobs) {
         let row = rows.get(job.jobId);
         if (!row) {
           const name = h("strong");
@@ -207,11 +240,11 @@ export function backgroundDownloadsPage(panel, section) {
     mutate("background-export-clear", {}, clear),
   );
   previous.addEventListener("click", () => {
-    panel.downloadsOffset = Math.max(0, panel.downloadsOffset - 50);
+    panel.downloadsOffset = Math.max(0, /** @type {number} */ (panel.downloadsOffset) - 50);
     refresh();
   });
   next.addEventListener("click", () => {
-    panel.downloadsOffset += 50;
+    panel.downloadsOffset = /** @type {number} */ (panel.downloadsOffset) + 50;
     refresh();
   });
   limit.addEventListener("change", async () => {

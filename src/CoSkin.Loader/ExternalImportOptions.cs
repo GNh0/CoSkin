@@ -5,7 +5,11 @@ internal static class ExternalImportOptions
 {
     internal static bool ShowLibrary(JsonObject command)
     {
-        JsonContract.Fields(command, "op", "path", "port", "codexPid", "showLibrary", "previewDiagnostics", "compatibilityDiagnostics");
+        JsonContract.Fields(command, "op", "path", "port", "codexPid", "showLibrary", "previewDiagnostics", "compatibilityDiagnostics", "domProbe");
+        if (command.ContainsKey("domProbe") &&
+            (command["op"]?.GetValue<string>() != "health" ||
+             command["domProbe"] is not JsonValue probe || !probe.TryGetValue<bool>(out _)))
+            throw new InvalidDataException("화면 구조 진단은 상태 읽기의 참·거짓 옵션이어야 합니다.");
         if (command.ContainsKey("compatibilityDiagnostics") &&
             (command["op"]?.GetValue<string>() != "health" ||
              command["compatibilityDiagnostics"] is not JsonValue compatibility || !compatibility.TryGetValue<bool>(out _)))

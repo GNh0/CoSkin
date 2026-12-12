@@ -1,0 +1,356 @@
+{
+  "format": "coskin.app-profile",
+  "formatVersion": 1,
+  "appId": "openai.codex.desktop",
+  "minAppVersion": "26.924",
+  "note": "Base Codex mapping: every DOM hook the adapter used up to 26.1209, version-agnostic as before. Each target lists an ordered fallback chain; a chain entry that is an array is one tier whose results are combined. The first tier that finds something decides. Fallback tiers carry onlyWithout guards so they never run while the primary hooks still exist in the page.",
+  "labels": {
+    "navigation.search": ["Search", "검색", "検索", "搜索"],
+    "navigation.new-thread": ["New chat", "New thread", "새 채팅", "新しいチャット", "新聊天"],
+    "composer.send": ["Send", "보내기", "送信", "发送"],
+    "composer.stop": ["Stop", "중지", "停止"],
+    "home.greeting": [
+      "무엇을 만들까요?",
+      "무엇을 작업할까요?",
+      "어떤 작업을 할까요?",
+      "What should we build?",
+      "What shall we build?",
+      "What would you like to build?",
+      "何を作りましょうか？",
+      "要创建什么？"
+    ]
+  },
+  "selectors": {
+    "navigation.click": "nav[data-app-navigation-rail=\"true\"] button,button[data-sidebar-destination],[data-interactive-row-button]",
+    "navigation.home": "button[data-sidebar-destination=\"builtin:home\"]",
+    "thread.preview": "div[role=\"tooltip\"][data-side=\"right\"]",
+    "message.viewport": ".messaging-root.messaging-embedded",
+    "sidebar.nav-list": "[data-sidebar-nav-list]"
+  },
+  "context": {
+    "activeThread": "[data-app-action-sidebar-thread-active=\"true\"]",
+    "threadId": "data-app-action-sidebar-thread-id",
+    "projectList": "[data-app-action-sidebar-project-list-id]",
+    "projectListId": "data-app-action-sidebar-project-list-id",
+    "currentProject": "[data-app-action-sidebar-project-row][aria-current=\"page\"]",
+    "projectId": "data-app-action-sidebar-project-id"
+  },
+  "state": {
+    "selected": [
+      ["data-app-action-sidebar-thread-selected", "true"],
+      ["aria-selected", "true"],
+      ["aria-current", "page"],
+      ["data-state", "active"]
+    ],
+    "disabled": [["aria-disabled", "true"]]
+  },
+  "anchors": {
+    "navigation.rail": {
+      "expect": "situational",
+      "cardinality": "first",
+      "chain": [{ "strategy": "data", "selector": "nav[data-app-navigation-rail=\"true\"]" }]
+    },
+    "sidebar.nav": {
+      "expect": "core",
+      "cardinality": "first",
+      "chain": [
+        { "strategy": "data", "from": "[data-sidebar-nav-list]", "closest": "nav" },
+        { "strategy": "aria", "selector": "aside nav", "onlyWithout": "[data-sidebar-nav-list],[data-app-navigation-rail]" }
+      ]
+    },
+    "workspace.row": {
+      "expect": "core",
+      "cardinality": "first",
+      "chain": [{ "strategy": "data", "selector": "[data-app-shell-workspace-row=\"true\"]" }]
+    },
+    "sidebar.entry-anchor": {
+      "expect": "core",
+      "cardinality": "first",
+      "within": "sidebar.nav",
+      "exclude": "[data-coskin-ui]",
+      "chain": [
+        { "strategy": "aria", "selector": "button[aria-label]", "names": "navigation.search", "nameAttributes": ["aria-label"] },
+        { "strategy": "structure", "selector": "button[aria-label]", "heuristic": "headerIconButton" }
+      ]
+    }
+  },
+  "destinations": {
+    "navigation.home": "home",
+    "navigation.codex": "codex",
+    "navigation.agents": "agents",
+    "navigation.activity": "activity",
+    "navigation.projects": "projects",
+    "navigation.sites": "sites",
+    "navigation.maps": "maps",
+    "navigation.gpts": "gpts",
+    "navigation.code-review": "pull-requests",
+    "navigation.automations": "automations",
+    "navigation.library": "library",
+    "navigation.images": "images",
+    "navigation.plugins": "customize",
+    "navigation.archive": "archive",
+    "navigation.skills": "skills",
+    "navigation.security": "security",
+    "navigation.shopping": "shopping",
+    "navigation.finance": "finance",
+    "navigation.business": "business",
+    "navigation.health": "health"
+  },
+  "destinationTemplate": {
+    "cardinality": "unique",
+    "expect": "situational",
+    "filter": ["visible"],
+    "exclude": "[hidden],[aria-hidden=\"true\"],[data-coskin-ui]",
+    "chain": [
+      { "strategy": "data", "selector": "button[data-sidebar-destination=\"builtin:{destination}\"],[role=\"menuitem\"][data-sidebar-destination=\"builtin:{destination}\"]" }
+    ]
+  },
+  "targets": {
+    "app.background": {
+      "cardinality": "first",
+      "expect": "core",
+      "chain": [
+        { "strategy": "data", "selector": "#root" },
+        { "strategy": "structure", "selector": "body > div:not([data-coskin-ui]):not([data-coskin-decoration])", "onlyWithout": "#root" }
+      ]
+    },
+    "main.surface": {
+      "cardinality": "all",
+      "expect": "core",
+      "filter": ["visible"],
+      "exclude": "[hidden],[aria-hidden=\"true\"],[data-coskin-ui],iframe,webview",
+      "chain": [
+        [
+          { "strategy": "structure", "heuristic": "featurePageContent" },
+          { "strategy": "data", "selector": "main[data-app-shell-main-surface],main[data-app-shell-focus-area=\"main\"],[role=\"main\"][data-app-shell-main-surface]" }
+        ],
+        { "strategy": "aria", "selector": "main,[role=\"main\"]", "onlyWithout": "[data-app-shell-main-surface],[data-app-shell-focus-area],[data-app-shell-frame],[data-app-shell-workspace-row]" },
+        { "strategy": "class", "tag": "div", "classPrefix": "_WorkspaceContent_", "onlyWithout": "[data-app-shell-main-surface],[data-app-shell-focus-area],[data-app-shell-frame],[data-app-shell-workspace-row],main,[role=\"main\"]" }
+      ]
+    },
+    "message.surface": {
+      "cardinality": "all",
+      "expect": "situational",
+      "chain": [{ "strategy": "structure", "heuristic": "messageSurfaces" }]
+    },
+    "summary.surface": {
+      "cardinality": "all",
+      "expect": "situational",
+      "chain": [{ "strategy": "data", "selector": "[data-summary-panel-variant=\"summary\"]" }]
+    },
+    "sidebar.surface": {
+      "cardinality": "first",
+      "expect": "core",
+      "chain": [
+        { "strategy": "data", "selector": "aside[data-app-shell-left-panel-appearance=\"default\"]" },
+        { "strategy": "structure", "from": "[data-sidebar-nav-list]", "closest": "aside", "onlyWithout": "[data-app-shell-left-panel-appearance]" },
+        { "strategy": "aria", "from": "nav", "closest": "aside", "onlyWithout": "[data-app-shell-left-panel-appearance],[data-sidebar-nav-list]" }
+      ]
+    },
+    "navigation.bar": {
+      "cardinality": "unique",
+      "expect": "situational",
+      "filter": ["railGeometry"],
+      "chain": [{ "strategy": "data", "selector": "nav[data-app-navigation-rail=\"true\"]" }]
+    },
+    "navigation.search": {
+      "cardinality": "unique",
+      "expect": "situational",
+      "filter": ["iconControl"],
+      "chain": [{ "strategy": "aria", "selector": "button", "names": "navigation.search" }]
+    },
+    "navigation.new-thread": {
+      "cardinality": "unique",
+      "expect": "situational",
+      "filter": ["iconControl"],
+      "chain": [{ "strategy": "aria", "selector": "button", "names": "navigation.new-thread" }]
+    },
+    "composer.send": {
+      "cardinality": "unique",
+      "expect": "situational",
+      "filter": ["iconControl"],
+      "chain": [{ "strategy": "aria", "selector": "button", "names": "composer.send" }]
+    },
+    "composer.stop": {
+      "cardinality": "unique",
+      "expect": "situational",
+      "filter": ["iconControl"],
+      "chain": [{ "strategy": "aria", "selector": "button", "names": "composer.stop" }]
+    },
+    "sidebar.thread-row": {
+      "cardinality": "all",
+      "expect": "situational",
+      "chain": [{ "strategy": "data", "selector": "[data-app-action-sidebar-thread-row],[data-sidebar-archive-chatgpt-id][role=\"group\"]" }],
+      "item": [
+        { "attribute": "data-app-action-sidebar-thread-id" },
+        { "attribute": "data-sidebar-archive-chatgpt-id", "prefix": "chatgpt:", "maxLength": 512 }
+      ],
+      "context": {
+        "thread": "item",
+        "project": { "closest": "[data-app-action-sidebar-project-list-id]", "attribute": "data-app-action-sidebar-project-list-id" }
+      }
+    },
+    "sidebar.project-row": {
+      "cardinality": "all",
+      "expect": "situational",
+      "chain": [{ "strategy": "data", "selector": "[data-app-action-sidebar-project-row]" }],
+      "item": [{ "attribute": "data-app-action-sidebar-project-id", "maxLength": 512 }],
+      "context": { "project": "item" }
+    },
+    "composer.surface": {
+      "cardinality": "unique",
+      "expect": "situational",
+      "exclude": "[hidden],[aria-hidden=\"true\"]",
+      "filter": ["visible"],
+      "root": "[data-codex-composer-root]",
+      "chain": [
+        { "strategy": "data", "selector": "[data-composer-surface-variant][data-composer-layout]", "requires": "[contenteditable=\"true\"][data-codex-composer]" },
+        { "strategy": "aria", "from": "[contenteditable=\"true\"][role=\"textbox\"]", "closest": "form", "onlyWithout": "[data-composer-surface-variant],[data-codex-composer],[data-composer-body]" },
+        { "strategy": "structure", "from": "main [contenteditable=\"true\"],[role=\"main\"] [contenteditable=\"true\"]", "ancestorContaining": "button", "maxDepth": 4, "onlyWithout": "[data-composer-surface-variant],[data-codex-composer],[data-composer-body]" }
+      ]
+    },
+    "dialog.surface": {
+      "cardinality": "all",
+      "expect": "situational",
+      "filter": ["open"],
+      "chain": [{ "strategy": "aria", "selector": "[role=\"dialog\"]" }]
+    },
+    "sidebar.thread-preview": {
+      "cardinality": "unique",
+      "expect": "situational",
+      "chain": [{ "strategy": "aria", "selector": "div[role=\"tooltip\"][data-side=\"right\"]" }]
+    }
+  },
+  "paint": {
+    "composerBody": "[data-composer-surface-variant][data-composer-layout],[data-composer-body]",
+    "composerRail": "[data-composer-rail-item=\"present\"],[data-composer-rail][data-composer-rail-placement=\"above\"]",
+    "shell": "[data-app-shell-main-surface],[data-app-shell-compact-page-gutter],[data-new-tab-scroll-root],[data-app-shell-focus-area=\"main\"] > div,[data-app-shell-focus-area=\"main\"] [class~=\"electron:bg-surface\"],[role=\"tabpanel\"][data-app-shell-tab-panel-controller][data-tab-id^=\"text-editor:\"] nav.h-toolbar-pane.bg-surface,[role=\"tabpanel\"][data-app-shell-tab-panel-controller] div.relative.h-12.w-full.bg-surface,file-tree-container[data-file-tree-virtualized=\"true\"]",
+    "shellExempt": "[data-app-shell-main-surface],[data-app-shell-compact-page-gutter],[data-new-tab-scroll-root]",
+    "surfaceClass": "[class~=\"electron:bg-surface\"]",
+    "mainFocus": "[data-app-shell-focus-area=\"main\"]",
+    "mainMarker": "[data-app-shell-main-surface]",
+    "mainShell": "[data-app-shell-focus-area=\"main\"],[data-app-shell-main-surface],main,[role=\"main\"]",
+    "paneShell": "[data-app-shell-focus-area=\"secondary\"],[data-app-shell-focus-area=\"right-panel\"],[data-app-shell-focus-area=\"bottom-panel\"],[data-app-shell-right-panel]",
+    "pageGutter": "[data-app-shell-compact-page-gutter]",
+    "footer": "[data-thread-scroll-footer=\"true\"] > div,[data-app-action-timeline-scroll] .pointer-events-none.sticky > .pointer-events-none.absolute.bg-gradient-to-t",
+    "threadFooter": "[data-thread-scroll-footer=\"true\"]",
+    "footerObstacle": "[data-pip-obstacle=\"thread-footer\"]",
+    "timeline": "[data-app-action-timeline-scroll]",
+    "computer": "[data-codex-cloud-computer],[data-dot-computer-preview]",
+    "fileTree": "file-tree-container[data-file-tree-virtualized=\"true\"]",
+    "surfaceBacking": "[data-app-shell-surface-backing=\"true\"]",
+    "surfaceFade": "[data-app-shell-fade=\"true\"]",
+    "gradientBand": ".pointer-events-none",
+    "titlebar": "header.h-toolbar.draggable,[data-app-shell-titlebar=\"true\"]",
+    "summaryHeader": "header",
+    "summaryPanel": "[data-summary-panel-variant=\"summary\"]",
+    "composerVariant": "[data-composer-surface-variant][data-composer-layout]",
+    "workspaceMarker": "[data-app-shell-workspace-row]",
+    "sidebarDefault": "[data-app-shell-left-panel-appearance=\"default\"]",
+    "messagingShell": ".messaging-root.messaging-embedded",
+    "contentBoundary": "[data-message-id],[data-message-author-role],[data-summary-panel-variant],[data-codex-cloud-computer],[data-dot-computer-preview],.message-row,.message-surface,.message-bubble",
+    "timelineScroll": "[data-app-action-timeline-scroll],.thread-scroll-container",
+    "fixScope": "main,aside,[role=\"main\"],[data-app-shell-main-surface]",
+    "workspaceRow": "[data-app-shell-workspace-row=\"true\"]",
+    "featureFrame": "[data-app-shell-frame=\"true\"][data-app-shell-page-surface=\"true\"]",
+    "pageProtect": "[data-message-id],[data-message-author-role],[data-summary-panel-variant],[data-codex-cloud-computer],[data-dot-computer-preview]",
+    "pageLayout": "[data-new-slate-layout],[data-app-shell-overlay-page-header]",
+    "slateLayout": "[data-new-slate-layout]",
+    "pageSurfaceClass": "[class~=\"bg-surface\"]",
+    "pageBackdrop": "[class*=\"_PageSurface_\"]",
+    "sidebarPanel": "[data-app-shell-left-panel-appearance]",
+    "messageBubble": ".messaging-root.messaging-embedded .message-bubble",
+    "messageProtect": "[data-codex-composer-root]",
+    "messageScope": "main,[role=\"main\"],[data-app-shell-main-surface]",
+    "titlebarView": ".h-toolbar.draggable,[data-app-shell-titlebar=\"true\"]",
+    "greetingProtect": "[data-message-id],[data-message-author-role],[data-app-action-timeline-scroll]",
+    "nativeGreeting": "[data-feature=\"game-source\"].heading-xl",
+    "greetingMarkers": "[data-start-screen-greeting],[data-home-empty-state]",
+    "greetingIcon": "[data-start-screen-icon]",
+    "homeSuggestion": "[data-home-suggestion-id],[class~=\"group/home-suggestion-list-item\"]",
+    "homeSuggestionRow": "[class~=\"group/home-suggestion-list-item\"]",
+    "homeScreen": "[data-new-tab-scroll-root],main,[role=\"main\"],[data-app-shell-focus-area=\"main\"]",
+    "newTab": "[data-new-tab-scroll-root]",
+    "embeddedHost": "[data-embedded-frame-host-root]",
+    "windowControls": "[data-window-controls],[data-app-window-controls],button[aria-label*=\"Minimize\" i],button[title*=\"Minimize\" i],button[aria-label*=\"최소화\"],button[title*=\"최소화\"],button[aria-label*=\"最小化\"],button[title*=\"最小化\"]",
+    "mcpHost": "[class~=\"group/mcp-app\"]",
+    "mcpGuestFrame": "iframe#root",
+    "mcpGuestShell": "[class*=\"_MainContentSurface_\"],[class~=\"@container/app-shell-detail-panel\"],[data-app-shell-main-surface]",
+    "mcpGuestClear": "div[class~=\"bg-surface\"],section[class~=\"bg-surface\"],main[class*=\"_MainContentSurface_\"],[data-app-shell-main-surface],[class~=\"@container/app-shell-detail-panel\"]",
+    "mcpGuestProtect": "[data-message-id],[data-message-author-role]",
+    "discoveryMarkers": [
+      "[data-embedded-frame-host-root]",
+      "[data-browser-host-root]",
+      "[data-app-navigation-rail]",
+      "[data-sidebar-destination]",
+      "[data-app-shell-main-surface]",
+      "[data-app-shell-frame]",
+      "[data-app-shell-page-surface]",
+      "[data-app-shell-workspace-row]",
+      "[data-new-slate-layout]",
+      "[data-app-shell-overlay-page-header]",
+      "[data-start-screen-greeting]",
+      "[data-home-empty-state]",
+      "[data-app-shell-left-panel-appearance]",
+      "[data-app-action-sidebar-thread-row]",
+      "[data-sidebar-archive-chatgpt-id]",
+      "[data-app-shell-surface-backing]",
+      "[data-app-shell-fade]",
+      "[data-app-action-sidebar-project-row]",
+      "[data-app-action-sidebar-project-list-id]",
+      "[data-codex-composer-root]",
+      "[data-composer-body]",
+      "[data-composer-rail]",
+      "[data-thread-scroll-footer]",
+      "[data-app-shell-compact-page-gutter]",
+      "[data-new-tab-scroll-root]",
+      "[data-app-shell-focus-area]",
+      "[data-composer-rail-item]",
+      "[data-summary-panel-variant]",
+      "[data-app-shell-tab-panel-controller]",
+      "[data-codex-cloud-computer]",
+      "[data-dot-computer-preview]",
+      ".messaging-root.messaging-embedded,.message-bubble",
+      "[data-file-tree-virtualized]",
+      "[role=\"tooltip\"][data-side=\"right\"]"
+    ],
+    "discoverySelf": "[data-thread-scroll-footer],[data-codex-composer-root],[data-composer-body],[data-app-shell-main-surface],[data-app-shell-focus-area=\"main\"]",
+    "contentMarkers": "[data-message-id],[data-message-author-role],.message-bubble,[data-file-tree-virtualized]",
+    "observedAttributes": [
+      "data-composer-surface-variant",
+      "data-composer-layout",
+      "data-composer-body",
+      "data-composer-rail",
+      "data-composer-rail-item",
+      "data-project-id",
+      "data-state",
+      "data-app-shell-main-surface",
+      "data-app-shell-frame",
+      "data-app-shell-page-surface",
+      "data-app-shell-workspace-row",
+      "data-new-slate-layout",
+      "data-app-shell-overlay-page-header",
+      "data-app-shell-focus-area",
+      "data-codex-cloud-computer",
+      "data-dot-computer-preview",
+      "data-start-screen-greeting",
+      "data-home-empty-state",
+      "data-feature",
+      "data-home-suggestion-id",
+      "data-app-action-sidebar-thread-id",
+      "data-sidebar-archive-chatgpt-id",
+      "data-app-action-sidebar-thread-selected",
+      "data-app-action-sidebar-thread-active",
+      "data-app-action-sidebar-project-id",
+      "data-app-shell-unified-tab-strip",
+      "data-app-shell-header-placement",
+      "data-app-shell-active-page"
+    ]
+  },
+  "patterns": {
+    "home.greeting": [
+      "^(?:.{1,200}에서\\s*)?무엇을\\s*(?:만들까요|만들어\\s*볼까요|작업할까요)\\?$",
+      "^What should we (?:build|work on) in .{1,200}\\?$"
+    ]
+  }
+}

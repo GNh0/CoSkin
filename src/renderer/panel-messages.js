@@ -1,3 +1,4 @@
+// @ts-check
 export const panelMessages = {
   ko: {
     editingInstruction: "CoSkin 편집 중 · 꾸밀 항목을 우클릭하세요. ",
@@ -10,7 +11,7 @@ export const panelMessages = {
     individual: "개별 항목",
     saved: "새 리비전을 저장했습니다. 적용 연결은 유지됩니다.",
     applied: "선택한 범위에 적용했습니다.",
-    restored: "마지막 적용 상태로 복원했습니다.",
+    restored: "변경사항을 취소하고 저장된 상태로 되돌렸습니다.",
     imported: "테마스킨 목록에 가져왔습니다. 목록에서 선택하여 적용하세요.",
     editorTitle: "테마 편집",
     reducedNotice:
@@ -41,7 +42,7 @@ export const panelMessages = {
     individual: "Individual item",
     saved: "A new revision was saved. Applied bindings remain unchanged.",
     applied: "Applied to the selected scope.",
-    restored: "Restored the last applied state.",
+    restored: "Discarded your changes and reverted to the saved version.",
     imported: "Imported into the theme library. Select it to apply.",
     editorTitle: "Edit theme",
     reducedNotice:
@@ -73,7 +74,7 @@ export const panelMessages = {
     individual: "個別の項目",
     saved: "新しいリビジョンを保存しました。適用状態は維持します。",
     applied: "選択した範囲に適用しました。",
-    restored: "最後の適用状態に復元しました。",
+    restored: "変更を破棄し、保存済みの状態に戻しました。",
     imported: "一覧に読み込みました。選択して適用してください。",
     editorTitle: "テーマ編集",
     reducedNotice:
@@ -104,7 +105,7 @@ export const panelMessages = {
     individual: "单个项目",
     saved: "已保存新修订版，现有应用绑定保持不变。",
     applied: "已应用到所选范围。",
-    restored: "已恢复最后的应用状态。",
+    restored: "已放弃更改并恢复为已保存的版本。",
     imported: "已导入主题库，请选择后应用。",
     editorTitle: "编辑主题",
     reducedNotice: "Windows 已启用减少动态效果，GIF 显示第一帧。",

@@ -33,7 +33,7 @@ internal sealed class AppCompatibilityStore(string root)
     }
     private static JsonObject ValidateCore(JsonObject document)
     {
-        JsonContract.Fields(document, "format", "formatVersion", "id", "appId", "minAppVersion", "maxAppVersion", "strategies", "anchors", "protect", "messageAnchors", "surfaceFixes");
+        JsonContract.Fields(document, "format", "formatVersion", "id", "appId", "minAppVersion", "maxAppVersion", "strategies", "anchors", "protect", "messageAnchors", "surfaceFixes", "targets");
         if (JsonContract.String(document, "format") != "coskin.app-compatibility" || document["formatVersion"]?.GetValue<int>() != 1 ||
             JsonContract.String(document, "appId") != "openai.codex.desktop" ||
             !Pattern(JsonContract.String(document, "id"), @"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$")) throw new InvalidDataException("앱 호환 핫픽스 계약 오류");
@@ -89,7 +89,55 @@ internal sealed class AppCompatibilityStore(string root)
                 }
             }
         }
+        if (document.ContainsKey("targets")) ValidateTargets(document["targets"]);
         return (JsonObject)document.DeepClone();
+    }
+    private static readonly HashSet<string> TargetTags = new(StringComparer.Ordinal) { "div", "main", "section", "aside", "nav", "button", "header", "form" };
+    private static readonly HashSet<string> TargetRoles = new(StringComparer.Ordinal)
+    {
+        "main", "navigation", "complementary", "banner", "region", "dialog", "tooltip", "group",
+        "button", "textbox", "form", "menuitem", "list", "listitem", "tab", "tabpanel",
+    };
+    // Extra markers for the renderer's app-profile targets (see app-compatibility.js
+    // targetLocators). The host checks shape only; the renderer also rejects
+    // target names its profiles do not define.
+    private static void ValidateTargets(JsonNode? node)
+    {
+        var targets = node as JsonObject ?? throw new InvalidDataException("호환 대상 형식 오류");
+        if (targets.Count > 16) throw new InvalidDataException("호환 대상 개수 제한");
+        foreach (var entry in targets)
+        {
+            if (!Pattern(entry.Key, @"^[a-z][a-zA-Z0-9.-]{0,63}$")) throw new InvalidDataException("지원하지 않는 호환 대상: " + entry.Key);
+            if (entry.Value is not JsonArray list || list.Count is < 1 or > 8) throw new InvalidDataException("호환 대상 표식 개수 제한");
+            foreach (var item in list)
+            {
+                var locator = item as JsonObject ?? throw new InvalidDataException("호환 대상 표식 형식 오류");
+                JsonContract.Fields(locator, "tag", "attribute", "value", "classToken", "classPrefix", "role", "label");
+                var kinds = new[] { "attribute", "classToken", "classPrefix", "role", "label" }.Count(locator.ContainsKey);
+                if (kinds != 1) throw new InvalidDataException("호환 대상 표식 종류 오류");
+                if (locator.ContainsKey("tag") && !TargetTags.Contains(JsonContract.String(locator, "tag"))) throw new InvalidDataException("호환 표식 요소 오류");
+                if (locator.ContainsKey("value") && !locator.ContainsKey("attribute")) throw new InvalidDataException("호환 표식 값 오류");
+                if (locator.ContainsKey("attribute") || locator.ContainsKey("classToken"))
+                {
+                    var plain = (JsonObject)locator.DeepClone();
+                    plain.Remove("tag");
+                    ValidateLocator(plain);
+                }
+                else if (locator.ContainsKey("classPrefix"))
+                {
+                    if (!Pattern(JsonContract.String(locator, "classPrefix"), @"^[a-zA-Z_][a-zA-Z0-9_-]{0,95}$")) throw new InvalidDataException("호환 표식 클래스 오류");
+                }
+                else if (locator.ContainsKey("role"))
+                {
+                    if (!TargetRoles.Contains(JsonContract.String(locator, "role"))) throw new InvalidDataException("호환 표식 역할 오류");
+                }
+                else
+                {
+                    var label = JsonContract.String(locator, "label");
+                    if (string.IsNullOrWhiteSpace(label) || label.Length > 64 || label.Any(char.IsControl)) throw new InvalidDataException("호환 표식 이름 오류");
+                }
+            }
+        }
     }
     private static void ValidateLocator(JsonObject locator)
     {
@@ -130,8 +178,6 @@ internal sealed class AppCompatibilityStore(string root)
     }
     private static void Atomic(string path, string value)
     {
-        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try { File.WriteAllText(temporary, value); File.Move(temporary, path, true); }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        AtomicFile.Write(path, System.Text.Encoding.UTF8.GetBytes(value));
     }
 }

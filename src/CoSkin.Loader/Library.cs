@@ -2,7 +2,7 @@ using System.Text.Json.Nodes;
 using System.Collections.Concurrent;
 namespace CoSkin;
 
-internal sealed class Library : IDisposable
+internal sealed partial class Library : IDisposable
 {
     private const int LibraryJsonLimit = 16 * 1024 * 1024;
     private readonly TransferStore transfers;
@@ -43,6 +43,7 @@ internal sealed class Library : IDisposable
     internal event Action<JsonObject>? StateChanged;
     internal string Locale { get; private set; } = UiLocale.Normalize(System.Globalization.CultureInfo.CurrentUICulture.Name);
     internal string StageTransfer(byte[] bytes, int chunkBytes = TransferStore.ChunkBytes) => transfers.Stage(bytes, chunkBytes);
+    internal string StageTransfer(Stream source, int chunkBytes = TransferStore.ChunkBytes) => transfers.StageStream(source, chunkBytes);
     internal void CancelTransfer(string token) => transfers.Cancel(token);
     public void Dispose()
     {
@@ -110,10 +111,10 @@ internal sealed class Library : IDisposable
                 var entry = State()["themes"]?[id]?.AsObject() ?? throw new InvalidDataException("테마를 찾지 못했습니다.");
                 var revision = request["revision"]?.GetValue<int>() ?? entry["revision"]!.GetValue<int>();
                 if (revision < 1 || revision > entry["revision"]!.GetValue<int>()) throw new InvalidDataException("테마 리비전 오류");
-                document = JsonContract.Read(File.ReadAllBytes(FilePath($"revision-{entry["key"]}-{revision}.json")));
+                document = JsonContract.Read(File.ReadAllBytes(RevisionPath($"revision-{entry["key"]}-{revision}.json")));
             }
             finally { gate.Release(); }
-            return await Task.Run(() => BackgroundMediaInfo.Read(document, request["profile"]?.GetValue<string>(), hash => MediaMetadata.Read(assetStorage.PathForHash(hash))));
+            return await Task.Run(() => BackgroundMediaInfo.Read(document, request["profile"]?.GetValue<string>(), hash => MediaMetadata.Read(AssetPath(hash))));
         }
         if (request["op"]?.GetValue<string>() is "asset-storage-read" or "asset-storage-pick")
         {
@@ -146,6 +147,8 @@ internal sealed class Library : IDisposable
                 return new JsonObject { ["ok"] = true };
         }
         byte[] InputBytes() => request["token"] is not null ? transfers.Consume(JsonContract.String(request, "token")) : Convert.FromBase64String(JsonContract.String(request, "data"));
+        // A package is parsed straight from the transfer file: only its entries are held, not a second whole-package copy.
+        Stream InputStream() => request["token"] is not null ? transfers.ConsumeStream(JsonContract.String(request, "token")) : new MemoryStream(Convert.FromBase64String(JsonContract.String(request, "data")), writable: false);
         if (request["op"]?.GetValue<string>() == "asset-media-release")
         {
             await ReleaseMedia(JsonContract.String(request, "token"));
@@ -159,7 +162,7 @@ internal sealed class Library : IDisposable
             if (transfers.IsOwnerCanceled(transferOwner)) throw new InvalidDataException("이 창의 전송 요청은 취소되었습니다.");
             var hash = JsonContract.String(request, "hash");
             if (!System.Text.RegularExpressions.Regex.IsMatch(hash, "^[a-f0-9]{64}$")) throw new InvalidDataException("자산 해시 오류");
-            var path = assetStorage.PathForHash(hash);
+            var path = AssetPath(hash);
             var descriptor = await verifiedAssets.Read(path, hash);
             if (transfers.IsOwnerCanceled(transferOwner)) throw new InvalidDataException("이 창의 전송 요청은 취소되었습니다.");
             var source = await open(path, descriptor.Mime, descriptor.Length, hash);
@@ -178,7 +181,7 @@ internal sealed class Library : IDisposable
         if (request["op"]?.GetValue<string>() is "asset-poster-read" or "asset-poster-write")
         {
             var hash = JsonContract.String(request, "hash");
-            if (!File.Exists(assetStorage.PathForHash(hash))) throw new InvalidDataException("미리보기의 원본 자산이 없습니다.");
+            if (!File.Exists(AssetPath(hash))) throw new InvalidDataException("미리보기의 원본 자산이 없습니다.");
             return await Task.Run<JsonNode>(() => {
                 var cache = new PosterCache(assetStorage.CurrentPath);
                 if (request["op"]!.GetValue<string>() == "asset-poster-write")
@@ -198,7 +201,7 @@ internal sealed class Library : IDisposable
         {
             var hash = JsonContract.String(request, "hash");
             if (!System.Text.RegularExpressions.Regex.IsMatch(hash, "^[a-f0-9]{64}$")) throw new InvalidDataException("자산 해시 오류");
-            var path = assetStorage.PathForHash(hash);
+            var path = AssetPath(hash);
             var chunkBytes = request["largeChunks"]?.GetValue<bool>() == true ? TransferStore.LargeChunkBytes : TransferStore.ChunkBytes;
             return await Task.Run<JsonNode>(() => {
                 using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.SequentialScan);
@@ -211,6 +214,52 @@ internal sealed class Library : IDisposable
                 return new JsonObject { ["token"] = token, ["length"] = source.Length, ["mime"] = mime, ["chunkBytes"] = chunkBytes };
             });
         }
+        // The locale is a plain field: an import holding the library lock must
+        // not delay the tray language behind it.
+        if (request["op"]?.GetValue<string>() == "runtime-locale")
+        {
+            var locale = JsonContract.String(request, "locale");
+            if (locale is not ("ko" or "en" or "ja" or "zh-CN"))
+                throw new InvalidDataException("지원 언어 설정 오류");
+            Locale = locale;
+            return new JsonObject { ["locale"] = Locale };
+        }
+        if (request["op"]?.GetValue<string>() == "export")
+            return await HandleExport(request, validate, transferOwner);
+        // Work that needs no library state runs before the lock. Decoding and
+        // validating a large import or asset takes a renderer round trip per
+        // file, and every other window's request would queue behind it. Only
+        // the content-addressed store and the library record are written inside.
+        ThemePackage? importPackage = null;
+        JsonObject? importDocument = null;
+        byte[]? assetBytes = null;
+        string? assetMime = null;
+        switch (request["op"]?.GetValue<string>())
+        {
+            case "import":
+                using (var input = InputStream())
+                    importPackage = Package.Read(input);
+                foreach (var asset in importPackage.Files.Where(p => p.Key.StartsWith("assets/", StringComparison.Ordinal) || p.Key.StartsWith("preview/", StringComparison.Ordinal)))
+                    await decode(asset.Value, ImageProbe.Mime(asset.Value));
+                importDocument = Document(importPackage);
+                await validate(importDocument);
+                break;
+            case "asset-write":
+                assetBytes = InputBytes();
+                assetMime = ImageProbe.Mime(assetBytes);
+                if (assetBytes.LongLength > MediaLimits.Bytes(assetMime))
+                    throw new InvalidDataException("미디어 파일 크기 제한을 초과했습니다.");
+                ImageProbe.Validate("assets/image" + ImageProbe.Extension(assetMime), assetBytes);
+                await decode(assetBytes, assetMime);
+                break;
+            case "save":
+            case "create":
+                await validate(request["document"]?.AsObject() ?? throw new InvalidDataException("테마 문서가 필요합니다."));
+                break;
+            case "draft":
+                await validate(request["document"]?.AsObject() ?? throw new InvalidDataException("초안 문서가 필요합니다."));
+                break;
+        }
         await gate.WaitAsync();
         try
         {
@@ -219,7 +268,7 @@ internal sealed class Library : IDisposable
             var themes = state["themes"]!.AsObject();
             string Id() => JsonContract.String(request, "id");
             JsonObject Entry() => themes[Id()]?.AsObject() ?? throw new InvalidDataException("테마를 찾지 못했습니다.");
-            JsonObject Revision(JsonObject e, int rev) => JsonContract.Read(File.ReadAllBytes(FilePath($"revision-{e["key"]}-{rev}.json")));
+            JsonObject Revision(JsonObject e, int rev) => JsonContract.Read(File.ReadAllBytes(RevisionPath($"revision-{e["key"]}-{rev}.json")));
             switch (op)
             {
                 case "organization-write":
@@ -270,21 +319,9 @@ internal sealed class Library : IDisposable
                     }
                 case "asset-write":
                     {
-                        var bytes = InputBytes();
-                        var mime = ImageProbe.Mime(bytes);
-                        if (bytes.LongLength > MediaLimits.Bytes(mime))
-                            throw new InvalidDataException("미디어 파일 크기 제한을 초과했습니다.");
-                        ImageProbe.Validate("assets/image" + ImageProbe.Extension(mime), bytes);
-                        await decode(bytes, mime);
-                        var hash = StoreAsset(bytes);
-                        return new JsonObject { ["hash"] = hash, ["mime"] = mime, ["extension"] = ImageProbe.Extension(mime) };
+                        var hash = StoreAsset(assetBytes!);
+                        return new JsonObject { ["hash"] = hash, ["mime"] = assetMime, ["extension"] = ImageProbe.Extension(assetMime!) };
                     }
-                case "runtime-locale":
-                    var locale = JsonContract.String(request, "locale");
-                    if (locale is not ("ko" or "en" or "ja" or "zh-CN"))
-                        throw new InvalidDataException("지원 언어 설정 오류");
-                    Locale = locale;
-                    return new JsonObject { ["locale"] = Locale };
                 case "runtime-settings-read":
                     return RuntimeSettingsDocument();
                 case "runtime-update-check":
@@ -332,14 +369,8 @@ internal sealed class Library : IDisposable
                     }
                 case "import":
                     {
-                        var bytes = InputBytes();
-                        var package = Package.Read(bytes);
-                        foreach (var asset in package.Files.Where(p => p.Key.StartsWith("assets/", StringComparison.Ordinal) || p.Key.StartsWith("preview/", StringComparison.Ordinal)))
-                        {
-                            await decode(asset.Value, ImageProbe.Mime(asset.Value));
-                        }
-                        var doc = Document(package);
-                        await validate(doc);
+                        var package = importPackage!;
+                        var doc = importDocument!;
                         var id = JsonContract.String(package.Manifest, "id");
                         if (themes[id] is JsonObject existing)
                         {
@@ -396,8 +427,7 @@ internal sealed class Library : IDisposable
                 case "save":
                 case "create":
                     {
-                        var doc = request["document"]?.AsObject() ?? throw new InvalidDataException("테마 문서가 필요합니다.");
-                        await validate(doc);
+                        var doc = request["document"]!.AsObject(); // validated before the lock
                         ValidateStoredAssets(doc);
                         var id = JsonContract.String(doc["manifest"], "id");
                         JsonObject e;
@@ -437,8 +467,7 @@ internal sealed class Library : IDisposable
                     catch { drafts.DetachHandle(transferOwner, JsonContract.String(openedDraft, "draftId")); throw; }
                     return openedDraft;
                 case "draft":
-                    await validate(request["document"]?.AsObject() ?? throw new InvalidDataException("초안 문서가 필요합니다."));
-                    return drafts.Write(transferOwner, request);
+                    return drafts.Write(transferOwner, request); // validated before the lock
                 case "draft-list":
                     return drafts.List();
                 case "draft-detach":
@@ -488,25 +517,71 @@ internal sealed class Library : IDisposable
                         await CommitPlan(state, previous, applyPlan);
                         return Summary(state);
                     }
-                case "export":
-                    {
-                        var e = Entry();
-                        var doc = Revision(e, request["revision"]?.GetValue<int>() ?? e["revision"]!.GetValue<int>());
-                        await validate(doc);
-                        var assets = doc["assets"]!.AsObject().ToDictionary(p => p.Key, p => ReadAsset(p.Value!.GetValue<string>()));
-                        var bytes = Package.Export(doc["manifest"]!.AsObject(), doc["theme"]!.AsObject(), assets);
-                        if (request["chunked"]?.GetValue<bool>() == true)
-                        {
-                            var exportChunkBytes = request["largeChunks"]?.GetValue<bool>() == true ? TransferStore.LargeChunkBytes : TransferStore.ChunkBytes;
-                            return new JsonObject { ["token"] = transfers.Stage(bytes, exportChunkBytes, transferOwner), ["length"] = bytes.Length, ["chunkBytes"] = exportChunkBytes };
-                        }
-                        return new JsonObject { ["data"] = Convert.ToBase64String(bytes) };
-                    }
                 default:
                     throw new InvalidDataException("지원하지 않는 요청입니다.");
             }
         }
         finally { gate.Release(); }
+    }
+    // Revision files are immutable and assets content-addressed, so only the
+    // revision lookup needs the lock; reading and zipping the assets does not.
+    private async Task<JsonNode> HandleExport(JsonObject request, Func<JsonObject, Task> validate, string? transferOwner)
+    {
+        JsonObject doc;
+        await gate.WaitAsync();
+        try
+        {
+            var id = JsonContract.String(request, "id");
+            var e = State()["themes"]![id]?.AsObject() ?? throw new InvalidDataException("테마를 찾지 못했습니다.");
+            doc = JsonContract.Read(File.ReadAllBytes(RevisionPath($"revision-{e["key"]}-{request["revision"]?.GetValue<int>() ?? e["revision"]!.GetValue<int>()}.json")));
+        }
+        finally { gate.Release(); }
+        await validate(doc);
+        if (request["chunked"]?.GetValue<bool>() == true)
+        {
+            // Written straight into the transfer file the renderer downloads in chunks.
+            var exportChunkBytes = request["largeChunks"]?.GetValue<bool>() == true ? TransferStore.LargeChunkBytes : TransferStore.ChunkBytes;
+            return await Task.Run(() =>
+            {
+                long length = 0;
+                var token = transfers.StageWritten(output => length = WritePackage(doc, output), exportChunkBytes, transferOwner);
+                return new JsonObject { ["token"] = token, ["length"] = length, ["chunkBytes"] = exportChunkBytes };
+            });
+        }
+        // The inline reply needs the whole package as base64 anyway; only that one copy is held.
+        return await Task.Run(() =>
+        {
+            using var scratch = transfers.CreateScratch();
+            var bytes = new byte[WritePackage(doc, scratch)];
+            scratch.Position = 0;
+            scratch.ReadExactly(bytes);
+            return new JsonObject { ["data"] = Convert.ToBase64String(bytes) };
+        });
+    }
+    // Streams a stored revision into a package without holding its assets: each asset is
+    // copied from the content-addressed store while its SHA-256 is checked, and the result
+    // is re-read and checked the way Package.Read checks an import. Media content is admitted
+    // first by ValidateStoredAssets (one asset in memory at a time, skipped for assets already
+    // validated and unchanged); the hash check ties the copied bytes to what was validated.
+    // Returns the written length. Throws on a corrupted asset; the caller discards the output.
+    private long WritePackage(JsonObject document, FileStream output)
+    {
+        ValidateStoredAssets(document);
+        var assets = document["assets"]!.AsObject().Select(pair =>
+        {
+            var hash = pair.Value!.GetValue<string>();
+            if (!System.Text.RegularExpressions.Regex.IsMatch(hash, "^[a-f0-9]{64}$"))
+                throw new InvalidDataException("자산 해시 오류");
+            var path = AssetPath(hash);
+            var length = new FileInfo(path).Length;
+            if (length > MediaLimits.VideoBytes)
+                throw new InvalidDataException("미디어 파일 크기 제한을 초과했습니다.");
+            return new PackageAsset(pair.Key, length, hash, () => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.SequentialScan));
+        }).ToArray();
+        Package.ExportTo(output, document["manifest"]!.AsObject(), document["theme"]!.AsObject(), assets);
+        output.Flush(flushToDisk: true);
+        Package.Verify(output);
+        return output.Length;
     }
     private static string Scope(JsonObject request)
     {
@@ -556,12 +631,12 @@ internal sealed class Library : IDisposable
             var entry = State()["themes"]?[JsonContract.String(request, "id")]?.AsObject() ?? throw new InvalidDataException("테마를 찾지 못했습니다.");
             var revision = request["revision"]?.GetValue<int>() ?? entry["revision"]!.GetValue<int>();
             if (revision < 1 || revision > entry["revision"]!.GetValue<int>()) throw new InvalidDataException("테마 리비전 오류");
-            document = JsonContract.Read(File.ReadAllBytes(FilePath($"revision-{entry["key"]}-{revision}.json")));
+            document = JsonContract.Read(File.ReadAllBytes(RevisionPath($"revision-{entry["key"]}-{revision}.json")));
         }
         finally { gate.Release(); }
         var asset = BackgroundMediaInfo.ResolveAsset(document, request["profile"]?.GetValue<string>())
             ?? throw new InvalidDataException("이 테마 구성에는 추출할 배경이 없습니다.");
-        var source = assetStorage.PathForHash(asset.Hash);
+        var source = AssetPath(asset.Hash);
         var metadata = await Task.Run(() => MediaMetadata.Read(source));
         if (operation == "background-export-info") return new JsonObject { ["kind"] = metadata.Kind,
             ["mime"] = metadata.Mime, ["durationSeconds"] = metadata.DurationSeconds,
@@ -594,7 +669,7 @@ internal sealed class Library : IDisposable
             var entry = State()["themes"]?[JsonContract.String(request, "id")]?.AsObject() ?? throw new InvalidDataException("테마를 찾지 못했습니다.");
             var revision = request["revision"]?.GetValue<int>() ?? entry["revision"]!.GetValue<int>();
             if (revision < 1 || revision > entry["revision"]!.GetValue<int>()) throw new InvalidDataException("테마 리비전 오류");
-            document = JsonContract.Read(File.ReadAllBytes(FilePath($"revision-{entry["key"]}-{revision}.json")));
+            document = JsonContract.Read(File.ReadAllBytes(RevisionPath($"revision-{entry["key"]}-{revision}.json")));
         }
         finally { gate.Release(); }
         await validate(document);
@@ -613,18 +688,16 @@ internal sealed class Library : IDisposable
                     throw new InvalidDataException("테마 저장 경로에 파일 연결을 사용할 수 없습니다.");
         }
         CheckDestination();
-        var bytes = await Task.Run(() => {
-            var assets = document["assets"]!.AsObject().ToDictionary(p => p.Key, p => ReadAsset(p.Value!.GetValue<string>()));
-            return Package.Export(document["manifest"]!.AsObject(), document["theme"]!.AsObject(), assets);
-        });
+        // Streamed into a temporary file beside the destination; a corrupted asset or any
+        // other failure deletes it and leaves the destination untouched.
         var temporary = Path.Combine(Path.GetDirectoryName(destination)!, ".coskin-export-" + Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
-            await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024, true))
+            await Task.Run(() =>
             {
-                await output.WriteAsync(bytes);
-                output.Flush(true);
-            }
+                using var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1024 * 1024);
+                WritePackage(document, output);
+            });
             CheckDestination();
             File.Move(temporary, destination, true);
         }
@@ -649,7 +722,7 @@ internal sealed class Library : IDisposable
         foreach (var b in state["bindings"]!.AsObject())
         {
             var e = state["themes"]![b.Value!["id"]!.GetValue<string>()]!.AsObject();
-            documents[b.Key] = JsonContract.Read(File.ReadAllBytes(FilePath($"revision-{e["key"]}-{b.Value["revision"]}.json")));
+            documents[b.Key] = JsonContract.Read(File.ReadAllBytes(RevisionPath($"revision-{e["key"]}-{b.Value["revision"]}.json")));
         }
         result["documents"] = documents;
         result["runtimeSettingsAvailable"] = true;
@@ -666,6 +739,13 @@ internal sealed class Library : IDisposable
             assets[pair.Key] = Package.Hash(pair.Value);
         return new JsonObject { ["manifest"] = p.Manifest.DeepClone(), ["theme"] = p.Theme.DeepClone(), ["assets"] = assets };
     }
+    // Applying or saving a theme re-checked every asset by reading and hashing
+    // all of it (hundreds of MB) while holding the library lock. A content-
+    // addressed file that was fully verified for the same file extension and has
+    // not been written since needs no second read. Serving the media still
+    // hashes it again through VerifiedAssetCache, which also tracks file identity.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, ValidatedAsset> validatedAssets = new(StringComparer.Ordinal);
+    private readonly record struct ValidatedAsset(long Length, DateTime Written, string Mime);
     private void ValidateStoredAssets(JsonObject document)
     {
         var assets = document["assets"]?.AsObject() ?? throw new InvalidDataException("자산 목록이 필요합니다.");
@@ -673,30 +753,71 @@ internal sealed class Library : IDisposable
         foreach (var asset in assets)
         {
             var hash = asset.Value?.GetValue<string>() ?? throw new InvalidDataException("자산 해시가 필요합니다.");
+            var cacheKey = hash + "|" + Path.GetExtension(asset.Key).ToLowerInvariant();
+            if (ValidatedUnchanged(hash, cacheKey) is { } known)
+            {
+                totalBytes += known.Length;
+                if (totalBytes > Package.MaxExpanded)
+                    throw new InvalidDataException("테마 자산의 총 용량 제한을 초과했습니다.");
+                continue;
+            }
+            var path = AssetPath(hash);
+            var written = File.GetLastWriteTimeUtc(path);
             var bytes = ReadAsset(hash);
+            var mime = ImageProbe.Mime(bytes);
             totalBytes += bytes.Length;
-            if (bytes.LongLength > MediaLimits.Bytes(ImageProbe.Mime(bytes)) || totalBytes > Package.MaxExpanded)
+            if (bytes.LongLength > MediaLimits.Bytes(mime) || totalBytes > Package.MaxExpanded)
                 throw new InvalidDataException("테마 자산의 총 용량 제한을 초과했습니다.");
             ImageProbe.Validate(asset.Key, bytes);
+            // Only remember the read if nothing wrote the file while it was being read.
+            if (File.GetLastWriteTimeUtc(path) == written)
+                validatedAssets[cacheKey] = new(bytes.LongLength, written, mime);
         }
+    }
+    private ValidatedAsset? ValidatedUnchanged(string hash, string cacheKey)
+    {
+        if (!validatedAssets.TryGetValue(cacheKey, out var known)) return null;
+        try
+        {
+            var info = new FileInfo(AssetPath(hash));
+            if (info.Exists && info.Length == known.Length && info.LastWriteTimeUtc == known.Written &&
+                known.Length <= MediaLimits.Bytes(known.Mime))
+                return known;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { }
+        validatedAssets.TryRemove(cacheKey, out _);
+        return null;
     }
     private string StoreAsset(byte[] bytes)
     {
         var hash = Package.Hash(bytes);
         var directory = assetStorage.CurrentPath;
         Directory.CreateDirectory(directory);
-        var destination = assetStorage.PathForHash(hash);
+        var destination = AssetPath(hash);
         if (File.Exists(destination))
         {
             using var existing = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (existing.Length != bytes.LongLength || Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(existing)).ToLowerInvariant() != hash)
                 throw new InvalidDataException("같은 자산 주소의 기존 파일이 손상되었습니다. 원본을 보존했습니다.");
+            existing.Dispose();
+            // A reused asset counts as new for cleanup's grace period: the edit
+            // that uploaded it again may not be saved yet.
+            try { File.SetLastWriteTimeUtc(destination, DateTime.UtcNow); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { DiagnosticLog.Record("asset-touch", error); }
         }
         if (!File.Exists(destination))
         {
             var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllBytes(temporary, bytes);
-            File.Move(temporary, destination, false);
+            try
+            {
+                using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    output.Write(bytes);
+                    output.Flush(flushToDisk: true);
+                }
+                File.Move(temporary, destination, false);
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
         return hash;
     }
@@ -704,7 +825,7 @@ internal sealed class Library : IDisposable
     {
         if (!System.Text.RegularExpressions.Regex.IsMatch(hash, "^[a-f0-9]{64}$"))
             throw new InvalidDataException("자산 해시 오류");
-        var path = assetStorage.PathForHash(hash);
+        var path = AssetPath(hash);
         if (new FileInfo(path).Length > MediaLimits.VideoBytes)
             throw new InvalidDataException("미디어 파일 크기 제한을 초과했습니다.");
         var bytes = File.ReadAllBytes(path);

@@ -365,3 +365,70 @@ test("the pre-existing footer gradient remains cleared and retained for both app
     api.backdrop.style.removeProperty("background-image");
   }
 });
+
+test("the Codex 26.1209 opaque main-pane backing is cleared for the app background only", () => {
+  const api = fixture();
+  const backing = new api.Element(
+    "div",
+    { "data-app-shell-surface-backing": "true" },
+    { backgroundColor: "rgb(33, 33, 35)", pointerEvents: "none", position: "absolute" },
+    { x: 353, y: 36, width: 1339, height: 1154 },
+  );
+  api.root.append(backing);
+  assert.ok(api.sources("app.background").some((source) => source.element === backing));
+  assert.ok(!api.sources("composer.surface").some((source) => source.element === backing));
+});
+
+test("Codex 26.1209 pane headers marked as titlebars are cleared instead of painted as window chrome", () => {
+  const api = fixture();
+  const pane = new api.Element(
+    "header",
+    { "data-app-shell-titlebar": "true" },
+    { backgroundColor: "transparent" },
+    { x: 353, y: 36, width: 1339, height: 46 },
+  );
+  api.root.append(pane);
+  const source = api.sources().find((candidate) => candidate.element === pane);
+  assert.ok(source);
+  assert.equal(source.chromeHeader, undefined);
+  assert.equal(source.chromeText, true);
+  assert.ok(api.sources().find((candidate) => candidate.element === api.header).chromeHeader);
+});
+
+test("the Codex 26.1209 header fade gradient is cleared, image included", () => {
+  const api = fixture();
+  const fade = new api.Element(
+    "div",
+    { "data-app-shell-fade": "true" },
+    { backgroundImage: "linear-gradient(rgb(234, 241, 251), transparent)", pointerEvents: "none", position: "absolute" },
+    { x: 354, y: 82, width: 1338, height: 40 },
+  );
+  api.root.append(fade);
+  const source = api.sources().find((candidate) => candidate.element === fade);
+  assert.ok(source);
+  assert.equal(source.clearImage, true);
+});
+
+test("an unmarked profile-header fade at the top of the main surface is cleared, its avatar kept", () => {
+  const api = fixture();
+  const fade = new api.Element(
+    "div",
+    { class: "header-x pointer-events-none z-20" },
+    { backgroundImage: "linear-gradient(rgb(234, 241, 251), transparent)", pointerEvents: "none", position: "absolute" },
+    { x: 365, y: 82, width: 678, height: 144 },
+  );
+  const avatar = new api.Element("div", { class: "pointer-events-none" }, { backgroundImage: "url(pet.png)" }, { x: 600, y: 73, width: 66, height: 72 });
+  const lower = new api.Element(
+    "div",
+    { class: "pointer-events-none" },
+    { backgroundImage: "linear-gradient(transparent, black)", pointerEvents: "none", position: "absolute" },
+    { x: 365, y: 600, width: 678, height: 100 },
+  );
+  fade.append(avatar);
+  api.main.append(fade, lower);
+  const sources = api.sources("app.background");
+  assert.equal(sources.find((candidate) => candidate.element === fade)?.clearImage, true);
+  assert.ok(!sources.some((candidate) => candidate.element === avatar));
+  assert.ok(!sources.some((candidate) => candidate.element === lower));
+  assert.ok(!api.sources("composer.surface").some((candidate) => candidate.element === fade));
+});

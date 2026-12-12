@@ -1,5 +1,7 @@
+// @ts-check
 import { NativePaintScope } from "./native-paint.js";
 
+/** @type {WeakMap<Document, { style: HTMLStyleElement, owners: number }>} */
 const sheets = new WeakMap();
 // Only discovery plans can opt an element in. Rules cannot provide CSS or scripts.
 const css = ["before", "after"]
@@ -15,17 +17,23 @@ const css = ["before", "after"]
   )
   .join("\n");
 export class NativePseudoPaint {
+  /** @param {Document} document */
   constructor(document) {
     this.document = document;
     this.scope = new NativePaintScope();
+    /** @type {Map<Element, string>} */
     this.parts = new Map();
   }
+  /** @param {{ element: Element, pseudoBackdrops?: string[] }[]} sources */
   sync(sources) {
     if (this.disposed) return;
     const next = new Map(
       sources
         .filter((source) => source.pseudoBackdrops?.length)
-        .map((source) => [source.element, source.pseudoBackdrops.join(",")]),
+        .map((source) => [
+          source.element,
+          /** @type {string[]} */ (source.pseudoBackdrops).join(","),
+        ]),
     );
     for (const [element, parts] of this.parts)
       if (next.get(element) !== parts) {

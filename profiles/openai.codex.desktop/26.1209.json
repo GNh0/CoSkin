@@ -1,0 +1,14 @@
+{
+  "format": "coskin.app-profile",
+  "formatVersion": 1,
+  "appId": "openai.codex.desktop",
+  "minAppVersion": "26.1209",
+  "extends": "26.924",
+  "note": "Codex 26.1209 (Chromium build) dropped the icon-only navigation rail; destinations moved into the sidebar list and the CoSkin entry joins the sidebar header buttons. The hooks themselves are inherited; only what health should expect changes. Checked with coskin probe on 26.1209.22210: rail absent, project rows present.",
+  "anchors": {
+    "navigation.rail": { "expect": "legacy" }
+  },
+  "targets": {
+    "navigation.bar": { "expect": "legacy" }
+  }
+}

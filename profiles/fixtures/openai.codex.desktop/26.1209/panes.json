@@ -1,0 +1,60 @@
+{
+  "app": "openai.codex.desktop",
+  "version": "26.1209.1",
+  "note": "Hand-trimmed Codex 26.1209 chat with side panes: main focus area with a full-area wrapper and electron surface, surface backing and header fade, an unmarked profile-header gradient band, Dot chat messaging bubbles, composer footer with backdrop, a right panel with compact gutter and cloud computer, a bottom panel with a file tree, a text-editor tab panel and a pane backdrop pseudo-element. Synthetic text only; data-fixture-id is test-only.",
+  "viewport": [1522, 927],
+  "body": [
+    ["div", { "id": "root", "$rect": [0, 0, 1522, 927], "data-fixture-id": "root" },
+      ["header", { "data-app-shell-titlebar": "true", "$rect": [0, 0, 1522, 40], "data-fixture-id": "titlebar" }],
+      ["div", { "data-app-shell-workspace-row": "true", "$rect": [0, 40, 1522, 887], "data-fixture-id": "workspace" },
+        ["aside", { "data-app-shell-left-panel-appearance": "default", "$rect": [0, 40, 240, 887] },
+          ["nav", { "$rect": [0, 40, 240, 887] }, ["div", { "data-sidebar-nav-list": "", "$rect": [8, 84, 224, 30] }]]
+        ],
+        ["div", { "data-app-shell-surface-backing": "true", "$rect": [240, 40, 800, 887], "$style": { "backgroundColor": "rgb(24, 24, 24)", "pointerEvents": "none" }, "data-fixture-id": "backing" }],
+        ["main", { "data-app-shell-main-surface": "default", "data-app-shell-focus-area": "main", "$rect": [240, 40, 800, 887], "$pseudo": { "::before": { "content": "\"\"", "position": "absolute", "pointerEvents": "none", "width": "auto", "height": "auto", "left": "0px", "right": "0px", "top": "0px", "bottom": "0px", "display": "block" } }, "data-fixture-id": "main" },
+          ["div", { "data-app-shell-fade": "true", "$rect": [240, 40, 800, 64], "$style": { "backgroundImage": "linear-gradient(rgb(255, 255, 255), transparent)" }, "data-fixture-id": "fade" }],
+          ["div", { "class": "pointer-events-none absolute", "$rect": [240, 60, 800, 90], "$style": { "backgroundImage": "linear-gradient(rgb(250, 250, 250), transparent)", "pointerEvents": "none", "position": "absolute" }, "data-fixture-id": "gradient-band" },
+            ["div", { "class": "avatar", "$rect": [600, 70, 40, 40] }]
+          ],
+          ["div", { "class": "electron:bg-surface h-full", "$rect": [240, 40, 800, 887], "$style": { "backgroundColor": "rgb(24, 24, 24)" }, "data-fixture-id": "wrapper" },
+            ["div", { "data-app-action-timeline-scroll": "", "$rect": [240, 100, 800, 827], "data-fixture-id": "timeline" },
+              ["div", { "class": "messaging-root messaging-embedded", "$rect": [260, 120, 760, 500], "data-fixture-id": "messaging" },
+                ["div", { "class": "message-bubble", "$rect": [600, 140, 400, 60], "data-fixture-id": "bubble-visible" }, "synthetic"],
+                ["div", { "class": "message-bubble", "$rect": [600, 3000, 400, 60], "data-fixture-id": "bubble-far" }, "synthetic"]
+              ],
+              ["div", { "data-thread-scroll-footer": "true", "$rect": [240, 780, 800, 147], "$style": { "position": "absolute", "pointerEvents": "none" }, "data-fixture-id": "footer" },
+                ["div", { "$rect": [240, 780, 800, 147], "$style": { "position": "absolute", "pointerEvents": "none", "backgroundColor": "rgb(24, 24, 24)" }, "data-fixture-id": "footer-backdrop" }],
+                ["div", { "data-pip-obstacle": "thread-footer", "$rect": [300, 800, 690, 120] },
+                  ["div", { "data-codex-composer-root": "", "$rect": [300, 800, 690, 120], "data-fixture-id": "composer-root" },
+                    ["div", { "data-composer-surface-variant": "default", "data-composer-layout": "compact", "$rect": [300, 809, 678, 114], "data-fixture-id": "composer-surface" },
+                      ["div", { "contenteditable": "true", "data-codex-composer": "", "$rect": [320, 820, 600, 40] }],
+                      ["button", { "aria-label": "Send", "$rect": [940, 874, 28, 28] }, ["svg"]]
+                    ],
+                    ["div", { "data-composer-rail": "", "data-composer-rail-placement": "above", "$rect": [300, 780, 678, 24], "data-fixture-id": "composer-rail" }]
+                  ]
+                ]
+              ]
+            ]
+          ]
+        ],
+        ["div", { "data-app-shell-focus-area": "right-panel", "$rect": [1040, 40, 482, 600], "data-fixture-id": "right-panel" },
+          ["div", { "data-app-shell-compact-page-gutter": "true", "$rect": [1040, 40, 482, 600], "$style": { "backgroundColor": "rgb(24, 24, 24)" }, "data-fixture-id": "gutter" },
+            ["div", { "$rect": [1040, 40, 482, 600], "data-fixture-id": "computer-wrap" },
+              ["div", { "data-codex-cloud-computer": "true", "$rect": [1040, 40, 482, 300], "data-fixture-id": "computer" }]
+            ]
+          ]
+        ],
+        ["div", { "data-app-shell-focus-area": "bottom-panel", "$rect": [1040, 640, 482, 287], "data-fixture-id": "bottom-panel" },
+          ["div", { "role": "tabpanel", "data-app-shell-tab-panel-controller": "", "data-tab-id": "text-editor:/a.ts", "$rect": [1040, 640, 482, 287], "data-fixture-id": "tabpanel" },
+            ["nav", { "class": "h-toolbar-pane bg-surface", "$rect": [1040, 640, 482, 32], "data-fixture-id": "editor-toolbar" }],
+            ["div", { "class": "relative h-12 w-full bg-surface", "$rect": [1040, 672, 482, 48], "data-fixture-id": "editor-strip" }],
+            ["file-tree-container", { "data-file-tree-virtualized": "true", "$rect": [1040, 720, 482, 207], "data-fixture-id": "file-tree" }]
+          ]
+        ]
+      ]
+    ],
+    ["div", { "class": "group/mcp-app", "$rect": [0, 0, 1522, 927], "$style": { "position": "fixed" }, "data-fixture-id": "mcp-host" },
+      ["webview", { "$rect": [0, 0, 1522, 927], "data-fixture-id": "mcp-view" }]
+    ]
+  ]
+}

@@ -1,6 +1,14 @@
+// @ts-check
 import { t } from "./messages.js";
+/**
+ * @template {string} K
+ * @param {K} tag
+ * @param {Record<string, any>} [attributes] `on*` keys take listeners, `text` sets textContent.
+ * @param {(Node | string)[]} [children]
+ * @returns {K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : HTMLElement}
+ */
 export const h = (tag, attributes = {}, children = []) => {
-  const element = document.createElement(tag);
+  const element = /** @type {K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : HTMLElement} */ (document.createElement(tag));
   for (const [key, value] of Object.entries(attributes)) {
     if (key.startsWith("on")) element.addEventListener(key.slice(2), value);
     else if (key === "text") element.textContent = value;
@@ -40,7 +48,13 @@ const iconPaths = {
   up: "M5 14l7-7 7 7",
   plus: "M12 4v16M4 12h16",
   check: "M4 12l5 5L20 6",
+  pencil: "M4 20h4L19 9l-4-4L4 16zM14 6l4 4",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
+  download: "M12 4v11M7 10l5 5 5-5M4 20h16",
+  settings:
+    "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1",
 };
+/** @param {keyof typeof iconPaths} name */
 export function icon(name) {
   const element = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   element.setAttribute("viewBox", "0 0 24 24");
@@ -48,7 +62,8 @@ export function icon(name) {
   element.setAttribute("height", "18");
   element.setAttribute("fill", "none");
   element.setAttribute("stroke", "currentColor");
-  element.setAttribute("stroke-width", "1.6");
+  // Dot glyphs need a heavier stroke to read at 18px.
+  element.setAttribute("stroke-width", name === "more" ? "3" : "1.6");
   element.setAttribute("stroke-linecap", "round");
   element.setAttribute("aria-hidden", "true");
   const path = document.createElementNS(element.namespaceURI, "path");

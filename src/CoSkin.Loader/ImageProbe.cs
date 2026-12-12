@@ -24,7 +24,7 @@ internal static class ImageProbe
                 throw new InvalidDataException("GIF 헤더 오류");
             var gifWidth = bytes[6] | bytes[7] << 8;
             var gifHeight = bytes[8] | bytes[9] << 8;
-            if (gifWidth == 0 || gifHeight == 0 || (long)gifWidth * gifHeight > 32000000)
+            if (gifWidth == 0 || gifHeight == 0 || (long)gifWidth * gifHeight > ProtocolLimits.Pixels)
                 throw new InvalidDataException("GIF 해상도 제한");
             return;
         }
@@ -32,7 +32,7 @@ internal static class ImageProbe
             throw new InvalidDataException("현재 검증된 이미지 형식은 정적 PNG입니다.");
         var width = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(16, 4));
         var height = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(20, 4));
-        if (width == 0 || height == 0 || width > 16384 || height > 16384 || (ulong)width * height > 32000000)
+        if (width == 0 || height == 0 || width > ProtocolLimits.Dimension || height > ProtocolLimits.Dimension || (ulong)width * height > ProtocolLimits.Pixels)
             throw new InvalidDataException("이미지 해상도 제한을 초과했습니다.");
         for (int offset = 8; offset + 12 <= bytes.Length;)
         {

@@ -136,3 +136,69 @@ test("실제 미디어 재생기는 스크롤 정지와 맞춤·크기 변경에
   player.dispose();
   assert.equal(timers.size, 0);
 });
+
+async function loadMediaModule(globals) {
+  const bundle = await build({
+    entryPoints: ["src/renderer/media.js"],
+    bundle: true,
+    write: false,
+    platform: "node",
+    format: "cjs",
+    plugins: [
+      {
+        name: "unused-worker-payload",
+        setup(builder) {
+          builder.onResolve({ filter: /gif-worker\.json$/ }, () => ({
+            path: "worker",
+            namespace: "test-worker",
+          }));
+          builder.onLoad({ filter: /.*/, namespace: "test-worker" }, () => ({
+            contents: 'export default ""',
+            loader: "js",
+          }));
+        },
+      },
+    ],
+  });
+  const context = vm.createContext({ module: { exports: {} }, ...globals });
+  new vm.Script(bundle.outputFiles[0].text).runInContext(context);
+  return context.module.exports;
+}
+
+test("fit: tile repeats the image at its own size instead of scaling it like contain", async () => {
+  const calls = [];
+  const makeContext = (pattern) => ({
+    clearRect() {},
+    drawImage: (...args) => calls.push(["drawImage", ...args.slice(1)]),
+    createPattern: pattern ? () => pattern : undefined,
+    fillRect: (...args) => calls.push(["fillRect", ...args]),
+  });
+  let pattern = null;
+  const canvas = { width: 0, height: 0, style: {}, remove() {}, getContext: () => makeContext(pattern) };
+  const { MediaPlayer } = await loadMediaModule({
+    document: { createElement: () => canvas },
+    performance: { now: () => 0 },
+    setTimeout: () => 1,
+    clearTimeout() {},
+    DOMMatrix: class { constructor(values) { this.values = values; } },
+  });
+  const parent = { getBoundingClientRect: () => ({ width: 100, height: 50 }), append() {} };
+  const media = { width: 40, height: 20, frames: [{ image: {}, delay: 0 }], loops: 0 };
+
+  const loop = new MediaPlayer(media, parent, "tile", { x: 0, y: 0 });
+  const tiles = calls.filter(([kind]) => kind === "drawImage");
+  assert.equal(tiles.length, 3 * 3, "100x50 canvas holds 3x3 tiles of 40x20");
+  assert.deepEqual(tiles[0], ["drawImage", 0, 0, 40, 20]);
+  assert.ok(tiles.every(([, , , w, h]) => w === 40 && h === 20), "tiles keep the image size");
+  loop.dispose();
+
+  calls.length = 0;
+  const transforms = [];
+  pattern = { setTransform: (matrix) => transforms.push(matrix.values) };
+  const centred = new MediaPlayer(media, parent, "tile", { x: 0.5, y: 0.5 });
+  assert.deepEqual(calls, [["fillRect", 0, 0, 100, 50]], "pattern fill when the canvas supports it");
+  assert.deepEqual([...transforms[0]], [1, 0, 0, 1, -10, -5], "centred tiles start half a tile off the edge");
+  centred.updateAppearance("contain", { x: 0.5, y: 0.5 });
+  assert.equal(calls.at(-1)[0], "drawImage", "switching away from tile draws one fitted image");
+  centred.dispose();
+});

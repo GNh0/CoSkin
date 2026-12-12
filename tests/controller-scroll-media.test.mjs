@@ -57,7 +57,9 @@ test("실제 Controller·Decoration·GIF는 휠 범위와 숨김을 분리하고
               ? "text"
               : args.path.endsWith(".ts")
                 ? "ts"
-                : "js",
+                : args.path.endsWith(".json")
+                  ? "json"
+                  : "js",
           }));
         },
       },

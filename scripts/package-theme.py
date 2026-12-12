@@ -16,6 +16,7 @@ from typing import Optional
 import zipfile
 
 
+# Keep these equal to protocol/limits.json (tests/protocol.test.mjs checks them).
 MAX_PACKAGE = 768 * 1024 * 1024
 MAX_EXPANDED = 768 * 1024 * 1024
 MAX_JSON = 2 * 1024 * 1024

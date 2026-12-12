@@ -1,6 +1,9 @@
+// @ts-check
 import { h } from "./components.js";
 import { t } from "./messages.js";
 
+/** @typedef {import("./panel.js").Panel} Panel */
+/** @param {Panel} panel */
 export function motionPolicyUi(panel) {
   const controller = panel.c;
   const root = h("div", { class: "motion-policy" });

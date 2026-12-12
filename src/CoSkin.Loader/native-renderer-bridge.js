@@ -96,8 +96,20 @@
   };
   const commands = new Set([
     "Runtime.enable", "Runtime.addBinding", "Runtime.evaluate", "Runtime.callFunctionOn",
-    "Runtime.removeBinding", "Page.bringToFront",
+    "Runtime.removeBinding", "Page.bringToFront", "Page.getFrameTree", "Page.createIsolatedWorld",
   ]);
+  // Codex pages carry a CSP <meta> whose media-src allows https: but not the
+  // loopback media server. Video therefore asks for a reserved .invalid host,
+  // and only that host is mapped here onto the loopback URL; the page's policy
+  // stays in force for every other request. Without this, every video had to
+  // cross the request channel as base64 and sit whole in renderer memory.
+  const mediaProxyHost = "https://coskin-media.invalid/media/";
+  const proxiedMedia = (url) => {
+    const token = url.startsWith(mediaProxyHost) ? url.slice(mediaProxyHost.length) : "";
+    const base = globalThis.__coskinNativeEndpoint?.url;
+    return /^[a-f0-9]{64}$/.test(token) && typeof base === "string" && /^http:\/\/127\.0\.0\.1:\d{4,5}$/.test(base)
+      ? base + "/media/" + token : null;
+  };
   let heartbeat = Date.now();
   const lease = setInterval(() => {
     if (Date.now() - heartbeat > 90000) globalThis.__coskinRendererBridge?.dispose();
@@ -105,6 +117,7 @@
   lease.unref();
   globalThis.__coskinRendererBridge = {
     contractVersion: 2,
+    mediaProxyHost,
     metrics() {
       return (app?.getAppMetrics() ?? []).map(({pid, type, cpu, memory}) => ({pid, type, cpu, memory}));
     },
@@ -124,6 +137,9 @@
       });
     },
     async command(id, method, parameters) {
+      // Any traffic proves the host is alive; list() alone can stall for a long
+      // scan while commands keep flowing, and the lease must not expire then.
+      heartbeat = Date.now();
       if (method === "CoSkin.backgroundView") return setBackgroundView(id, parameters?.active);
       if (!commands.has(method)) throw Error("Unsupported CoSkin debugger command");
       const contents = page(id);
@@ -139,11 +155,21 @@
         const listener = (_, event, data) => {
           if (event === "Runtime.bindingCalled" && data.name === "__coskinRequest")
             globalThis.__coskinRendererEvent?.(JSON.stringify({id, method:event, params:data}));
+          else if (event === "Fetch.requestPaused") {
+            const target = proxiedMedia(String(data.request?.url ?? ""));
+            const reply = target
+              ? contents.debugger.sendCommand("Fetch.continueRequest", {requestId: data.requestId, url: target})
+              : contents.debugger.sendCommand("Fetch.failRequest", {requestId: data.requestId, errorReason: "BlockedByClient"});
+            reply.catch(() => {});
+          }
         };
         const detached = () => { sessions.delete(id); contents.debugger.removeListener("message", listener); };
         contents.debugger.on("message", listener);
         contents.debugger.once("detach", detached);
         sessions.set(id, {contents, listener, detached});
+        try {
+          await contents.debugger.sendCommand("Fetch.enable", {patterns: [{urlPattern: mediaProxyHost + "*", resourceType: "Media", requestStage: "Request"}]});
+        } catch {} // Without the proxy the renderer's video load fails over to the transfer path.
       }
       return await contents.debugger.sendCommand(method, parameters);
     },

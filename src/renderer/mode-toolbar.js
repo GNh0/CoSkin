@@ -1,7 +1,13 @@
+// @ts-check
 import { text } from "./strings.js";
 import { h } from "./components.js";
 import { t } from "./messages.js";
 import { adoptUiStyles } from "./ui-styles.js";
+/** @typedef {import("./panel.js").Panel} Panel */
+/**
+ * @param {Panel} panel
+ * @param {"editing" | "preview"} kind
+ */
 export function createModeToolbar(panel, kind) {
   const host = h("div", {
     "data-coskin-ui": "",
@@ -35,7 +41,7 @@ export function createModeToolbar(panel, kind) {
     host.dataset.theme = document.documentElement.dataset.theme || "dark";
     const title = kind === "editing" ? t("panel.editorTitle") : t("preview");
     host.setAttribute("aria-label", "CoSkin " + title);
-    status.lastElementChild.textContent = "CoSkin · " + title;
+    /** @type {Element} */ (status.lastElementChild).textContent = "CoSkin · " + title;
     cancel.textContent =
       kind === "editing" ? t("control.endEditing") : t("panel.cancelPreview");
     action.textContent = kind === "editing" ? text.save : t("apply");

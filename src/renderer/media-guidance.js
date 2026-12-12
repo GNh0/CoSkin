@@ -1,6 +1,11 @@
+// @ts-check
 import { assetGuidance } from "../core/media-guidance.js";
 import { h } from "./components.js";
 import { t } from "./messages.js";
+/**
+ * @param {{ c: { targets?: { target: string, item?: unknown, el: Element }[] }, target?: string, targetItem?: unknown }} panel
+ * @param {string} layer style layer name ("background", "icon", ...)
+ */
 export function assetGuidanceUi(panel, layer) {
   const target = (panel.c.targets || []).find(
     (target) =>

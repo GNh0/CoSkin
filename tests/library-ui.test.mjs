@@ -47,6 +47,9 @@ class Element {
   getAttribute(key) {
     return this.attributes[key] ?? null;
   }
+  removeAttribute(key) {
+    delete this.attributes[key];
+  }
   get className() {
     return this.attributes.class || "";
   }
@@ -634,8 +637,9 @@ test("gallery keeps bounded options and cards, page size position, empty results
     byClass(panel.shadow, "batch-selection-bar")[0].textContent,
     /1 selected themes outside/,
   );
-  assert.equal(byFocus(panel.shadow, "library-top-next").disabled, true);
-  assert.equal(byFocus(panel.shadow, "library-top-jump").disabled, true);
+  // An empty or single-page result shows its count, not dead navigation buttons.
+  assert.equal(byFocus(panel.shadow, "library-top-next"), undefined);
+  assert.equal(byFocus(panel.shadow, "library-top-jump"), undefined);
   await byText(panel.shadow, "Clear filters").emit("click");
   assert.equal(panel.filter, "");
   assert.equal(byClass(panel.shadow, "skin-card").length, 48);
@@ -871,7 +875,8 @@ test("main contents mix folders and themes; single-click selects and double-clic
   await body.emit("click");
   assert.equal(panel.groupFilter, "");
   assert.equal(panel.explorerSelectedFolder, "root");
-  assert.equal(folder.getAttribute("aria-selected"), "true");
+  assert.equal(folder.getAttribute("data-selected"), "true");
+  assert.equal(folder.getAttribute("aria-current"), "true");
   assert.equal(
     mainFolder(panel, "root"),
     folder,

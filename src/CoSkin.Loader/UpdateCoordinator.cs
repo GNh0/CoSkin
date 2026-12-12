@@ -17,18 +17,24 @@ internal sealed class UpdateCoordinator : IAsyncDisposable
     private TrustedUpdate? candidate;
     private string? downloaded;
     private bool switching;
+    // A candidate whose worker keeps failing its pre-ready checks is not retried
+    // automatically every 5 minutes (each attempt copied the payload again).
+    private string? failedHash;
+    private int failedAttempts;
+    internal const int AutomaticAttemptsPerCandidate = 2;
     internal UpdateCoordinator(Library library, Func<Cdp[]> windows, Action stopHost, bool installed)
     {
         this.library = library; this.windows = windows; this.stopHost = stopHost; this.installed = installed;
         service = new(feed, UpdateTrust.PublisherKey(), ReleaseVersion.Parse(ProductVersion.Display));
         library.CheckUpdate = Check;
         library.ApplyUpdate = Apply;
+        UpdateStorage.Sweep(Path.Combine(library.StorePath, "updates"), TimeSpan.FromDays(1), DateTime.UtcNow);
         loop = Loop();
     }
     private async Task<bool> Editing()
     {
         foreach (var window in windows())
-            if ((await window.Evaluate("!window.__coskin || Boolean(window.__coskin.panel?.dirty || window.__coskin.panel?.editing || (window.__coskin.panel?.busy && !window.__coskin.panel?.updateRequesting) || window.__coskin.panel?.runtimeSettingsDraft || window.__coskin.panel?.session?.previewing)"))?.GetValue<bool>() != false)
+            if (!RendererCalls.IsFalse(await window.Query(RendererQuery.UpdateEditing)))
                 return true;
         return false;
     }
@@ -40,8 +46,8 @@ internal sealed class UpdateCoordinator : IAsyncDisposable
             if (!installed) return new(UpdateState.Unavailable);
             if (switching) return new(UpdateState.Updating, candidate);
             var result = await service.Check(library.Preferences.Read(), manual, await Editing(), stop.Token);
-            if (result.State == UpdateState.Current) { candidate = null; downloaded = null; }
-            if (result.Update is not null && result.Update.Hash != candidate?.Hash) { candidate = result.Update; downloaded = null; }
+            if (result.State == UpdateState.Current) { candidate = null; DropDownload(); }
+            if (result.Update is not null && result.Update.Hash != candidate?.Hash) { candidate = result.Update; DropDownload(); }
             return result;
         }
         finally { gate.Release(); }
@@ -52,29 +58,33 @@ internal sealed class UpdateCoordinator : IAsyncDisposable
         await gate.WaitAsync(stop.Token);
         var acquired = new List<Cdp>();
         var handoff = false;
+        string? ticketDirectory = null;
         try
         {
             if (!installed || candidate is null) return new(UpdateState.Unavailable);
             if (automatic && !library.Preferences.Read().AutomaticUpdates) return new(UpdateState.Disabled);
             if (switching) return new(UpdateState.Updating, candidate);
+            if (automatic && failedHash == candidate.Hash && failedAttempts >= AutomaticAttemptsPerCandidate)
+                return new(UpdateState.Deferred, candidate);
             if (await Editing()) return new(UpdateState.Deferred, candidate);
             if (downloaded is null)
             {
                 var directory = Path.Combine(library.StorePath, "updates", Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(directory);
                 var output = Path.Combine(directory, "payload.zip");
-                await service.Download(candidate, output, null, stop.Token);
+                try { await service.Download(candidate, output, null, stop.Token); }
+                catch { UpdateStorage.TryDelete(directory); throw; }
                 downloaded = output;
             }
             if (automatic && !library.Preferences.Read().AutomaticUpdates) return new(UpdateState.Disabled);
             foreach (var window in windows())
             {
-                if ((await window.Evaluate("window.__coskin?.beginExternalUpdate(true)"))?.GetValue<bool>() != true)
+                if (!RendererCalls.IsTrue(await window.Call(RendererMethod.BeginExternalUpdate.With(true))))
                     return new(UpdateState.Deferred, candidate);
                 acquired.Add(window);
             }
             if (await Editing() || windows().Any(window => !acquired.Contains(window))) return new(UpdateState.Deferred, candidate);
-            var ticketDirectory = Path.Combine(library.StorePath, "updates", Guid.NewGuid().ToString("N"));
+            ticketDirectory = Path.Combine(library.StorePath, "updates", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(ticketDirectory);
             File.Copy(downloaded, Path.Combine(ticketDirectory, "payload.zip"), false);
             var ticket = UpdateTickets.Create(library.StorePath, ticketDirectory, candidate);
@@ -94,17 +104,32 @@ internal sealed class UpdateCoordinator : IAsyncDisposable
             if (ready["pid"]?.GetValue<int>() != worker.Id || ready["origin"]?.GetValue<int>() != Environment.ProcessId)
                 throw new InvalidDataException("업데이트 준비 응답이 다릅니다.");
             switching = handoff = true;
+            failedHash = null; failedAttempts = 0;
             _ = Task.Run(async () => { await Task.Delay(1500); stopHost(); });
             return new(UpdateState.Updating, candidate);
         }
+        catch (Exception error) when (error is not OperationCanceledException && candidate is not null && ticketDirectory is not null)
+        {
+            // The worker never became ready: count the attempt and drop its ticket copy.
+            failedAttempts = failedHash == candidate.Hash ? failedAttempts + 1 : 1;
+            failedHash = candidate.Hash;
+            DiagnosticLog.Record("update-apply-failure", error, reason: "attempt=" + failedAttempts);
+            throw;
+        }
         finally
         {
+            if (!handoff && ticketDirectory is not null) UpdateStorage.TryDelete(ticketDirectory);
             if (!handoff)
                 foreach (var window in acquired)
-                    try { await window.Evaluate("window.__coskin?.endExternalUpdate()"); }
+                    try { await window.Call(RendererMethod.EndExternalUpdate); }
                     catch (Exception error) { Console.Error.WriteLine(error); }
             gate.Release();
         }
+    }
+    private void DropDownload()
+    {
+        if (downloaded is not null) UpdateStorage.TryDelete(Path.GetDirectoryName(downloaded)!);
+        downloaded = null;
     }
     private async Task Loop()
     {

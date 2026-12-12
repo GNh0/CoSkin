@@ -1,3 +1,4 @@
+// @ts-check
 import { h, icon } from "./components.js";
 import { t } from "./messages.js";
 import {
@@ -16,8 +17,19 @@ import {
   folderDescendants,
   folderIndex,
 } from "../core/library-folders.js";
+/** @typedef {import("./panel.js").Panel} Panel */
+/** @typedef {import("./library-types.js").Organization} Organization */
+/**
+ * @param {Panel} panel
+ * @returns {Organization}
+ */
 export const organization = (panel) =>
   panel.c.summary.organization || { groups: {}, themes: {} };
+/**
+ * @param {Panel} panel
+ * @param {string} id
+ * @param {string} name
+ */
 export function favoriteButton(panel, id, name) {
   const favorite = !!organization(panel).themes[id]?.favorite;
   const button = panel.button("", () =>
@@ -32,13 +44,14 @@ export function favoriteButton(panel, id, name) {
     "aria-label",
     t(favorite ? "unfavoriteTheme" : "favoriteTheme", { name }),
   );
-  button.title = button.getAttribute("aria-label");
+  button.title = /** @type {string} */ (button.getAttribute("aria-label"));
   button.append(icon("star"));
   return button;
 }
+/** @param {Panel} panel */
 export function organizationForm(panel) {
   const data = organization(panel);
-  const current = data.themes[panel.selected] || {};
+  const current = data.themes[/** @type {string} */ (panel.selected)] || {};
   const baseline = {
     groupId: current.groupId || "",
     tags: (current.tags || []).join("\n"),
@@ -52,6 +65,7 @@ export function organizationForm(panel) {
     emptyLabel: t("ungrouped"),
     options: folderOptions(data.groups, data.groupParents || {}),
     value: groupId,
+    inlineLabel: false,
     onChange: (value) => {
       groupId = value;
       track();
@@ -64,23 +78,28 @@ export function organizationForm(panel) {
     placeholder: t("tagsPlaceholder"),
   });
   tags.value = draft.tags;
+  // Grow with the list instead of hiding tags behind a three-line scrollbar.
+  const fitTags = () => {
+    tags.rows = Math.min(10, Math.max(3, tags.value.split(/\r?\n/u).length + 1));
+  };
+  fitTags();
+  tags.addEventListener("input", fitTags);
   const save = h("button", {
     type: "submit",
     class: "secondary",
     text: t("saveOrganization"),
   });
-  save.disabled = panel.busy;
+  save.disabled = !!panel.busy;
   root.append(
     h("h3", { text: t("organizationTitle") }),
     h("label", { text: t("group") }, [groups]),
     h("label", { text: t("tags") }, [tags]),
     h("p", { class: "muted", text: t("organizationHint") }),
-    h("div", { class: "detail-actions" }, [
-      favoriteButton(panel, panel.selected, panel.doc.manifest.name),
-      save,
-    ]),
+    // The favourite toggle lives beside the theme name and saves at once.
+    h("div", { class: "detail-actions" }, [save]),
   );
   const values = () => ({ groupId, tags: tags.value });
+  /** @param {{ groupId: string, tags: string }} input */
   const saveOrganization = async (input) => {
     await panel.c.update("organization-write", {
       id: panel.selected,
@@ -110,9 +129,14 @@ export function organizationForm(panel) {
   };
   return root;
 }
+/** @param {import("./library-types.js").LibraryPanel} panel */
 const libraryBlocked = (panel) =>
   !!(panel.busy || panel.externalApplying || panel.c.externalApplying);
 
+/**
+ * @param {Panel} panel
+ * @param {{ create?: boolean, selected?: string | null, parent?: string, returnFocus?: string }} [options]
+ */
 export function openGroupManager(
   panel,
   {
@@ -127,7 +151,7 @@ export function openGroupManager(
   panel.batchOrganizationOpen = false;
   panel.libraryOptionsOpen = false;
   panel.groupManagerCreate = create;
-  panel.groupManagerSelected = Object.hasOwn(data.groups, selected)
+  panel.groupManagerSelected = Object.hasOwn(data.groups, /** @type {string} */ (selected))
     ? selected
     : null;
   panel.groupCreateParent = Object.hasOwn(data.groups, parent) ? parent : "";
@@ -146,6 +170,10 @@ export function openGroupManager(
       : "group-manager-search";
 }
 
+/**
+ * @param {Panel} panel
+ * @param {{ key: string, title: string, content: Node, initialFocus: string, close: () => void }} dialogOptions
+ */
 export function libraryDialog(
   panel,
   { key, title, content, initialFocus, close },
@@ -198,7 +226,10 @@ export function libraryDialog(
       // A picker's Escape must close the picker without also dismissing the dialog.
       const path = event.composedPath?.() || [];
       if (
-        path.some((element) => element.tagName === "DETAILS" && element.open)
+        path.some((target) => {
+          const element = /** @type {HTMLDetailsElement} */ (target);
+          return element.tagName === "DETAILS" && element.open;
+        })
       ) {
         event.preventDefault();
         return;
@@ -238,6 +269,7 @@ export function libraryDialog(
   return dialog;
 }
 
+/** @param {Panel} panel */
 export function groupManager(panel) {
   const current = organization(panel);
   if (
@@ -250,9 +282,9 @@ export function groupManager(panel) {
     !Object.hasOwn(current.groups, panel.groupManagerSelected)
   )
     panel.groupManagerSelected = null;
-  panel.groupNameDrafts ??= {};
-  panel.groupParentDrafts ??= {};
-  panel.groupParentPickers ??= {};
+  const nameDrafts = (panel.groupNameDrafts ??= {});
+  const parentDrafts = (panel.groupParentDrafts ??= {});
+  const parentPickers = (panel.groupParentPickers ??= {});
   const allFolders = folderOptions(current.groups, current.groupParents || {});
   const index = folderIndex(current.groups, current.groupParents || {});
   const root = h("div", { class: "group-manager" });
@@ -268,7 +300,7 @@ export function groupManager(panel) {
       current.groups[id];
     const row = h("form", { class: "group-row", "data-group-edit": id });
     const field = h("input", {
-      value: panel.groupNameDrafts[id] ?? current.groups[id],
+      value: nameDrafts[id] ?? current.groups[id],
       required: "",
       maxLength: 64,
       "aria-label": t("groupName"),
@@ -276,9 +308,9 @@ export function groupManager(panel) {
     });
     field.disabled = blocked;
     field.addEventListener("input", () => {
-      panel.groupNameDrafts[id] = field.value;
+      nameDrafts[id] = field.value;
     });
-    panel.groupParentPickers[id] ??= {};
+    parentPickers[id] ??= {};
     const excluded = folderDescendants(
       current.groups,
       current.groupParents || {},
@@ -290,12 +322,12 @@ export function groupManager(panel) {
       label: t("folderParent"),
       emptyLabel: t("rootFolder"),
       options: allFolders.filter(([candidate]) => !excluded.has(candidate)),
-      value: Object.hasOwn(panel.groupParentDrafts, id)
-        ? panel.groupParentDrafts[id] || ""
+      value: Object.hasOwn(parentDrafts, id)
+        ? parentDrafts[id] || ""
         : current.groupParents?.[id] || "",
-      state: panel.groupParentPickers[id],
+      state: parentPickers[id],
       onChange: (value) => {
-        panel.groupParentDrafts[id] = value;
+        parentDrafts[id] = value;
       },
     });
     const save = h("button", {
@@ -325,12 +357,12 @@ export function groupManager(panel) {
         await panel.c.update("group-write", {
           groupId: id,
           name: field.value,
-          parentId: Object.hasOwn(panel.groupParentDrafts, id)
-            ? panel.groupParentDrafts[id] || null
+          parentId: Object.hasOwn(parentDrafts, id)
+            ? parentDrafts[id] || null
             : current.groupParents?.[id] || null,
         });
-        delete panel.groupNameDrafts[id];
-        delete panel.groupParentDrafts[id];
+        delete nameDrafts[id];
+        delete parentDrafts[id];
         panel.libraryFocus = "folder-name-" + id;
       })();
     };
@@ -345,8 +377,8 @@ export function groupManager(panel) {
             panel.button(t("delete"), async () => {
               await panel.c.update("group-delete", { groupId: id });
               if (panel.groupFilter === id) panel.groupFilter = "";
-              delete panel.groupNameDrafts[id];
-              delete panel.groupParentDrafts[id];
+              delete nameDrafts[id];
+              delete parentDrafts[id];
               panel.groupDelete = panel.groupManagerSelected = null;
               panel.libraryFocus = "group-manager-search";
             }),
@@ -421,11 +453,12 @@ export function groupManager(panel) {
   search.disabled = blocked;
   const create = panel.button(t("newGroup"), () => {
     panel.groupManagerCreate = true;
+    const selected = /** @type {string} */ (panel.groupManagerSelected);
     panel.groupCreateParent = Object.hasOwn(
       current.groups,
-      panel.groupManagerSelected,
+      selected,
     )
-      ? panel.groupManagerSelected
+      ? selected
       : "";
     panel.libraryFocus = "new-folder-name";
   });
@@ -510,7 +543,7 @@ export function groupManager(panel) {
     )
       return;
     const buttons = [...list.querySelectorAll("button")];
-    const at = buttons.indexOf(event.target);
+    const at = buttons.indexOf(/** @type {HTMLButtonElement} */ (event.target));
     if (at < 0) return;
     event.preventDefault();
     const next =
@@ -539,6 +572,11 @@ export function groupManager(panel) {
   return root;
 }
 
+/**
+ * @param {Panel} panel
+ * @param {string[]} ids
+ * @param {{ favorite?: boolean, groupId?: string | null, addTags?: string[] }} change
+ */
 export async function writeOrganizationBatch(panel, ids, change) {
   const data = organization(panel);
   const selected = [...new Set(ids)].filter((id) =>
@@ -558,8 +596,9 @@ export async function writeOrganizationBatch(panel, ids, change) {
   // Validate every patch before the first write. Adding tags preserves each
   // theme's existing tags and respects the native store's 24-tag limit.
   const changes = selected.map((id) => {
+    /** @type {Record<string, unknown>} */
     const metadata = {};
-    for (const key of ["favorite", "groupId"])
+    for (const key of /** @type {const} */ (["favorite", "groupId"]))
       if (Object.hasOwn(change, key)) metadata[key] = change[key];
     if (tags.length) {
       const merged = new Map();
@@ -599,9 +638,10 @@ export async function writeOrganizationBatch(panel, ids, change) {
       try {
         panel.c.summary = await panel.c.request("list");
       } catch {
-        throw Error(t("batchUncertain", { error: error.message }));
+        throw Error(t("batchUncertain", { error: /** @type {Error} */ (error).message }));
       }
       const saved = changes.every(({ id, metadata }) => {
+        /** @type {Record<string, unknown>} */
         const current = organization(panel).themes[id] || {};
         return Object.entries(metadata).every(([key, value]) => {
           if (key === "groupId")
@@ -617,7 +657,7 @@ export async function writeOrganizationBatch(panel, ids, change) {
           t("batchFailed", {
             count: 0,
             total: changes.length,
-            error: error.message,
+            error: /** @type {Error} */ (error).message,
           }),
         );
       }
@@ -632,8 +672,13 @@ export async function writeOrganizationBatch(panel, ids, change) {
   }
 }
 
+/**
+ * @param {Panel} panel
+ * @param {[string, unknown][]} pageEntries
+ * @param {[string, unknown][]} matchingEntries
+ */
 export function batchSelection(panel, pageEntries, matchingEntries) {
-  const selection = panel.librarySelection;
+  const selection = /** @type {Set<string>} */ (panel.librarySelection);
   const root = h("div", {
     class: "batch-selection-bar",
     "aria-label": t("selectThemes"),
@@ -704,8 +749,13 @@ export function batchSelection(panel, pageEntries, matchingEntries) {
   return root;
 }
 
+/**
+ * @param {Panel} panel
+ * @param {unknown} _pageEntries
+ * @param {[string, unknown][]} matchingEntries
+ */
 export function batchOrganization(panel, _pageEntries, matchingEntries) {
-  const selection = panel.librarySelection;
+  const selection = /** @type {Set<string>} */ (panel.librarySelection);
   const root = h("div", {
     class: "batch-organization",
     "aria-label": t("batchOrganization"),
@@ -719,6 +769,7 @@ export function batchOrganization(panel, _pageEntries, matchingEntries) {
     root.append(
       h("p", { class: "muted", text: t("hiddenSelection", { count: hidden }) }),
     );
+  /** @param {Parameters<typeof writeOrganizationBatch>[2]} change */
   const run = (change) => writeOrganizationBatch(panel, [...selection], change);
   const favorite = panel.button(
     t("batchFavorite"),

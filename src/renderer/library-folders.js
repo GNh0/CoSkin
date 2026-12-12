@@ -1,3 +1,4 @@
+// @ts-check
 import { h, icon } from "./components.js";
 import { t } from "./messages.js";
 import { organization, openGroupManager } from "./library-organization.js";
@@ -10,6 +11,10 @@ import {
 import { restoreLibraryFocus } from "./library-controls.js";
 import { attachFolderDrop } from "./library-explorer.js";
 
+/**
+ * @param {import("./library-types.js").LibraryPanel} panel
+ * @param {(id: string, focus: string) => void} onChange
+ */
 export function folderBrowser(panel, onChange) {
   const blocked = () =>
     !!(panel.busy || panel.externalApplying || panel.c.externalApplying);
@@ -19,10 +24,14 @@ export function folderBrowser(panel, onChange) {
   const counts = folderCounts(panel.c.summary.themes, data);
   const index = folderIndex(groups, parents);
   const options = new Map(folderOptions(groups, parents));
-  panel.folderExpanded ??= new Set();
+  const expanded = (panel.folderExpanded ??= new Set());
   // Opening a folder from a picker should also reveal its path in the tree.
-  for (let id = index.parents[panel.groupFilter]; id; id = index.parents[id])
-    panel.folderExpanded.add(id);
+  for (
+    let id = index.parents[/** @type {string} */ (panel.groupFilter)];
+    id;
+    id = index.parents[id]
+  )
+    expanded.add(id);
   const root = h("div", { class: "folder-browser" });
   root.append(
     h("h2", { class: "folder-browser-heading", text: t("folderNavigation") }),
@@ -52,11 +61,18 @@ export function folderBrowser(panel, onChange) {
   const location = panel.groupFilter || "";
   const revealLocation = panel.folderTreeLocation !== location;
   panel.folderTreeLocation = location;
+  /** @type {import("../core/library-folders.js").FolderRow[]} */
   let rows = [];
   let range = "";
+  /** @param {string} id */
   const select = (id) => {
     if (!blocked()) onChange(id, "sidebar-folder-" + (id || "home"));
   };
+  /**
+   * @param {string} id
+   * @param {string} name
+   * @param {number} count
+   */
   const makeFolder = (id, name, count) => {
     const button = h(
       "button",
@@ -80,6 +96,7 @@ export function folderBrowser(panel, onChange) {
     if (Object.hasOwn(groups, id)) attachFolderDrop(panel, button, id);
     return button;
   };
+  /** @param {string | null} id */
   const revealFolder = (id) => {
     const position = rows.findIndex((row) => row.id === id);
     if (position >= 0) {
@@ -91,6 +108,7 @@ export function folderBrowser(panel, onChange) {
       panel.folderTreeScrollTop = tree.scrollTop;
     }
   };
+  /** @param {string} id */
   const focusFolder = (id) => {
     revealFolder(id);
     panel.folderTreeFocused = id;
@@ -138,9 +156,9 @@ export function folderBrowser(panel, onChange) {
             "data-library-focus": "folder-expand-" + row.id,
             onclick: () => {
               if (blocked() || panel.folderTreeQuery) return;
-              if (panel.folderExpanded.has(row.id))
-                panel.folderExpanded.delete(row.id);
-              else panel.folderExpanded.add(row.id);
+              if (expanded.has(row.id))
+                expanded.delete(row.id);
+              else expanded.add(row.id);
               paint();
               focusFolder(row.id);
             },
@@ -153,14 +171,16 @@ export function folderBrowser(panel, onChange) {
         item.append(
           h("span", { class: "folder-expand-spacer", "aria-hidden": "true" }),
         );
-      const path = options.get(row.id);
+      const path = /** @type {string} */ (options.get(row.id));
       const suffix = " · " + row.id.slice(0, 8);
       const folder = makeFolder(
         row.id,
         row.name + (path.endsWith(suffix) ? suffix : ""),
         counts.subtree[row.id],
       );
-      const siblings = index.children.get(index.parents[row.id]);
+      const siblings = /** @type {string[]} */ (
+        index.children.get(index.parents[row.id])
+      );
       folder.setAttribute("role", "treeitem");
       folder.setAttribute("aria-level", String(row.depth + 1));
       folder.setAttribute("aria-setsize", String(siblings.length));
@@ -196,7 +216,7 @@ export function folderBrowser(panel, onChange) {
     rows = folderRows(
       groups,
       parents,
-      panel.folderExpanded,
+      expanded,
       panel.folderTreeQuery || "",
     );
     quick.replaceChildren(
@@ -224,7 +244,9 @@ export function folderBrowser(panel, onChange) {
   });
   tree.addEventListener("keydown", (event) => {
     if (blocked()) return;
-    const id = event.target?.getAttribute("data-folder-id");
+    const id = /** @type {Element | null} */ (event.target)?.getAttribute(
+      "data-folder-id",
+    );
     if (id === null || id === undefined) return;
     const current = rows.findIndex((row) => row.id === id);
     if (["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
@@ -249,13 +271,13 @@ export function folderBrowser(panel, onChange) {
     ) {
       event.preventDefault();
       if (event.key === "ArrowRight") {
-        if (panel.folderExpanded.has(id)) {
+        if (expanded.has(id)) {
           const child = index.children.get(id)?.[0];
           if (child) focusFolder(child);
           return;
         }
-        panel.folderExpanded.add(id);
-      } else if (panel.folderExpanded.has(id)) panel.folderExpanded.delete(id);
+        expanded.add(id);
+      } else if (expanded.has(id)) expanded.delete(id);
       else {
         focusFolder(index.parents[id] || "");
         return;
@@ -277,11 +299,11 @@ export function folderBrowser(panel, onChange) {
         () => {
           openGroupManager(panel, {
             create: true,
-            parent: panel.groupFilter,
+            parent: /** @type {string} */ (panel.groupFilter),
             returnFocus: "sidebar-folder-" + panel.groupFilter,
           });
         },
-        !Object.hasOwn(groups, panel.groupFilter),
+        !Object.hasOwn(groups, /** @type {string} */ (panel.groupFilter)),
       ),
     ]),
     quick,
@@ -303,7 +325,7 @@ export function folderBrowser(panel, onChange) {
       if (initialResize && revealLocation && !panel.folderTreeQuery)
         revealFolder(location);
       else if (viewport.contains?.(active))
-        revealFolder(active.getAttribute("data-folder-id"));
+        revealFolder(/** @type {Element} */ (active).getAttribute("data-folder-id"));
       initialResize = false;
       renderRows();
     });

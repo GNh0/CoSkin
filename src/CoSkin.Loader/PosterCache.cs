@@ -147,17 +147,7 @@ internal sealed class PosterCache
         if (used + incomingBytes > budget) throw new IOException("미리보기 캐시 용량을 확보하지 못했습니다.");
     }
 
-    private static void RejectLinks(string candidate)
-    {
-        for (var path = candidate; path is not null; path = Path.GetDirectoryName(path))
-        {
-            FileAttributes attributes;
-            try { attributes = File.GetAttributes(path); }
-            catch (FileNotFoundException) { continue; }
-            catch (DirectoryNotFoundException) { continue; }
-            if (attributes.HasFlag(FileAttributes.ReparsePoint)) throw new InvalidDataException("미리보기 캐시 경로에 파일 연결을 사용할 수 없습니다.");
-        }
-    }
+    private static void RejectLinks(string candidate) => AtomicFile.RejectLinks(candidate, "미리보기 캐시 경로에 파일 연결을 사용할 수 없습니다.");
 
     private static void ValidatePng(byte[] bytes)
     {

@@ -12,7 +12,8 @@ internal sealed record TraySnapshot(string Locale, bool Connected, bool Enabled,
 /// <summary>A native message loop owns the notification icon. Async commands never block that loop.</summary>
 internal sealed class NativeTray : IDisposable
 {
-    private const uint Callback = 0x8001, Notice = 0x8002, Close = 0x0010, Timer = 0x0113;
+    private const uint Callback = 0x8001, Notice = 0x8002, TipUpdate = 0x8003, Close = 0x0010, Timer = 0x0113;
+    private string tip = "CoSkin";
     private readonly System.Collections.Concurrent.ConcurrentQueue<string> notices = new();
     private readonly Func<TraySnapshot> snapshot;
     private readonly Func<TrayCommand, Task> execute;
@@ -76,6 +77,12 @@ internal sealed class NativeTray : IDisposable
     }
     internal Task Ready => ready.Task;
     internal bool IconAvailable => iconRecovery.Registered;
+    /// <summary>Sets the icon's hover text; null restores the product name.</summary>
+    internal void SetTip(string? text)
+    {
+        Volatile.Write(ref tip, string.IsNullOrWhiteSpace(text) ? "CoSkin" : text.Length > 127 ? text[..127] : text);
+        PostMessage(window, TipUpdate, UIntPtr.Zero, IntPtr.Zero);
+    }
     internal void ShowNotice(string message)
     {
         notices.Enqueue(message);
@@ -133,7 +140,7 @@ internal sealed class NativeTray : IDisposable
         Flags = 1 | 2 | 4 | 128,
         CallbackMessage = Callback,
         Icon = icon,
-        Tip = "CoSkin",
+        Tip = Volatile.Read(ref tip),
         Info = "",
         InfoTitle = ""
     };
@@ -208,6 +215,11 @@ internal sealed class NativeTray : IDisposable
             }
             else if (action is 0x0203 or 0x0400 or 0x0401)
                 Dispatch(new(TrayAction.Library));
+            return IntPtr.Zero;
+        }
+        if (message == TipUpdate)
+        {
+            if (iconRecovery.Registered) NotifyIcon(1, 0); // NIM_MODIFY
             return IntPtr.Zero;
         }
         if (message == Notice)

@@ -1,3 +1,4 @@
+// @ts-check
 import { applicationLocale } from "./locale.js";
 
 const messages = {
@@ -61,8 +62,12 @@ const messages = {
     assets: "{count}个媒体文件",
   },
 };
+/**
+ * @param {keyof typeof messages.ko} key
+ * @param {Record<string, unknown>} [values]
+ */
 export const appearanceText = (key, values = {}) =>
   messages[applicationLocale(document, navigator)][key].replace(
     /\{(\w+)\}/g,
-    (_, name) => String(values[name] ?? ""),
+    (_, /** @type {string} */ name) => String(values[name] ?? ""),
   );

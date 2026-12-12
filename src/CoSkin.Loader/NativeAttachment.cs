@@ -14,6 +14,11 @@ internal static class NativeAttachment
     [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(IntPtr hook);
     internal static bool Available => typeof(NativeAttachment).Assembly.GetManifestResourceNames().Contains("CoSkin.Native.dll");
 
+    internal static string? ModuleHash()
+    {
+        using var input = typeof(NativeAttachment).Assembly.GetManifestResourceStream("CoSkin.Native.dll");
+        return input is null ? null : Convert.ToHexString(SHA256.HashData(input));
+    }
     internal static async Task<NativeConnection> Open(string store, int processId, CancellationToken token)
     {
         var preflight = Stopwatch.StartNew();
@@ -56,6 +61,9 @@ internal static class NativeAttachment
         var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
         var expectedPipe = $"CoSkin-{processId}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant()}";
         var request = new JsonObject { ["contractVersion"] = 2, ["pid"] = processId, ["ownerPid"] = Environment.ProcessId, ["created"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), ["nonce"] = nonce, ["pipeName"] = expectedPipe };
+        // A response left by an earlier attempt for this process would otherwise sit
+        // beside the new request; its nonce can never match, so it only leaks.
+        if (File.Exists(responsePath)) File.Delete(responsePath);
         File.WriteAllText(requestPath, request.ToJsonString());
         var module = NativeLibrary.Load(dll);
         IntPtr hook = IntPtr.Zero;
@@ -111,12 +119,9 @@ internal static class NativeAttachment
             if (hook != IntPtr.Zero) UnhookWindowsHookEx(hook);
             NativeLibrary.Free(module);
             if (File.Exists(requestPath)) File.Delete(requestPath);
+            try { if (File.Exists(responsePath)) File.Delete(responsePath); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { DiagnosticLog.Record("native-response-cleanup", error); }
         }
     }
-    private static void RejectLinks(string path)
-    {
-        for (var current = Path.GetFullPath(path); current is not null; current = Path.GetDirectoryName(current))
-            if ((File.Exists(current) || Directory.Exists(current)) && File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint))
-                throw new InvalidDataException("CoSkin 연결 경로에 파일 연결을 사용할 수 없습니다.");
-    }
+    private static void RejectLinks(string path) => AtomicFile.RejectLinks(path, "CoSkin 연결 경로에 파일 연결을 사용할 수 없습니다.");
 }

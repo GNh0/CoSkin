@@ -1,6 +1,9 @@
+// @ts-check
 import { h } from "./components.js";
 import { t } from "./messages.js";
 import { requireEngineVersion } from "../core/engine-version.ts";
+/** @typedef {import("./panel.js").Panel} Panel */
+/** @param {Panel} panel */
 export function typographyControls(panel) {
   const automatic = h("input", {
     type: "checkbox",

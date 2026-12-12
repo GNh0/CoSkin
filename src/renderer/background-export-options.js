@@ -1,9 +1,23 @@
+// @ts-check
+/** @param {string | undefined} kind */
 export function backgroundExportFormats(kind) {
   return kind === "image"
     ? ["original", "jpg", "png"]
     : ["original", "jpg", "png", "mp4", "webm", "gif"];
 }
 
+/**
+ * @typedef {{
+ *   info?: { kind?: string, durationSeconds?: number } | null,
+ *   format: string, resolution: string, quality: string,
+ *   width?: unknown, height?: unknown, timeSeconds?: unknown, keepAspect?: boolean,
+ * }} BackgroundExportState
+ */
+/**
+ * @template {object} I
+ * @param {I} identity
+ * @param {BackgroundExportState} state
+ */
 export function backgroundExportRequest(identity, state) {
   if (!backgroundExportFormats(state.info?.kind).includes(state.format))
     throw new RangeError("format");

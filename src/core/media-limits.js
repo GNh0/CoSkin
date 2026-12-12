@@ -1,14 +1,17 @@
+import { LIMITS } from "./protocol.g.js";
+
+// Values come from protocol/limits.json (shared with the host).
 export const MEDIA_LIMITS = {
-  bytes: 25 * 1024 * 1024,
-  videoBytes: 512 * 1024 * 1024,
-  transferBytes: 768 * 1024 * 1024,
-  dimension: 16384,
-  pixels: 32000000,
-  frames: 240,
-  totalFramePixels: 32000000,
-  minDelayMs: 20,
-  maxDurationMs: 600000,
-  maxLoops: 100,
+  bytes: LIMITS.imageBytes,
+  videoBytes: LIMITS.videoBytes,
+  transferBytes: LIMITS.transferBytes,
+  dimension: LIMITS.dimension,
+  pixels: LIMITS.pixels,
+  frames: LIMITS.frames,
+  totalFramePixels: LIMITS.totalFramePixels,
+  minDelayMs: LIMITS.minDelayMs,
+  maxDurationMs: LIMITS.maxDurationMs,
+  maxLoops: LIMITS.maxLoops,
 };
 export const isVideoMime = (mime) =>
   mime === "video/mp4" || mime === "video/webm";

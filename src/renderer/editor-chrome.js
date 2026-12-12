@@ -1,7 +1,13 @@
+// @ts-check
 import { h, icon } from "./components.js";
 import { t } from "./messages.js";
 import { targetLabels } from "./strings.js";
 import { revisionStatusUi } from "./revision-status.js";
+/** @typedef {import("./panel.js").Panel} Panel */
+/**
+ * @param {Panel} panel
+ * @param {HTMLElement} section
+ */
 export function editorChrome(panel, section) {
   const close = panel.button("", () => (panel.host.hidden = true));
   close.className = "icon-button";
@@ -11,8 +17,8 @@ export function editorChrome(panel, section) {
     h("header", { class: "inspector-header" }, [
       h("div", {}, [
         h("span", { class: "panel-eyebrow", text: "CoSkin · " + t("edit") }),
-        h("h2", { text: targetLabels[panel.target] || t("control.target") }),
-        ...(["sidebar.project-row", "sidebar.thread-row"].includes(panel.target)
+        h("h2", { text: targetLabels[/** @type {string} */ (panel.target)] || t("control.target") }),
+        ...(["sidebar.project-row", "sidebar.thread-row"].includes(/** @type {string} */ (panel.target))
           ? []
           : [
               h("small", {
@@ -34,6 +40,7 @@ export function editorChrome(panel, section) {
     role: "tablist",
     "aria-label": t("panel.editorTitle"),
   });
+  /** @type {[string, string, Parameters<typeof icon>[0]][]} */
   const modes = [
     ["image", "control.imageTab", "image"],
     ["animation", "control.effectsTab", "sparkles"],
@@ -41,6 +48,10 @@ export function editorChrome(panel, section) {
   ];
   const active =
     panel.activeSection === "icon" ? "image" : panel.activeSection || "image";
+  /**
+   * @param {string} mode
+   * @param {boolean} [focus]
+   */
   const selectMode = (mode, focus = false) => {
     if (panel.busy || panel.c.externalApplying) return;
     if (panel.activeSection !== mode) {
@@ -49,10 +60,10 @@ export function editorChrome(panel, section) {
       panel.render();
     }
     if (focus)
-      panel.shadow?.querySelector("#coskin-inspector-tab-" + mode)?.focus();
+      /** @type {HTMLElement | null} */ (panel.shadow?.querySelector("#coskin-inspector-tab-" + mode))?.focus();
   };
   modes.forEach(([mode, key, glyph], index) => {
-    const button = h("button", {
+    const button = /** @type {HTMLButtonElement} */ (h("button", {
       type: "button",
       id: "coskin-inspector-tab-" + mode,
       role: "tab",
@@ -60,7 +71,7 @@ export function editorChrome(panel, section) {
       "aria-controls": "coskin-inspector-body",
       tabindex: active === mode ? "0" : "-1",
       onclick: () => selectMode(mode),
-    });
+    }));
     button.disabled = !!panel.busy;
     button.onkeydown = (event) => {
       const next =
@@ -83,6 +94,11 @@ export function editorChrome(panel, section) {
   section.append(tabs);
   section.append(revisionStatusUi(panel));
 }
+/**
+ * @param {Panel} panel
+ * @param {string} hash
+ * @param {{ width?: number, height?: number, opacity?: number | null, fit?: string | null }} [options]
+ */
 export function inspectorPreview(panel, hash, options = {}) {
   const width = options.width || 256;
   const height = options.height || 160;
@@ -103,11 +119,11 @@ export function inspectorPreview(panel, hash, options = {}) {
     .loadMedia(hash)
     .then((media) => {
       if (disposed || !surface.isConnected) return;
-      const canvas = h("canvas", {
+      const canvas = /** @type {HTMLCanvasElement} */ (h("canvas", {
         width,
         height,
         "aria-label": t("previewAlt"),
-      });
+      }));
       const context = canvas.getContext("2d");
       if (!context) throw new Error("Canvas unavailable");
       context.globalAlpha = options.opacity ?? 1;

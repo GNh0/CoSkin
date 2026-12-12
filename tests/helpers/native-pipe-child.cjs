@@ -46,6 +46,7 @@ const rendererContext = vm.createContext({window: {
     return Boolean(resolve);
   },
 }});
+let worldContext = 0, worldsCreated = 0;
 start(input, output, () => {
   globalThis.__coskinRendererBridge = {
     list() {
@@ -72,8 +73,21 @@ start(input, output, () => {
         throw Error('Unsupported second-window command');
       }
       if (id !== 1) throw Error('Unknown window');
+      if (method === 'Page.getFrameTree') return {frameTree: {frame: {id: 'fixture-main-frame'}}};
+      if (method === 'Page.createIsolatedWorld') {
+        if (parameters.frameId !== 'fixture-main-frame' || parameters.worldName !== 'CoSkin' || parameters.grantUniveralAccess !== false)
+          throw Error('Invalid isolated world request');
+        worldsCreated++;
+        worldContext = 1000 + worldsCreated;
+        return {executionContextId: worldContext};
+      }
       if (method === 'Runtime.evaluate') {
         const expression = parameters.expression;
+        if (parameters.contextId !== undefined && parameters.contextId !== worldContext)
+          throw Error('Cannot find context with specified id');
+        if (expression === 'fixture-world-echo') return {result: {value: {context: parameters.contextId ?? null, worldsCreated}}};
+        // A page reload destroys every isolated world of the old document.
+        if (expression === 'fixture-world-reload') { worldContext = -1; return {result: {value: true}}; }
         if (expression === 'fixture-compatibility-count') return {result: {value: compatibilityDeliveries}};
         if (expression.startsWith('fixture-compatibility-mode:')) { compatibilityFailure = expression.split(':')[1]; return {result: {value: true}}; }
         if (expression.startsWith('window.__coskinCompatibilityHotfix=')) {

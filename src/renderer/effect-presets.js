@@ -1,3 +1,4 @@
+// @ts-check
 import { h, icon } from "./components.js";
 import { t } from "./messages.js";
 import { effectLabels, valueLabels } from "./strings.js";
@@ -16,6 +17,15 @@ const presets = [
   "blur.clear",
 ];
 
+/** @typedef {import("./panel.js").Panel} Panel */
+/** @typedef {import("../core/contracts.ts").Effect} Effect */
+/** @typedef {import("../core/contracts.ts").Motion} Motion */
+/** @typedef {import("../core/contracts.ts").LayerName} LayerName */
+/** @typedef {import("../core/contracts.ts").LayerStyle} LayerStyle */
+/**
+ * @param {Panel} panel
+ * @param {string} name
+ */
 function definitionFor(panel, name) {
   return (
     (panel.c.summary.effects || []).find(
@@ -24,13 +34,21 @@ function definitionFor(panel, name) {
     panel.doc.theme.customEffects?.find((definition) => definition.id === name)
   );
 }
+/**
+ * @param {Panel} panel
+ * @param {string} name
+ * @returns {Effect}
+ */
 function makeEffect(panel, name) {
   const style = editorState(panel).style || {};
+  /** @type {Pick<import("../core/contracts.ts").EffectDefinition, "layers" | "parameters">} */
   const spec = EFFECTS[name] || {
     ...definitionFor(panel, name),
     parameters: {},
   };
+  /** @type {LayerName[]} */
   const allowed = spec.layers || ["background", "decoration", "icon", "text"];
+  const selectedLayer = /** @type {LayerName} */ (panel.selectedLayer);
   const layer =
     allowed.find((layer) => style[layer]?.image) ||
     allowed.find((layer) => style[layer]?.color) ||
@@ -43,7 +61,8 @@ function makeEffect(panel, name) {
     )
       ? "icon"
       : null) ||
-    (allowed.includes(panel.selectedLayer) ? panel.selectedLayer : allowed[0]);
+    (allowed.includes(selectedLayer) ? selectedLayer : allowed[0]);
+  /** @type {Record<string, number>} */
   const defaults = { x: 0, y: 16, scale: 0.85, from: 0, blurPx: 8 };
   return {
     id: "effect-" + crypto.randomUUID(),
@@ -64,15 +83,18 @@ function makeEffect(panel, name) {
   };
 }
 
+/** @param {Panel} panel */
 export function effectPresets(panel) {
   const root = h("div", { class: "effect-presets" });
   const motion = editorState(panel).motion;
   const selected =
     motion?.mode === "effects" ? motion.events?.enter?.[0] : null;
   const resolved = editorState(panel).style || {};
-  const imageLayer =
+  const imageLayer = /** @type {LayerName} */ (
     selected?.layer ||
-    Object.keys(resolved).find((layer) => resolved[layer]?.image);
+    Object.keys(resolved).find((layer) => resolved[/** @type {LayerName} */ (layer)]?.image));
+  /** The image layer's style; only read while that layer shows an image. */
+  const imageStyle = () => /** @type {LayerStyle} */ (resolved[imageLayer]);
   const image = resolved[imageLayer]?.image;
   const preview = h("div", { class: "effect-target-preview" });
   preview.append(
@@ -80,8 +102,8 @@ export function effectPresets(panel) {
       ? inspectorPreview(panel, panel.doc.assets[image], {
           width: 320,
           height: 64,
-          fit: resolved[imageLayer].fit || "cover",
-          opacity: resolved[imageLayer].opacity ?? 1,
+          fit: imageStyle().fit || "cover",
+          opacity: imageStyle().opacity ?? 1,
         })
       : icon("image"),
   );
@@ -96,7 +118,7 @@ export function effectPresets(panel) {
     replaying
       ? panel.c.stopReplay()
       : panel.c.replayTarget(
-          panel.target,
+          /** @type {string} */ (panel.target),
           panel.pickedItem || panel.targetItem,
           panel.state || "base",
         ),
@@ -191,7 +213,7 @@ export function effectPresets(panel) {
       });
       panel.render();
       panel.c.replayTarget(
-        panel.target,
+        /** @type {string} */ (panel.target),
         panel.pickedItem || panel.targetItem,
         panel.state || "base",
       );
@@ -199,6 +221,7 @@ export function effectPresets(panel) {
     button.className = "preset-card";
     if (name !== "none") {
       const spec = EFFECTS[name] || definitionFor(panel, name);
+      /** @type {LayerName[]} */
       const allowed = spec.layers || [
         "background",
         "decoration",
@@ -233,7 +256,7 @@ export function effectPresets(panel) {
         ? inspectorPreview(panel, panel.doc.assets[image], {
             width: 192,
             height: 44,
-            fit: resolved[imageLayer].fit || "cover",
+            fit: imageStyle().fit || "cover",
           })
         : h("span", { class: "preset-sample-row" });
     const sample = h("span", { class: "preset-sample" }, [sampleContent]);
@@ -250,7 +273,7 @@ export function effectPresets(panel) {
     button.onpointerenter = () => {
       if (name === "none" || panel.c.motionBlocked || button.disabled) return;
       const effect = makeEffect(panel, name);
-      const animation = sample.firstChild.animate(
+      const animation = /** @type {Element} */ (sample.firstChild).animate(
         keyframes(
           { ...effect, customDefinition: definitionFor(panel, name) },
           { opacity: resolved[imageLayer]?.opacity ?? 1 },
@@ -289,13 +312,17 @@ export function effectPresets(panel) {
     root.append(blocked);
   }
   if (selected) {
+    // `selected` comes from the resolved motion, so `motion` is set here.
+    const current = /** @type {Motion} */ (motion);
+    /** @param {(effect: Effect) => void} update */
     const updateSelected = (update) => {
       panel.change(() => {
         const state = panel.rule();
-        state.motion ??= structuredClone(motion);
-        const enter = state.motion.events.enter[0];
+        state.motion ??= structuredClone(current);
+        const events = /** @type {Required<Motion>} */ (state.motion).events;
+        const enter = /** @type {Effect[]} */ (events.enter)[0];
         update(enter);
-        for (const exit of state.motion.events.exit || [])
+        for (const exit of events.exit || [])
           if (
             exit.effect === enter.effect &&
             exit.layer === enter.layer &&
@@ -307,7 +334,7 @@ export function effectPresets(panel) {
       });
       panel.render();
     };
-    const trigger = h("select", { "aria-label": t("control.effectTrigger") });
+    const trigger = /** @type {HTMLSelectElement} */ (h("select", { "aria-label": t("control.effectTrigger") }));
     for (const [value, key] of [
       ["hover", "onHover"],
       ["selected", "selected"],
@@ -315,12 +342,12 @@ export function effectPresets(panel) {
       ["always", "alwaysShow"],
     ])
       trigger.append(h("option", { value, text: t("control." + key) }));
-    trigger.value = motion.trigger || "hover";
+    trigger.value = current.trigger || "hover";
     trigger.onchange = () => {
       panel.change(() => {
         const state = panel.rule();
-        state.motion ??= structuredClone(motion);
-        state.motion.trigger = trigger.value;
+        state.motion ??= structuredClone(current);
+        state.motion.trigger = /** @type {Motion["trigger"]} */ (trigger.value);
       });
       panel.render();
     };
@@ -331,14 +358,14 @@ export function effectPresets(panel) {
         [trigger],
       ),
     );
-    const speed = h("input", {
+    const speed = /** @type {HTMLInputElement} */ (h("input", {
       type: "range",
       min: "120",
       max: "1600",
       step: "20",
       value: String(selected.durationMs),
       "aria-label": t("control.speed"),
-    });
+    }));
     speed.onchange = () => {
       updateSelected((effect) => (effect.durationMs = Number(speed.value)));
     };
@@ -349,10 +376,10 @@ export function effectPresets(panel) {
       ]),
     );
     if (EFFECTS[selected.effect]?.parameters.direction) {
-      const direction = h("select", { "aria-label": t("control.direction") });
+      const direction = /** @type {HTMLSelectElement} */ (h("select", { "aria-label": t("control.direction") }));
       for (const value of EFFECTS[selected.effect].parameters.direction)
         direction.append(h("option", { value, text: valueLabels[value] }));
-      direction.value = selected.parameters.direction;
+      direction.value = /** @type {string} */ (selected.parameters.direction);
       direction.onchange = () => {
         updateSelected(
           (effect) => (effect.parameters.direction = direction.value),

@@ -1,5 +1,11 @@
+// @ts-check
 // Contained app media fits below native chrome instead of losing its top edge
 // behind an opaque header. The background paint still fills the whole target.
+/** @typedef {{ top: number, left: number, width: number, height: number }} Box */
+/**
+ * @param {Box} bounds
+ * @param {Iterable<Box>} headers
+ */
 export function containedBackgroundTop(bounds, headers) {
   if (!(bounds.width > 0 && bounds.height > 0)) return 0;
   const bottom = bounds.top + bounds.height;

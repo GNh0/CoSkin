@@ -358,12 +358,7 @@ internal sealed class InstallationService(string root, IInstallationPlatform pla
             throw new InvalidDataException("설치 관리 경로 밖의 파일입니다.");
         RejectLinks(path);
     }
-    private static void RejectLinks(string path)
-    {
-        for (var current = Path.GetFullPath(path); current is not null; current = Path.GetDirectoryName(current))
-            if ((File.Exists(current) || Directory.Exists(current)) && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidDataException("연결된 경로에서는 설치 파일을 관리할 수 없습니다.");
-    }
+    private static void RejectLinks(string path) => AtomicFile.RejectLinks(path, "연결된 경로에서는 설치 파일을 관리할 수 없습니다.");
     private static T Read<T>(byte[] bytes) => JsonSerializer.Deserialize<T>(JsonContract.Read(bytes).ToJsonString()) ?? throw new InvalidDataException("설치 기록을 읽지 못했습니다.");
     private static bool Equal(RegistrationValue? left, RegistrationValue? right) => left?.Kind == right?.Kind && JsonNode.DeepEquals(left?.Data, right?.Data);
     private static string Quote(string path) => "\"" + path + "\"";
@@ -395,13 +390,7 @@ internal sealed class InstallationService(string root, IInstallationPlatform pla
     private static void Atomic(string path, byte[] bytes)
     {
         RejectLinks(path);
-        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllBytes(temporary, bytes);
-            File.Move(temporary, path, true);
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        AtomicFile.Write(path, bytes);
     }
     private void DeleteKnownFiles(string directory, string[] names)
     {

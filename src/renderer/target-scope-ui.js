@@ -1,9 +1,12 @@
+// @ts-check
 import { moveTargetState } from "../core/target-scope.ts";
 import { h } from "./components.js";
 import { t } from "./messages.js";
 
+/** @typedef {import("./panel.js").Panel} Panel */
+/** @param {Panel} panel */
 export function targetScopeUi(panel) {
-  if (!["sidebar.project-row", "sidebar.thread-row"].includes(panel.target))
+  if (!["sidebar.project-row", "sidebar.thread-row"].includes(/** @type {string} */ (panel.target)))
     return null;
   const item = panel.pickedItem || panel.targetItem;
   if (!item) return null;
@@ -15,6 +18,7 @@ export function targetScopeUi(panel) {
   ])
     select.append(h("option", { value, text: t("control." + key) }));
   select.value = panel.targetItem ? "one" : "all";
+  /** @param {boolean} all */
   const switchScope = (all) => {
     const before = {
       target: panel.target,
@@ -27,14 +31,15 @@ export function targetScopeUi(panel) {
         moveTargetState(
           panel.doc,
           panel.profile,
-          panel.target,
+          /** @type {string} */ (panel.target),
           item,
           panel.state || "base",
           all,
         ),
       { clearAllExceptions: false },
     );
-    panel.scopeUndo.set(panel.history.at(-1), before);
+    // `change` has just recorded the snapshot this undo entry belongs to.
+    panel.scopeUndo.set(/** @type {import("../core/contracts.ts").ThemeDocument} */ (panel.history.at(-1)), before);
     panel.targetItem = all ? null : item;
     panel.scopeUndo.set(panel.doc, { ...before, targetItem: panel.targetItem });
     panel.c.render();

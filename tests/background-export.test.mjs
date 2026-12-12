@@ -157,13 +157,17 @@ class Element {
 const all = (element) => [element, ...element.children.flatMap(all)];
 const button = (root, text) =>
   all(root).find(
-    (element) => element.tag === "button" && element.textContent === text,
+    (element) =>
+      element.tag === "button" &&
+      (element.textContent === text ||
+        element.attributes?.["aria-label"] === text),
   );
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 function fixture(request) {
   globalThis.document = {
     documentElement: { lang: "en" },
     createElement: (tag) => new Element(tag),
+    createElementNS: (_namespace, tag) => new Element(tag),
   };
   const panel = {
     selected: identity.id,

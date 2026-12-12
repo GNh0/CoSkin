@@ -1,0 +1,19 @@
+{
+  "$comment": "Shared size and media limits. Edit here, then run `node scripts/gen-protocol.mjs` to regenerate src/CoSkin.Loader/Protocol.g.cs and src/core/protocol.g.js. scripts/package-theme.py keeps its own copy; tests/protocol.test.mjs checks that it matches.",
+  "limits": {
+    "imageBytes": { "value": 26214400, "description": "Largest stored image or GIF asset (25 MiB)." },
+    "videoBytes": { "value": 536870912, "description": "Largest stored MP4 or WebM asset (512 MiB)." },
+    "packageBytes": { "value": 805306368, "description": "Largest .coskin package file (768 MiB)." },
+    "expandedBytes": { "value": 805306368, "description": "Largest total size of a package's files or a theme's assets (768 MiB)." },
+    "transferBytes": { "value": 805306368, "description": "Largest single host transfer (768 MiB)." },
+    "packageJsonBytes": { "value": 2097152, "description": "Largest JSON entry in a package (2 MiB)." },
+    "packageFiles": { "value": 512, "description": "Most entries in a package." },
+    "dimension": { "value": 16384, "description": "Largest image or video width or height in pixels." },
+    "pixels": { "value": 32000000, "description": "Most pixels in one image or video frame." },
+    "frames": { "value": 240, "description": "Most frames in an animated GIF." },
+    "totalFramePixels": { "value": 32000000, "description": "Most pixels across all GIF frames." },
+    "minDelayMs": { "value": 20, "description": "Shortest GIF frame delay in milliseconds." },
+    "maxDurationMs": { "value": 600000, "description": "Longest GIF or video duration in milliseconds." },
+    "maxLoops": { "value": 100, "description": "Most explicit GIF loop repetitions." }
+  }
+}

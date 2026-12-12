@@ -1,12 +1,21 @@
-import { localizedFailure } from "./error-messages.js";
+// @ts-check
+import { errors, localizedFailure } from "./error-messages.js";
 import { MEDIA_LIMITS } from "../core/media-limits.js";
+/**
+ * The part of the renderer Controller that talks to the host. Replies are host JSON.
+ * @typedef {{ request(op: string, data?: object): Promise<any> }} HostRequester
+ */
+/** @typedef {{ token: string, length: number, chunkBytes?: number, mime?: string }} TransferHandle */
+// The Korean locale shows a validation failure's own message, so supply one.
+const transferInvalid = { code: "validation", message: errors.ko.validation };
 const CHUNK_BYTES = 24 * 1024;
 const LARGE_CHUNK_BYTES = 256 * 1024;
 const transferChunkBytes = (chunkBytes = CHUNK_BYTES) => {
   if (chunkBytes !== CHUNK_BYTES && chunkBytes !== LARGE_CHUNK_BYTES)
-    throw new Error(localizedFailure({ code: "validation" }));
+    throw new Error(localizedFailure(transferInvalid));
   return chunkBytes;
 };
+/** @param {Uint8Array} bytes */
 const base64Bytes = (bytes) => {
   let binary = "";
   for (let index = 0; index < bytes.length; index += CHUNK_BYTES)
@@ -16,6 +25,7 @@ const base64Bytes = (bytes) => {
   return btoa(binary);
 };
 
+/** @param {AbortSignal | null | undefined} [signal] */
 export function throwIfAborted(signal) {
   if (signal?.aborted)
     throw (
@@ -23,6 +33,11 @@ export function throwIfAborted(signal) {
     );
 }
 
+/**
+ * @param {HostRequester} controller
+ * @param {TransferHandle} handle
+ * @param {AbortSignal} [signal]
+ */
 export async function downloadBytes(
   controller,
   { token, length, chunkBytes },
@@ -34,7 +49,7 @@ export async function downloadBytes(
       length < 1 ||
       length > MEDIA_LIMITS.transferBytes
     )
-      throw new Error(localizedFailure({ code: "validation" }));
+      throw new Error(localizedFailure(transferInvalid));
     chunkBytes = transferChunkBytes(chunkBytes);
     throwIfAborted(signal);
     const bytes = new Uint8Array(length);
@@ -47,7 +62,7 @@ export async function downloadBytes(
       throwIfAborted(signal);
       const binary = atob(data);
       if (binary.length !== Math.min(chunkBytes, length - offset))
-        throw new Error(localizedFailure({ code: "validation" }));
+        throw new Error(localizedFailure(transferInvalid));
       for (let index = 0; index < binary.length; index++)
         bytes[offset + index] = binary.charCodeAt(index);
     }
@@ -57,13 +72,18 @@ export async function downloadBytes(
   }
 }
 
+/**
+ * @param {HostRequester} controller
+ * @param {Blob} file
+ * @param {string} operation
+ */
 export async function uploadFile(controller, file, operation) {
   if (
     !Number.isSafeInteger(file.size) ||
     file.size < 1 ||
     file.size > MEDIA_LIMITS.transferBytes
   )
-    throw new Error(localizedFailure({ code: "validation" }));
+    throw new Error(localizedFailure(transferInvalid));
   const { token, chunkBytes } = await controller.request("transfer-begin", {
     length: file.size,
     chunkBytes:
@@ -85,10 +105,15 @@ export async function uploadFile(controller, file, operation) {
 }
 
 // Videos can become a native Blob without a second whole-file typed array.
+/**
+ * @param {HostRequester} controller
+ * @param {TransferHandle} handle
+ * @param {AbortSignal} [signal]
+ */
 export async function downloadBlob(controller, {token, length, chunkBytes, mime}, signal) {
   try {
     if (!Number.isSafeInteger(length) || length < 1 || length > MEDIA_LIMITS.transferBytes)
-      throw new Error(localizedFailure({code: "validation"}));
+      throw new Error(localizedFailure(transferInvalid));
     chunkBytes = transferChunkBytes(chunkBytes);
     const parts = [];
     for (let offset = 0; offset < length; offset += chunkBytes) {
@@ -97,7 +122,7 @@ export async function downloadBlob(controller, {token, length, chunkBytes, mime}
       throwIfAborted(signal);
       const binary = atob(data);
       if (binary.length !== Math.min(chunkBytes, length - offset))
-        throw new Error(localizedFailure({code: "validation"}));
+        throw new Error(localizedFailure(transferInvalid));
       const bytes = new Uint8Array(binary.length);
       for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
       parts.push(bytes);

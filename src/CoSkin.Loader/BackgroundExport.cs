@@ -106,13 +106,7 @@ internal sealed class BackgroundExport(string storePath) : IDisposable
     }
     private void SaveConfiguration()
     {
-        var temporary = configurationPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temporary, new JsonObject { ["converterPath"] = configuredConverter ?? FindConverter(), ["maxConcurrent"] = maximumConcurrent }.ToJsonString());
-            File.Move(temporary, configurationPath, true);
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        AtomicFile.Write(configurationPath, System.Text.Encoding.UTF8.GetBytes(new JsonObject { ["converterPath"] = configuredConverter ?? FindConverter(), ["maxConcurrent"] = maximumConcurrent }.ToJsonString()));
     }
 
     internal static string Extension(string format, string mime) => format == "original" ? mime switch

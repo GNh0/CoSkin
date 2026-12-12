@@ -1,40 +1,42 @@
+// @ts-check
 import { NativePaintScope } from "./native-paint.js";
 import { appearanceText } from "./appearance-messages.js";
+import { codexProfile, defaultPaint as paint, selectors } from "./profile-selectors.js";
 
-export const titlebarSelector =
-  '.h-toolbar.draggable,[data-app-shell-titlebar="true"]';
-const greetings = new Set([
-  "무엇을 만들까요?",
-  "무엇을 작업할까요?",
-  "어떤 작업을 할까요?",
-  "What should we build?",
-  "What shall we build?",
-  "What would you like to build?",
-  "何を作りましょうか？",
-  "要创建什么？",
-]);
-const protectedGreeting =
-  '[data-coskin-ui],[data-coskin-decoration],[data-message-id],[data-message-author-role],[data-app-action-timeline-scroll],article,pre,iframe,webview,[role="dialog"],[role="menu"],.monaco-editor,.cm-editor,[contenteditable="true"]';
-export const nativeGreetingSelector = '[data-feature="game-source"].heading-xl';
-export const homeSuggestionSelector =
-  '[data-home-suggestion-id],[class~="group/home-suggestion-list-item"]';
-export const greetingHeadingSelector =
-  'h1,h2,h3,[role="heading"],p,[data-start-screen-greeting],[data-home-empty-state],' +
-  nativeGreetingSelector;
+// Titlebar, Home hero and suggestion hooks, plus the Codex greeting strings,
+// come from the app profile (paint, labels["home.greeting"], patterns).
+export const titlebarSelector = paint.titlebarView;
+const greetings = new Set(codexProfile.labels["home.greeting"] || []);
+const greetingPatterns = (codexProfile.patterns["home.greeting"] || []).map(
+  (source) => new RegExp(source),
+);
+const protectedGreeting = selectors(
+  '[data-coskin-ui],[data-coskin-decoration],article,pre,iframe,webview,[role="dialog"],[role="menu"],.monaco-editor,.cm-editor,[contenteditable="true"]',
+  paint.greetingProtect,
+);
+export const nativeGreetingSelector = paint.nativeGreeting;
+export const homeSuggestionSelector = paint.homeSuggestion;
+export const greetingHeadingSelector = selectors(
+  'h1,h2,h3,[role="heading"],p',
+  paint.greetingMarkers,
+  nativeGreetingSelector,
+);
 const greetingInputs = 'input,textarea,select,form,[contenteditable="true"]';
+const greetingIcons = selectors("svg", paint.greetingIcon);
+/** @param {Element} element */
 function isGreeting(element) {
   const text = (element.textContent || "").trim().replace(/\s+/g, " ");
   return (
     greetings.has(text) ||
-    /^(?:.{1,200}에서\s*)?무엇을\s*(?:만들까요|만들어\s*볼까요|작업할까요)\?$/.test(
-      text,
-    ) ||
-    /^What should we (?:build|work on) in .{1,200}\?$/.test(text)
+    greetingPatterns.some((pattern) => pattern.test(text))
   );
 }
+/** @param {MutationRecord} record */
 export function greetingMutationNeedsDiscovery(record) {
   const element =
-    record.target.nodeType === 1 ? record.target : record.target.parentElement;
+    record.target.nodeType === 1
+      ? /** @type {Element} */ (record.target)
+      : record.target.parentElement;
   if (!element || element.closest(protectedGreeting)) return false;
   const candidate = element.closest(
     greetingHeadingSelector + "," + homeSuggestionSelector,
@@ -42,25 +44,29 @@ export function greetingMutationNeedsDiscovery(record) {
   return !!(
     candidate &&
     (candidate.matches(
-      nativeGreetingSelector +
-        "," +
-        homeSuggestionSelector +
-        ',h1,h2,h3,[role="heading"],[data-start-screen-greeting],[data-home-empty-state]',
+      selectors(
+        nativeGreetingSelector,
+        homeSuggestionSelector,
+        'h1,h2,h3,[role="heading"]',
+        paint.greetingMarkers,
+      ),
     ) ||
       ((candidate.textContent || "").length <= 350 && isGreeting(candidate)))
   );
 }
+/**
+ * @param {ParentNode} root
+ * @returns {Set<Element>}
+ */
 export function greetingElements(root) {
+  /** @type {Set<Element>} */
   const result = new Set();
   const candidates = new Set(
-    root.querySelectorAll(
-      "[data-start-screen-greeting],[data-home-empty-state]," +
-        greetingHeadingSelector,
-    ),
+    root.querySelectorAll(selectors(paint.greetingMarkers, greetingHeadingSelector)),
   );
   // Some project prompts use div/span next to a decorative icon instead of a heading.
   // Inspect nearby siblings, rather than traversing every conversation text node.
-  for (const icon of root.querySelectorAll("svg,[data-start-screen-icon]")) {
+  for (const icon of root.querySelectorAll(greetingIcons)) {
     if (icon.closest(protectedGreeting + ',button,[role="button"]')) continue;
     let parent = icon.parentElement;
     for (
@@ -82,7 +88,7 @@ export function greetingElements(root) {
     )
       continue;
     if (
-      element.matches("[data-start-screen-greeting],[data-home-empty-state]") &&
+      element.matches(paint.greetingMarkers) &&
       !element.querySelector('input,textarea,button,[contenteditable="true"]')
     ) {
       result.add(element);
@@ -103,21 +109,15 @@ export function greetingElements(root) {
           )
         )
           break;
-        for (const icon of parent.querySelectorAll(
-          "svg,[data-start-screen-icon]",
-        ))
+        for (const icon of parent.querySelectorAll(greetingIcons))
           if (!icon.closest('button,a,[role="button"]')) result.add(icon);
       }
-      const screen = element.closest(
-        '[data-new-tab-scroll-root],main,[role="main"],[data-app-shell-focus-area="main"]',
-      );
+      const screen = element.closest(paint.homeScreen);
       if (screen)
         for (const candidate of screen.querySelectorAll(
           homeSuggestionSelector,
         )) {
-          const row =
-            candidate.closest('[class~="group/home-suggestion-list-item"]') ||
-            candidate;
+          const row = candidate.closest(paint.homeSuggestionRow) || candidate;
           if (!row.closest(protectedGreeting)) result.add(row);
         }
     }
@@ -125,17 +125,16 @@ export function greetingElements(root) {
   // The Home list and hero mount independently. Its exact native row contract
   // inside the new-tab screen is enough to hide a suggestion before the hero arrives.
   for (const candidate of root.querySelectorAll(homeSuggestionSelector)) {
-    const row =
-      candidate.closest('[class~="group/home-suggestion-list-item"]') ||
-      candidate;
+    const row = candidate.closest(paint.homeSuggestionRow) || candidate;
     if (
-      row.closest("[data-new-tab-scroll-root]") &&
+      row.closest(paint.newTab) &&
       !row.closest(protectedGreeting)
     )
       result.add(row);
   }
   // A tooltip can live in a portal outside the Home main. Hide only descriptions
   // explicitly linked to the opening elements, never unrelated menus/tooltips.
+  /** @type {Set<string | null>} */
   const descriptions = new Set();
   for (const element of result)
     for (const control of [
@@ -153,8 +152,13 @@ export function greetingElements(root) {
 export class GreetingVisibility {
   constructor() {
     this.scope = new NativePaintScope();
+    /** @type {Set<Element>} */
     this.elements = new Set();
   }
+  /**
+   * @param {boolean} hidden
+   * @param {ParentNode} [root]
+   */
   refresh(hidden, root = document) {
     const next = hidden ? greetingElements(root) : new Set();
     for (const element of this.elements)
@@ -168,7 +172,9 @@ export class GreetingVisibility {
   }
 }
 
+/** @returns {HTMLElement | null} */
 function nativeTitlebar() {
+  /** @type {Set<HTMLElement>} */
   const candidates = new Set(document.querySelectorAll(titlebarSelector));
   // New layouts can use an unmarked div for the native menu/titlebar.
   // A semantic menubar plus a bounded draggable ancestor identifies that row without a fixed coordinate.
@@ -181,7 +187,7 @@ function nativeTitlebar() {
     ) {
       const style = getComputedStyle(ancestor);
       if (
-        (style.webkitAppRegion ||
+        (/** @type {CSSStyleDeclaration & { webkitAppRegion?: string }} */ (style).webkitAppRegion ||
           style.getPropertyValue?.("-webkit-app-region")) === "drag"
       )
         candidates.add(ancestor);
@@ -210,15 +216,38 @@ function nativeTitlebar() {
     }) || null
   );
 }
+/**
+ * A rendered decoration as BackgroundView uses it (see decoration-manager.js).
+ * @typedef {{
+ *   root: HTMLElement,
+ *   target: { target: string },
+ *   style?: any,
+ *   layers?: Record<string, HTMLElement | undefined>,
+ *   players: Map<string, import("./media.js").MediaPlayer>,
+ *   cancel(): void,
+ * }} BackgroundViewDecoration
+ */
+/**
+ * The Controller members BackgroundView uses.
+ * @typedef {{
+ *   decorations: Map<unknown, BackgroundViewDecoration>,
+ *   disposed?: boolean,
+ *   request: (op: string, data?: object) => Promise<any>,
+ *   render(): unknown,
+ * }} BackgroundViewController
+ */
 export class BackgroundView {
+  /** @param {BackgroundViewController} controller */
   constructor(controller) {
     this.c = controller;
     this.active = false;
     // A reloaded shell may inherit native views hidden by its old controller.
+    /** @type {boolean | null} */
     this.nativeActive = null;
     this.nativeTask = Promise.resolve();
     this.scope = new NativePaintScope();
     this.foregroundScope = new NativePaintScope();
+    /** @type {Map<HTMLElement, boolean>} */
     this.inert = new Map();
     this.abort = new AbortController();
     this.button = document.createElement("button");
@@ -243,7 +272,9 @@ export class BackgroundView {
     this.button.addEventListener(
       "pointerdown",
       () => {
-        if (!this.active) this.focus = document.activeElement;
+        if (!this.active)
+          /** @type {Element | null | undefined} */
+          this.focus = document.activeElement;
       },
       { signal: this.abort.signal },
     );
@@ -297,7 +328,7 @@ export class BackgroundView {
         (document.activeElement === this.button ||
           document.activeElement === document.body)
       )
-        this.focus.focus({ preventScroll: true });
+        /** @type {HTMLElement} */ (this.focus).focus({ preventScroll: true });
       this.focus = null;
     }
     this.lastToggle = {
@@ -333,16 +364,16 @@ export class BackgroundView {
     for (const [element, previous] of this.inert)
       if (element.inert === true) element.inert = previous;
     this.inert.clear();
+    /** @type {HTMLElement | null | undefined} */
     this.lifted = null;
   }
   diagnostics() {
     const hosts = [
-      ...document.querySelectorAll(
-        "[data-embedded-frame-host-root],webview,iframe",
-      ),
+      ...document.querySelectorAll(selectors(paint.embeddedHost, "webview,iframe")),
     ];
+    /** @param {Element} element */
     const hidden = (element) => {
-      for (let node = element; node; node = node.parentElement) {
+      for (let node = /** @type {Element | null} */ (element); node; node = node.parentElement) {
         const style = getComputedStyle(node);
         if (style.display === "none" || style.opacity === "0") return true;
       }
@@ -359,6 +390,7 @@ export class BackgroundView {
       nativeError: this.nativeError ?? null,
     };
   }
+  /** @param {HTMLElement | null} header */
   refreshButton(header) {
     const label = appearanceText(this.active ? "restore" : "backgroundOnly");
     const title =
@@ -371,7 +403,7 @@ export class BackgroundView {
     if (this.button.getAttribute("aria-pressed") !== pressed)
       this.button.setAttribute("aria-pressed", pressed);
     if (this.button.disabled !== disabled) this.button.disabled = disabled;
-    const style = header && getComputedStyle(header);
+    const style = /** @type {CSSStyleDeclaration} */ (header && getComputedStyle(header)); // Read only when header exists.
     if (
       !header ||
       !["flex", "inline-flex"].includes(style.display) ||
@@ -381,9 +413,7 @@ export class BackgroundView {
       return;
     }
     // Participate in the existing horizontal flow. Never reserve a fixed X coordinate.
-    const controls = header.querySelector(
-      '[data-window-controls],[data-app-window-controls],button[aria-label*="Minimize" i],button[title*="Minimize" i],button[aria-label*="최소화"],button[title*="최소화"],button[aria-label*="最小化"],button[title*="最小化"]',
-    );
+    const controls = header.querySelector(paint.windowControls);
     let before = controls;
     while (before && before.parentElement !== header)
       before = before.parentElement;
@@ -415,6 +445,7 @@ export class BackgroundView {
       if (this.lifted) this.restoreForeground();
       return;
     }
+    if (!dec) return; // Unreachable: an active view without a background was reset above.
     if (this.lifted && this.lifted !== dec.root) this.restoreForeground();
     this.lifted = dec.root;
     const area = navigator.windowControlsOverlay?.visible
@@ -443,13 +474,15 @@ export class BackgroundView {
       this.scope.set(dec.layers.background, "clip-path", "none");
     const preserve = [dec.root, header, this.button].filter(Boolean);
     const covered = new Set();
+    /** @param {HTMLElement} element */
     const release = (element) => {
       this.foregroundScope.release(element);
       if (this.inert.has(element)) {
-        if (element.inert === true) element.inert = this.inert.get(element);
+        if (element.inert === true) element.inert = /** @type {boolean} */ (this.inert.get(element));
         this.inert.delete(element);
       }
     };
+    /** @param {HTMLElement} element */
     const cover = (element) => {
       if (
         preserve.includes(element) ||
@@ -460,7 +493,7 @@ export class BackgroundView {
       }
       if (preserve.some((node) => element.contains(node))) {
         release(element);
-        for (const child of element.children) cover(child);
+        for (const child of element.children) cover(/** @type {HTMLElement} */ (child));
         return;
       }
       covered.add(element);
@@ -472,7 +505,7 @@ export class BackgroundView {
       if (!this.inert.has(element)) this.inert.set(element, element.inert);
       element.inert = true;
     };
-    for (const child of document.body.children) cover(child);
+    for (const child of document.body.children) cover(/** @type {HTMLElement} */ (child));
     for (const element of this.inert.keys())
       if (!covered.has(element)) release(element);
     // The original decoder/canvas remains in place; fit it within the area below native controls.

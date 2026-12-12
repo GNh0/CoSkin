@@ -1,3 +1,4 @@
+// @ts-check
 export const labelMessages = {
   ko: {
     effectLabels: {

@@ -492,3 +492,40 @@ test("cancellation at a completed direct-video decode closes its frame and relea
     "a loopback capability is never treated as an owned blob URL",
   );
 });
+
+test("a CSP that allows https media uses the proxied alias instead of base64 transfer", async () => {
+  const api = runtime();
+  api.document.querySelectorAll = () => [{ content: "default-src 'none'; media-src 'self' app: blob: data: https:" }];
+  api.request(async () => ({
+    available: true, url: `http://127.0.0.1:43123/media/${token}`, token,
+    proxyUrl: `https://coskin-media.invalid/media/${token}`, mime: "video/mp4", length: 10,
+  }));
+  const diagnostics = {};
+  const source = await api.openAssetSource(api.controller, token, undefined, diagnostics);
+  assert.equal(source.url, `https://coskin-media.invalid/media/${token}`);
+  assert.equal(source.proxied, true);
+  assert.equal(diagnostics.source, "proxy");
+});
+
+test("a proxied alias for another token or an image is refused and released", async () => {
+  const api = runtime();
+  api.document.querySelectorAll = () => [{ content: "media-src https:" }];
+  api.request(async () => ({
+    available: true, url: `http://127.0.0.1:43123/media/${token}`, token,
+    proxyUrl: `https://coskin-media.invalid/media/${"b".repeat(64)}`, mime: "video/mp4", length: 10,
+  }));
+  assert.equal(await api.openAssetSource(api.controller, token), null);
+  assert.ok(api.requests.some((request) => request[0] === "asset-media-release" || request.op === "asset-media-release" || JSON.stringify(request).includes("asset-media-release")));
+});
+
+test("inside Codex a known image skips the media proxy request, a video still asks", async () => {
+  const api = runtime();
+  const policy = { httpEquiv: "Content-Security-Policy", content: "default-src 'self'; media-src https: blob:" };
+  api.document.querySelectorAll = () => [policy];
+  const diagnostics = {};
+  assert.equal(await api.openAssetSource(api.controller, token, undefined, diagnostics, { video: false }), null);
+  assert.equal(api.requests.length, 0);
+  assert.deepEqual(diagnostics, { source: "blob", fallbackReason: "csp" });
+  await api.openAssetSource(api.controller, token, undefined, {}, { video: true }).catch(() => null);
+  assert.deepEqual(api.requests.map((call) => call.op).slice(0, 1), ["asset-open"]);
+});

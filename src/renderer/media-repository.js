@@ -1,3 +1,4 @@
+// @ts-check
 import { mediaMemoryBytes, mediaCacheBudget, mediaCacheLimits } from "../core/media-budget.js";
 import { ResourceQueue } from "./resource-queue.js";
 import { downloadBytes, downloadBlob, throwIfAborted } from "./file-transfer.js";
@@ -6,21 +7,54 @@ import { decodeMedia, disposeMedia } from "./media.js";
 import { openAssetSource, decodeAssetSource, releaseAssetSource } from "./media-source.js";
 import { readPoster, storePosterLater } from "./poster-cache.js";
 
+/** @typedef {import("./media.js").DecodedMedia} DecodedMedia */
+/**
+ * One recent asset load, reported in diagnostics. openAssetSource adds its source fields.
+ * @typedef {{
+ *   startedAt: number, preview: boolean, state: string,
+ *   queueMs?: number, posterMs?: number, cachedPoster?: boolean, firstImageMs?: number,
+ *   sourceMs?: number, bytes?: number, transferMs?: number, totalMs?: number,
+ *   [field: string]: unknown,
+ * }} MediaLoadMetric
+ */
+/**
+ * @typedef {{
+ *   request: (op: string, data?: object) => Promise<any>,
+ *   activeMedia: () => Set<DecodedMedia>,
+ *   isPreview: () => unknown,
+ *   onReady: (hash: string) => void,
+ *   cache?: Map<string, DecodedMedia>,
+ *   pending?: Map<string, Promise<DecodedMedia>>,
+ *   queue?: ResourceQueue,
+ *   abort?: AbortController,
+ *   metrics?: MediaLoadMetric[],
+ * }} MediaRepositoryOptions
+ */
 export class MediaRepository {
+  /** @param {MediaRepositoryOptions} options */
   constructor({ request, activeMedia, isPreview, onReady, cache = new Map(), pending = new Map(), queue, abort, metrics = [] }) {
     this.request = request; this.activeMedia = activeMedia; this.isPreview = isPreview; this.onReady = onReady;
     this.assetCache = cache; this.assetPending = pending; this.assetQueue = queue || new ResourceQueue(2);
     this.assetAbort = abort; this.mediaLoadMetrics = metrics;
+    /** @type {WeakMap<DecodedMedia, number>} */
     this.usedAt = new WeakMap();
+    /** @type {Map<string, boolean> | undefined} Whether each known hash is a video. */
+    this.assetKinds; // Declaration only: created on first use.
   }
+  /** @param {DecodedMedia} media */
   mediaBytes(media) {
     return mediaMemoryBytes(media);
   }
+  /** @param {string} hash */
   get(hash) {
     const media = this.assetCache.get(hash);
     if (media) { this.usedAt.set(media, Date.now()); this.assetCache.delete(hash); this.assetCache.set(hash, media); }
     return media;
   }
+  /**
+   * @param {string} hash
+   * @param {DecodedMedia} media
+   */
   storeMedia(hash, media) {
     const existing = this.get(hash);
     if (existing) { if (existing !== media) disposeMedia(media); return existing; }
@@ -47,6 +81,20 @@ export class MediaRepository {
     this.usedAt.set(media, Date.now());
     return media;
   }
+  /**
+   * @param {string} hash
+   * @param {unknown} mime
+   */
+  rememberAssetKind(hash, mime) {
+    if (typeof mime !== "string") return;
+    this.assetKinds ??= new Map();
+    if (this.assetKinds.size >= 4096) this.assetKinds.clear();
+    this.assetKinds.set(hash, isVideoMime(mime));
+  }
+  /**
+   * @param {string} hash
+   * @returns {Promise<DecodedMedia>}
+   */
   async loadMedia(hash) {
     this.assetQueue ??= new ResourceQueue(2);
     this.assetAbort ??= new AbortController();
@@ -58,8 +106,9 @@ export class MediaRepository {
       this.assetCache.set(hash, cached);
       return cached;
     }
-    if (this.assetPending.has(hash)) return this.assetPending.get(hash);
+    if (this.assetPending.has(hash)) return /** @type {Promise<DecodedMedia>} */ (this.assetPending.get(hash));
     const started = performance.now();
+    /** @type {MediaLoadMetric} */
     const metric = {
       startedAt: Date.now(),
       preview: !!this.isPreview(),
@@ -73,7 +122,12 @@ export class MediaRepository {
       .run(async () => {
         metric.queueMs = elapsed();
         metric.state = "poster";
-        let source, media, poster;
+        /** @type {import("./media-source.js").AssetSource | null | undefined} */
+        let source;
+        /** @type {DecodedMedia | undefined} */
+        let media;
+        /** @type {ImageBitmap | null | undefined} */
+        let poster;
         try {
           throwIfAborted(signal);
           poster = await readPoster(this, hash, signal);
@@ -95,27 +149,47 @@ export class MediaRepository {
             metric.firstImageMs = elapsed();
           }
           metric.state = "transfer";
-          source = await openAssetSource(this, hash, signal, metric);
-          const transfer =
-            source ||
-            (await this.request("asset-read", { hash, largeChunks: true }));
-          metric.sourceMs = elapsed();
-          metric.bytes = transfer.length;
-          if (!isVideoMime(transfer.mime)) {
-            poster?.close();
-            poster = null;
-          }
+          // Inside Codex only video can use the media proxy. Whether a hash is a
+          // video is known from its poster or from an earlier load, so a known
+          // image skips straight to the transfer path.
+          source = await openAssetSource(this, hash, signal, metric, {
+            video: poster ? true : this.assetKinds?.get(hash),
+          });
+          if (source) this.rememberAssetKind(hash, source.mime);
           const hadPoster = !!poster;
           if (source) {
+            metric.sourceMs = elapsed();
+            metric.bytes = source.length;
+            if (!isVideoMime(source.mime)) {
+              poster?.close();
+              poster = null;
+            }
             const ownedPoster = poster;
             poster = null;
-            media = await decodeAssetSource(
-              this,
-              source,
-              signal,
-              ownedPoster,
-            );
-          } else {
+            try {
+              media = await decodeAssetSource(
+                this,
+                source,
+                signal,
+                ownedPoster,
+              );
+            } catch (error) {
+              // A window whose bridge could not enable the proxy still has the
+              // bounded transfer path; anything else is a real failure.
+              if (!source.proxied || /** @type {any} */ (error)?.name === "AbortError" || this.disposed) throw error;
+              source = null;
+              Object.assign(metric, { source: "blob", fallbackReason: "proxy-failure" });
+            }
+          }
+          if (!media) {
+            const transfer = await this.request("asset-read", { hash, largeChunks: true });
+            this.rememberAssetKind(hash, transfer.mime);
+            metric.sourceMs ??= elapsed();
+            metric.bytes = transfer.length;
+            if (!isVideoMime(transfer.mime)) {
+              poster?.close();
+              poster = null;
+            }
             const data = await (
               isVideoMime(transfer.mime) ? downloadBlob : downloadBytes
             )(this, transfer, signal);
@@ -157,7 +231,7 @@ export class MediaRepository {
     const active = this.activeMedia();
     const now = Date.now();
     const candidates = [...this.assetCache.values()].filter((media) => !active.has(media) && media.videoUrl && now - (this.usedAt.get(media) || 0) < 30_000);
-    const warm = candidates.sort((left, right) => this.usedAt.get(right) - this.usedAt.get(left))[0];
+    const warm = candidates.sort((left, right) => /** @type {number} */ (this.usedAt.get(right)) - /** @type {number} */ (this.usedAt.get(left)))[0];
     const activeBytes = [...active].reduce((sum, media) => sum + this.mediaBytes(media), 0);
     const keepWarm = warm && activeBytes + this.mediaBytes(warm) <= mediaCacheBudget(warm, active) ? warm : null;
     let unusedBytes = 0;
@@ -172,13 +246,16 @@ export class MediaRepository {
     }
     clearTimeout(this.idleTimer);
     if (keepWarm) {
-      this.idleTimer = setTimeout(() => this.releaseUnusedMedia(), Math.max(1, 30_001 - now + this.usedAt.get(keepWarm)));
-      this.idleTimer.unref?.();
+      /** @type {ReturnType<typeof setTimeout> | undefined} */
+      this.idleTimer = setTimeout(() => this.releaseUnusedMedia(), Math.max(1, 30_001 - now + /** @type {number} */ (this.usedAt.get(keepWarm))));
+      /** @type {{ unref?: () => void }} */ (/** @type {unknown} */ (this.idleTimer)).unref?.(); // Node test timers
     }
   }
+  /** @param {unknown} id */
   resetBackend(id) {
     if (this.backendId === id) return false;
     const changed = this.backendId != null;
+    /** @type {unknown} */
     this.backendId = id;
     if (!changed) return false;
     this.assetAbort?.abort();

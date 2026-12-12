@@ -1,0 +1,745 @@
+{
+ "dom": {
+  "appBackground": [
+   [
+    "main"
+   ],
+   [
+    "body:0/div:0/div:1/main:1/div:1"
+   ],
+   [
+    "body:0/div:0/div:1/main:1/div:1/div:1"
+   ],
+   [
+    "body:0/div:0/div:1/div:3"
+   ],
+   [
+    "body:0/div:0/div:1/main:1/div:0",
+    "clearImage"
+   ],
+   [
+    "body:0/div:0/header:0",
+    "chromeHeader"
+   ]
+  ],
+  "main": [
+   [
+    "main",
+    [
+     [
+      "body:0/div:0/div:1/main:1/div:1"
+     ],
+     [
+      "main"
+     ]
+    ]
+   ]
+  ],
+  "composer": [
+   [
+    "composer-root",
+    [
+     [
+      "composer-surface"
+     ]
+    ]
+   ]
+  ],
+  "summaryHeaders": [
+   [
+    "summary",
+    [
+     [
+      "body:0/div:0/div:1/div:3/div:0/header:0",
+      "summaryHeader"
+     ]
+    ]
+   ]
+  ],
+  "structural": [
+   "main",
+   "body:0/div:0/div:1/main:1/div:1",
+   "body:0/div:0/div:1/div:3"
+  ],
+  "featureRoots": [],
+  "featurePaint": [],
+  "messages": [],
+  "greetings": [],
+  "attributeFilter": [
+   "aria-current",
+   "aria-describedby",
+   "aria-disabled",
+   "aria-hidden",
+   "aria-selected",
+   "class",
+   "data-app-action-sidebar-project-id",
+   "data-app-action-sidebar-thread-active",
+   "data-app-action-sidebar-thread-id",
+   "data-app-action-sidebar-thread-selected",
+   "data-app-shell-active-page",
+   "data-app-shell-focus-area",
+   "data-app-shell-frame",
+   "data-app-shell-header-placement",
+   "data-app-shell-main-surface",
+   "data-app-shell-overlay-page-header",
+   "data-app-shell-page-surface",
+   "data-app-shell-unified-tab-strip",
+   "data-app-shell-workspace-row",
+   "data-codex-cloud-computer",
+   "data-composer-body",
+   "data-composer-layout",
+   "data-composer-rail",
+   "data-composer-rail-item",
+   "data-composer-surface-variant",
+   "data-dot-computer-preview",
+   "data-feature",
+   "data-home-empty-state",
+   "data-home-suggestion-id",
+   "data-new-slate-layout",
+   "data-project-id",
+   "data-sidebar-archive-chatgpt-id",
+   "data-start-screen-greeting",
+   "data-state",
+   "disabled",
+   "hidden",
+   "href",
+   "role"
+  ],
+  "hotfix": {
+   "appBackground": [
+    [
+     "main"
+    ],
+    [
+     "body:0/div:0/div:1/main:1/div:1"
+    ],
+    [
+     "body:0/div:0/div:1/main:1/div:1/div:1"
+    ],
+    [
+     "body:0/div:0/div:1/div:3"
+    ],
+    [
+     "body:0/div:0/div:1/main:1/div:0",
+     "clearImage"
+    ],
+    [
+     "body:0/div:0/header:0",
+     "chromeHeader"
+    ]
+   ],
+   "messages": [],
+   "attributeFilter": [
+    "aria-current",
+    "aria-describedby",
+    "aria-disabled",
+    "aria-hidden",
+    "aria-selected",
+    "class",
+    "data-app-action-sidebar-project-id",
+    "data-app-action-sidebar-thread-active",
+    "data-app-action-sidebar-thread-id",
+    "data-app-action-sidebar-thread-selected",
+    "data-app-shell-active-page",
+    "data-app-shell-focus-area",
+    "data-app-shell-frame",
+    "data-app-shell-header-placement",
+    "data-app-shell-main-surface",
+    "data-app-shell-overlay-page-header",
+    "data-app-shell-page-surface",
+    "data-app-shell-surface-backing",
+    "data-app-shell-unified-tab-strip",
+    "data-app-shell-workspace-row",
+    "data-codex-cloud-computer",
+    "data-composer-body",
+    "data-composer-layout",
+    "data-composer-rail",
+    "data-composer-rail-item",
+    "data-composer-surface-variant",
+    "data-dot-computer-preview",
+    "data-feature",
+    "data-home-empty-state",
+    "data-home-suggestion-id",
+    "data-new-slate-layout",
+    "data-project-id",
+    "data-sidebar-archive-chatgpt-id",
+    "data-start-screen-greeting",
+    "data-state",
+    "disabled",
+    "hidden",
+    "href",
+    "role"
+   ],
+   "mutations": "10111110110101101010111011010101101110011111011010111011"
+  },
+  "mutations": {
+   "root": "1110000",
+   "body:0/div:0/header:0": "0010000",
+   "workspace": "1110000",
+   "sidebar-column": "1110000",
+   "sidebar": "1110000",
+   "sidebar-nav": "1110000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0/div:0": "1110000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0/div:0/span:0": "0010000",
+   "header-buttons": "1110000",
+   "new-chat": "1100000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0/div:0/div:1/button:0/svg:0": "0000000",
+   "search": "1100000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0/div:0/div:1/button:1/svg:0": "0000000",
+   "nav-list": "1110000",
+   "dest-home": "1100000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0/div:1/button:0/svg:0": "0000000",
+   "dest-automations": "1100000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0/div:1/button:1/svg:0": "0000000",
+   "dest-customize": "1100000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0/div:1/button:2/svg:0": "0000000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0/div:1/div:3": "1100000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0/div:1/div:3/div:0": "1100000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0/div:2": "1110000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0/div:2/div:0": "0010000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0/div:2/div:1": "1110000",
+   "thread-active": "1110000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0/div:2/div:1/div:0/button:0": "0000000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0/div:2/div:1/div:0/button:1": "1100000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0/div:2/div:1/div:0/button:1/svg:0": "0000000",
+   "thread-second": "1110000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0/div:2/div:1/div:1/button:0": "0000000",
+   "thread-no-id": "1110000",
+   "chatgpt-row": "1110000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0/div:2/div:2/button:0": "0000000",
+   "main": "1110000",
+   "body:0/div:0/div:1/main:1/div:0": "1110000",
+   "body:0/div:0/div:1/main:1/div:1": "1110010",
+   "body:0/div:0/div:1/main:1/div:1/div:0": "0010000",
+   "body:0/div:0/div:1/main:1/div:1/div:0/div:0": "0000000",
+   "body:0/div:0/div:1/main:1/div:1/div:1": "1110000",
+   "body:0/div:0/div:1/main:1/div:1/div:1/div:0": "1110000",
+   "composer-root": "1110000",
+   "composer-form": "1110000",
+   "composer-surface": "1110000",
+   "composer-editor": "0000000",
+   "body:0/div:0/div:1/main:1/div:1/div:1/div:0/div:0/form:0/div:0/div:1": "1110000",
+   "body:0/div:0/div:1/main:1/div:1/div:1/div:0/div:0/form:0/div:0/div:1/button:0": "1100000",
+   "body:0/div:0/div:1/main:1/div:1/div:1/div:0/div:0/form:0/div:0/div:1/button:0/svg:0": "0000000",
+   "send": "1100000",
+   "body:0/div:0/div:1/main:1/div:1/div:1/div:0/div:0/form:0/div:0/div:1/button:1/svg:0": "0000000",
+   "cached-main": "1110000",
+   "body:0/div:0/div:1/div:3": "1110000",
+   "summary": "1100000",
+   "body:0/div:0/div:1/div:3/div:0/header:0": "0000000",
+   "closed-dialog": "1110000",
+   "body:0/iframe:2": "1100000"
+  }
+ },
+ "feature": {
+  "appBackground": [
+   [
+    "new-tab"
+   ],
+   [
+    "feature-content"
+   ],
+   [
+    "slate"
+   ],
+   [
+    "bg-surface"
+   ],
+   [
+    "overlay-header"
+   ],
+   [
+    "page-backdrop"
+   ],
+   [
+    "titlebar",
+    "chromeHeader"
+   ]
+  ],
+  "main": [
+   [
+    "feature-content",
+    [
+     [
+      "new-tab"
+     ],
+     [
+      "slate"
+     ],
+     [
+      "overlay-header"
+     ],
+     [
+      "bg-surface"
+     ]
+    ]
+   ]
+  ],
+  "composer": [],
+  "summaryHeaders": [],
+  "structural": [
+   "feature-content",
+   "slate",
+   "bg-surface",
+   "new-tab"
+  ],
+  "featureRoots": [
+   "feature-content"
+  ],
+  "featurePaint": [
+   "feature-content",
+   "slate",
+   "overlay-header",
+   "bg-surface",
+   "page-backdrop"
+  ],
+  "messages": [],
+  "greetings": [
+   "greeting",
+   "hero-icon",
+   "suggestion-row",
+   "suggestion-bare",
+   "start-greeting",
+   "body:0/div:0/div:1/div:0/section:2/div:0/div:0/div:1/div:0",
+   "tooltip"
+  ],
+  "attributeFilter": [
+   "aria-current",
+   "aria-describedby",
+   "aria-disabled",
+   "aria-hidden",
+   "aria-selected",
+   "class",
+   "data-app-action-sidebar-project-id",
+   "data-app-action-sidebar-thread-active",
+   "data-app-action-sidebar-thread-id",
+   "data-app-action-sidebar-thread-selected",
+   "data-app-shell-active-page",
+   "data-app-shell-focus-area",
+   "data-app-shell-frame",
+   "data-app-shell-header-placement",
+   "data-app-shell-main-surface",
+   "data-app-shell-overlay-page-header",
+   "data-app-shell-page-surface",
+   "data-app-shell-unified-tab-strip",
+   "data-app-shell-workspace-row",
+   "data-codex-cloud-computer",
+   "data-composer-body",
+   "data-composer-layout",
+   "data-composer-rail",
+   "data-composer-rail-item",
+   "data-composer-surface-variant",
+   "data-dot-computer-preview",
+   "data-feature",
+   "data-home-empty-state",
+   "data-home-suggestion-id",
+   "data-new-slate-layout",
+   "data-project-id",
+   "data-sidebar-archive-chatgpt-id",
+   "data-start-screen-greeting",
+   "data-state",
+   "disabled",
+   "hidden",
+   "href",
+   "role"
+  ],
+  "hotfix": {
+   "appBackground": [
+    [
+     "new-tab"
+    ],
+    [
+     "feature-content"
+    ],
+    [
+     "slate"
+    ],
+    [
+     "bg-surface"
+    ],
+    [
+     "overlay-header"
+    ],
+    [
+     "page-backdrop"
+    ],
+    [
+     "titlebar",
+     "chromeHeader"
+    ]
+   ],
+   "messages": [],
+   "attributeFilter": [
+    "aria-current",
+    "aria-describedby",
+    "aria-disabled",
+    "aria-hidden",
+    "aria-selected",
+    "class",
+    "data-app-action-sidebar-project-id",
+    "data-app-action-sidebar-thread-active",
+    "data-app-action-sidebar-thread-id",
+    "data-app-action-sidebar-thread-selected",
+    "data-app-shell-active-page",
+    "data-app-shell-focus-area",
+    "data-app-shell-frame",
+    "data-app-shell-header-placement",
+    "data-app-shell-main-surface",
+    "data-app-shell-overlay-page-header",
+    "data-app-shell-page-surface",
+    "data-app-shell-surface-backing",
+    "data-app-shell-unified-tab-strip",
+    "data-app-shell-workspace-row",
+    "data-codex-cloud-computer",
+    "data-composer-body",
+    "data-composer-layout",
+    "data-composer-rail",
+    "data-composer-rail-item",
+    "data-composer-surface-variant",
+    "data-dot-computer-preview",
+    "data-feature",
+    "data-home-empty-state",
+    "data-home-suggestion-id",
+    "data-new-slate-layout",
+    "data-project-id",
+    "data-sidebar-archive-chatgpt-id",
+    "data-start-screen-greeting",
+    "data-state",
+    "disabled",
+    "hidden",
+    "href",
+    "role"
+   ],
+   "mutations": "1001111110011111101111111"
+  },
+  "mutations": {
+   "root": "1110000",
+   "titlebar": "0010000",
+   "body:0/div:0/header:0/div:0": "0010000",
+   "frame": "1110000",
+   "workspace": "1110000",
+   "sidebar": "1110000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0": "1110000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0/div:0": "1110000",
+   "dest-home": "1100000",
+   "body:0/div:0/div:1/div:0/aside:0/nav:0/div:0/button:0/svg:0": "0000000",
+   "page-backdrop": "0010000",
+   "feature-content": "1110000",
+   "slate": "1110100",
+   "bg-surface": "1110100",
+   "overlay-header": "1110100",
+   "new-tab": "1110000",
+   "body:0/div:0/div:1/div:0/section:2/div:0/div:0/div:1/div:0": "1110000",
+   "hero-icon": "0010000",
+   "greeting": "1111000",
+   "start-greeting": "1111000",
+   "suggestion-row": "1111000",
+   "body:0/div:0/div:1/div:0/section:2/div:0/div:0/div:1/div:2/div:0": "1111000",
+   "suggestion-bare": "1111000",
+   "tooltip": "1100000",
+   "tooltip-unrelated": "1100000"
+  }
+ },
+ "panes": {
+  "appBackground": [
+   [
+    "main",
+    "pseudoBackdrops=[\"before\"]"
+   ],
+   [
+    "wrapper"
+   ],
+   [
+    "footer"
+   ],
+   [
+    "footer-backdrop"
+   ],
+   [
+    "gutter",
+    "panelBackdrop"
+   ],
+   [
+    "editor-toolbar"
+   ],
+   [
+    "editor-strip"
+   ],
+   [
+    "file-tree",
+    "fileTree"
+   ],
+   [
+    "timeline"
+   ],
+   [
+    "messaging"
+   ],
+   [
+    "right-panel"
+   ],
+   [
+    "computer-wrap"
+   ],
+   [
+    "bottom-panel"
+   ],
+   [
+    "tabpanel"
+   ],
+   [
+    "backing"
+   ],
+   [
+    "fade",
+    "clearImage"
+   ],
+   [
+    "gradient-band",
+    "clearImage"
+   ],
+   [
+    "titlebar",
+    "chromeHeader"
+   ]
+  ],
+  "main": [
+   [
+    "main",
+    [
+     [
+      "wrapper"
+     ],
+     [
+      "messaging"
+     ],
+     [
+      "main",
+      "pseudoBackdrops=[\"before\"]"
+     ],
+     [
+      "timeline"
+     ]
+    ]
+   ]
+  ],
+  "composer": [
+   [
+    "composer-root",
+    [
+     [
+      "composer-surface"
+     ],
+     [
+      "composer-rail"
+     ]
+    ]
+   ]
+  ],
+  "summaryHeaders": [],
+  "structural": [
+   "main",
+   "wrapper",
+   "timeline",
+   "messaging",
+   "right-panel",
+   "gutter",
+   "computer-wrap",
+   "bottom-panel",
+   "tabpanel"
+  ],
+  "featureRoots": [],
+  "featurePaint": [],
+  "messages": [
+   "bubble-visible"
+  ],
+  "greetings": [],
+  "attributeFilter": [
+   "aria-current",
+   "aria-describedby",
+   "aria-disabled",
+   "aria-hidden",
+   "aria-selected",
+   "class",
+   "data-app-action-sidebar-project-id",
+   "data-app-action-sidebar-thread-active",
+   "data-app-action-sidebar-thread-id",
+   "data-app-action-sidebar-thread-selected",
+   "data-app-shell-active-page",
+   "data-app-shell-focus-area",
+   "data-app-shell-frame",
+   "data-app-shell-header-placement",
+   "data-app-shell-main-surface",
+   "data-app-shell-overlay-page-header",
+   "data-app-shell-page-surface",
+   "data-app-shell-unified-tab-strip",
+   "data-app-shell-workspace-row",
+   "data-codex-cloud-computer",
+   "data-composer-body",
+   "data-composer-layout",
+   "data-composer-rail",
+   "data-composer-rail-item",
+   "data-composer-surface-variant",
+   "data-dot-computer-preview",
+   "data-feature",
+   "data-home-empty-state",
+   "data-home-suggestion-id",
+   "data-new-slate-layout",
+   "data-project-id",
+   "data-sidebar-archive-chatgpt-id",
+   "data-start-screen-greeting",
+   "data-state",
+   "disabled",
+   "hidden",
+   "href",
+   "role"
+  ],
+  "hotfix": {
+   "appBackground": [
+    [
+     "main",
+     "pseudoBackdrops=[\"before\"]"
+    ],
+    [
+     "wrapper"
+    ],
+    [
+     "footer"
+    ],
+    [
+     "footer-backdrop"
+    ],
+    [
+     "gutter",
+     "panelBackdrop"
+    ],
+    [
+     "editor-toolbar"
+    ],
+    [
+     "editor-strip"
+    ],
+    [
+     "file-tree",
+     "fileTree"
+    ],
+    [
+     "timeline"
+    ],
+    [
+     "messaging"
+    ],
+    [
+     "right-panel"
+    ],
+    [
+     "computer-wrap"
+    ],
+    [
+     "bottom-panel"
+    ],
+    [
+     "tabpanel"
+    ],
+    [
+     "backing"
+    ],
+    [
+     "fade",
+     "clearImage"
+    ],
+    [
+     "gradient-band",
+     "clearImage"
+    ],
+    [
+     "titlebar",
+     "chromeHeader"
+    ]
+   ],
+   "messages": [
+    "bubble-visible"
+   ],
+   "attributeFilter": [
+    "aria-current",
+    "aria-describedby",
+    "aria-disabled",
+    "aria-hidden",
+    "aria-selected",
+    "class",
+    "data-app-action-sidebar-project-id",
+    "data-app-action-sidebar-thread-active",
+    "data-app-action-sidebar-thread-id",
+    "data-app-action-sidebar-thread-selected",
+    "data-app-shell-active-page",
+    "data-app-shell-focus-area",
+    "data-app-shell-frame",
+    "data-app-shell-header-placement",
+    "data-app-shell-main-surface",
+    "data-app-shell-overlay-page-header",
+    "data-app-shell-page-surface",
+    "data-app-shell-surface-backing",
+    "data-app-shell-unified-tab-strip",
+    "data-app-shell-workspace-row",
+    "data-codex-cloud-computer",
+    "data-composer-body",
+    "data-composer-layout",
+    "data-composer-rail",
+    "data-composer-rail-item",
+    "data-composer-surface-variant",
+    "data-dot-computer-preview",
+    "data-feature",
+    "data-home-empty-state",
+    "data-home-suggestion-id",
+    "data-new-slate-layout",
+    "data-project-id",
+    "data-sidebar-archive-chatgpt-id",
+    "data-start-screen-greeting",
+    "data-state",
+    "disabled",
+    "hidden",
+    "href",
+    "role"
+   ],
+   "mutations": "101100111101111111111010111111100111"
+  },
+  "mutations": {
+   "root": "1110000",
+   "titlebar": "0010000",
+   "workspace": "1110000",
+   "body:0/div:0/div:1/aside:0": "1110000",
+   "body:0/div:0/div:1/aside:0/nav:0": "0010000",
+   "body:0/div:0/div:1/aside:0/nav:0/div:0": "0010000",
+   "backing": "1110000",
+   "main": "1110000",
+   "fade": "1110000",
+   "gradient-band": "1110000",
+   "body:0/div:0/div:1/main:2/div:1/div:0": "0010000",
+   "wrapper": "1110010",
+   "timeline": "1110010",
+   "messaging": "1110000",
+   "bubble-visible": "1100000",
+   "bubble-far": "1100000",
+   "footer": "1110000",
+   "footer-backdrop": "1110000",
+   "body:0/div:0/div:1/main:2/div:2/div:0/div:1/div:1": "1110000",
+   "composer-root": "1110000",
+   "composer-surface": "1110000",
+   "body:0/div:0/div:1/main:2/div:2/div:0/div:1/div:1/div:0/div:0/div:0": "0000000",
+   "body:0/div:0/div:1/main:2/div:2/div:0/div:1/div:1/div:0/div:0/button:1": "1100000",
+   "body:0/div:0/div:1/main:2/div:2/div:0/div:1/div:1/div:0/div:0/button:1/svg:0": "0000000",
+   "composer-rail": "1110000",
+   "right-panel": "1110000",
+   "gutter": "1110010",
+   "computer-wrap": "1110010",
+   "computer": "1100000",
+   "bottom-panel": "1110000",
+   "tabpanel": "1110010",
+   "editor-toolbar": "0010000",
+   "editor-strip": "0010000",
+   "file-tree": "1110000",
+   "mcp-host": "1110000",
+   "mcp-view": "1100000"
+  }
+ }
+}

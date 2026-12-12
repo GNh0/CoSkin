@@ -17,6 +17,8 @@ library*.json
 revision-*.json
 draft*.json
 asset-*
+# ...but not renderer sources that happen to share the prefix.
+!src/renderer/asset-*.js
 *.coskin
 backups/
 private/

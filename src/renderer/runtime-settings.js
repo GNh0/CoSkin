@@ -1,7 +1,28 @@
+// @ts-check
 import { h } from "./components.js";
 import { t } from "./messages.js";
 import { text } from "./strings.js";
 import { appearanceText } from "./appearance-messages.js";
+/**
+ * @typedef {object} AssetStorageInfo
+ * @property {string} defaultPath
+ * @property {string} currentPath
+ * @property {number} usedBytes
+ * @property {boolean} [available]
+ */
+/**
+ * Host runtime preferences (`runtime-settings-read`). Lifecycle switches are
+ * booleans; the window limits and greeting flag exist only on newer hosts.
+ * @typedef {{
+ *   assetStorage?: AssetStorageInfo,
+ *   assetStoragePath?: string | null,
+ *   maxConnectedWindows?: number,
+ *   maxPlayingWindows?: number,
+ *   hideStartGreeting?: boolean,
+ *   [key: string]: unknown,
+ * }} RuntimeSettings
+ */
+/** @param {number} bytes */
 export function storageBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return "—";
   const units = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -14,8 +35,15 @@ export function storageBytes(bytes) {
     maximumFractionDigits: 1,
   }).format(bytes)} ${units[unit]}`;
 }
+/**
+ * @param {import("./panel.js").Panel} panel
+ * @param {Element} section
+ */
 export function settingsPage(panel, section) {
-  const preferences = panel.runtimeSettingsDraft ?? panel.runtimeSettings;
+  // Opened only after `runtime-settings-read` filled panel.runtimeSettings.
+  const preferences = /** @type {RuntimeSettings} */ (
+    panel.runtimeSettingsDraft ?? panel.runtimeSettings
+  );
   const page = h("div", { class: "panel-page panel-settings-page" });
   const root = h("form", {
     class: "theme-metadata panel-form runtime-settings-form",
@@ -38,12 +66,16 @@ export function settingsPage(panel, section) {
     h("h2", { text: t("control.runtimeSection") }),
   ]);
   root.append(options);
+  /** @type {Record<string, HTMLInputElement>} */
   const fields = {};
+  /** @type {Record<string, HTMLSelectElement>} */
   const windowFields = {};
   const storage = panel.runtimeSettings?.assetStorage;
   const initialStoragePath =
     panel.runtimeSettings?.assetStoragePath ?? storage?.defaultPath;
+  /** @type {HTMLInputElement | undefined} */
   let storageInput;
+  /** @type {HTMLButtonElement | undefined} */
   let installUpdate;
   const draftStatus = h("small", {
     class: "panel-settings-status",
@@ -51,6 +83,7 @@ export function settingsPage(panel, section) {
     role: "status",
   });
   draftStatus.hidden = !panel.runtimeSettingsDraft;
+  /** @returns {RuntimeSettings} */
   const settingsValues = () => ({
     ...Object.fromEntries(
       Object.entries(fields).map(([name, field]) => [name, field.checked]),
@@ -85,17 +118,19 @@ export function settingsPage(panel, section) {
       "control.runtimeCompatibilityUpdatesHelp",
     ],
   ]) {
-    const input = h("input", {
-      type: "checkbox",
-      class: "panel-switch",
-      "aria-label": t(title),
-    });
+    const input = /** @type {HTMLInputElement} */ (
+      h("input", {
+        type: "checkbox",
+        class: "panel-switch",
+        "aria-label": t(title),
+      })
+    );
     input.checked =
       key === "automaticCompatibilityUpdates"
         ? preferences[key] !== false
-        : preferences[key];
+        : /** @type {boolean} */ (preferences[key]);
     input.disabled =
-      panel.busy ||
+      !!panel.busy ||
       (key === "startAtSignIn" &&
         panel.c.summary?.startupSettingsAvailable !== true);
     fields[key] = input;
@@ -132,24 +167,28 @@ export function settingsPage(panel, section) {
         "control.runtimePlayingHelp",
       ],
     ]) {
-      const input = h("select", { "aria-label": t(title) });
+      const input = /** @type {HTMLSelectElement} */ (
+        h("select", { "aria-label": t(title) })
+      );
       for (let count = 1; count <= 10; count++) {
-        const option = h("option", {
+        const option = /** @type {HTMLOptionElement} */ (h("option", {
           value: String(count),
           text: t("control.runtimeWindowCount", { count }),
-        });
+        }));
         option.value = String(count);
         input.append(option);
       }
       input.value = String(preferences[key]);
-      input.disabled = panel.busy;
+      input.disabled = !!panel.busy;
       windowFields[key] = input;
       input.onchange = () => {
         const connected = Number(windowFields.maxConnectedWindows.value);
         const playing = windowFields.maxPlayingWindows;
         if (Number(playing.value) > connected)
           playing.value = String(connected);
-        for (const option of playing.children)
+        for (const option of /** @type {HTMLCollectionOf<HTMLOptionElement>} */ (
+          playing.children
+        ))
           option.disabled = Number(option.value) > connected;
         updateDraft();
       };
@@ -164,42 +203,51 @@ export function settingsPage(panel, section) {
       );
     }
     const playing = windowFields.maxPlayingWindows;
-    for (const option of playing.children)
+    for (const option of /** @type {HTMLCollectionOf<HTMLOptionElement>} */ (
+      playing.children
+    ))
       option.disabled =
         Number(option.value) > Number(windowFields.maxConnectedWindows.value);
     root.append(capacity);
   }
   if (typeof panel.runtimeSettings?.hideStartGreeting === "boolean") {
-    const input = h("input", {
-      type: "checkbox",
-      class: "panel-switch",
-      "aria-label": appearanceText("hideGreeting"),
-    });
+    const input = /** @type {HTMLInputElement} */ (
+      h("input", {
+        type: "checkbox",
+        class: "panel-switch",
+        "aria-label": appearanceText("hideGreeting"),
+      })
+    );
     input.checked = preferences.hideStartGreeting === true;
-    input.disabled = panel.busy;
+    input.disabled = !!panel.busy;
     fields.hideStartGreeting = input;
     input.onchange = updateDraft;
+    // Rows need the section padding; appended bare, this one sat flush
+    // against the card edge with its switch overflowing it.
     root.append(
-      h("label", { class: "panel-switch-row" }, [
-        h("div", { class: "panel-setting-copy" }, [
-          h("strong", { text: appearanceText("hideGreeting") }),
-          h("p", { text: appearanceText("hideGreetingHelp") }),
+      h("div", { class: "panel-settings-options" }, [
+        h("label", { class: "panel-switch-row" }, [
+          h("div", { class: "panel-setting-copy" }, [
+            h("strong", { text: appearanceText("hideGreeting") }),
+            h("p", { text: appearanceText("hideGreetingHelp") }),
+          ]),
+          input,
         ]),
-        input,
       ]),
     );
   }
   if (storage) {
-    storageInput = h("input", {
+    const input = /** @type {HTMLInputElement} */ (h("input", {
       type: "text",
       "aria-label": t("control.runtimeStorageTitle"),
       placeholder: storage.defaultPath,
       maxlength: "2048",
       autocomplete: "off",
       spellcheck: "false",
-    });
+    }));
+    storageInput = input;
     storageInput.value = preferences.assetStoragePath ?? storage.defaultPath;
-    storageInput.disabled = panel.busy;
+    storageInput.disabled = !!panel.busy;
     storageInput.oninput = updateDraft;
     root.append(
       h("div", { class: "panel-settings-options panel-storage-options" }, [
@@ -244,20 +292,20 @@ export function settingsPage(panel, section) {
             ? [
                 panel.button(t("control.runtimeStorageChoose"), async () => {
                   const selected = await panel.c.request("asset-storage-pick", {
-                    initialPath: storageInput.value.trim() || null,
+                    initialPath: input.value.trim() || null,
                   });
                   if (
                     !selected.cancelled &&
                     typeof selected.path === "string"
                   ) {
-                    storageInput.value = selected.path;
+                    input.value = selected.path;
                     updateDraft();
                   }
                 }),
               ]
             : []),
           panel.button(t("control.runtimeStorageDefault"), () => {
-            storageInput.value = "";
+            input.value = "";
             updateDraft();
           }),
         ]),
@@ -268,15 +316,17 @@ export function settingsPage(panel, section) {
   const updateMessage = t("control.runtimeUpdate" + update.status, {
     version: update.version,
   });
+  /** @param {string} operation */
   const updateAction = (operation) => async () => {
     if (operation === "runtime-update-apply" && panel.runtimeSettingsDraft)
       return;
     panel.updateRequesting = true;
     try {
-      panel.updateStatus = await panel.c.request(operation);
+      const status = await panel.c.request(operation);
+      panel.updateStatus = status;
       panel.notify(
-        t("control.runtimeUpdate" + panel.updateStatus.status, {
-          version: panel.updateStatus.version,
+        t("control.runtimeUpdate" + status.status, {
+          version: status.version,
         }),
       );
     } finally {
@@ -284,10 +334,12 @@ export function settingsPage(panel, section) {
     }
   };
   if (update.status === "ready" || update.status === "deferred")
-    installUpdate = panel.button(
-      t("control.runtimeInstallUpdate"),
-      updateAction("runtime-update-apply"),
-      !!panel.runtimeSettingsDraft,
+    installUpdate = /** @type {HTMLButtonElement} */ (
+      panel.button(
+        t("control.runtimeInstallUpdate"),
+        updateAction("runtime-update-apply"),
+        !!panel.runtimeSettingsDraft,
+      )
     );
   root.append(
     h("aside", { class: "panel-update-card" }, [
@@ -302,12 +354,14 @@ export function settingsPage(panel, section) {
       ]),
     ]),
   );
-  const save = h("button", {
-    type: "submit",
-    class: "primary",
-    text: text.save,
-  });
-  save.disabled = panel.busy;
+  const save = /** @type {HTMLButtonElement} */ (
+    h("button", {
+      type: "submit",
+      class: "primary",
+      text: text.save,
+    })
+  );
+  save.disabled = !!panel.busy;
   const cancel = panel.button(t("panel.cancel"), () => {
     panel.runtimeSettingsDraft = null;
     panel.settingsOpen = false;
@@ -320,11 +374,13 @@ export function settingsPage(panel, section) {
     event.preventDefault();
     const settings = settingsValues();
     panel.runtimeSettingsDraft = settings;
+    /** @type {Record<string, unknown>} */
     const requestSettings = { ...settings };
-    if (settings.hideStartGreeting === panel.runtimeSettings.hideStartGreeting)
+    const current = /** @type {RuntimeSettings} */ (panel.runtimeSettings);
+    if (settings.hideStartGreeting === current.hideStartGreeting)
       delete requestSettings.hideStartGreeting;
     for (const key of Object.keys(windowFields))
-      if (settings[key] === panel.runtimeSettings[key])
+      if (settings[key] === current[key])
         delete requestSettings[key];
     if (
       storage &&
@@ -334,10 +390,11 @@ export function settingsPage(panel, section) {
       delete requestSettings.assetStoragePath;
     }
     await panel.action(async () => {
-      panel.runtimeSettings = await panel.c.request("runtime-settings-write", {
+      const saved = await panel.c.request("runtime-settings-write", {
         settings: requestSettings,
       });
-      panel.c.receiveRuntimeSettings?.(panel.runtimeSettings);
+      panel.runtimeSettings = saved;
+      panel.c.receiveRuntimeSettings?.(saved);
       panel.runtimeSettingsDraft = null;
     })();
   };

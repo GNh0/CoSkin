@@ -1,3 +1,4 @@
+// @ts-check
 import { applicationLocale } from "./locale.js";
 const errors = {
   ko: {
@@ -42,11 +43,16 @@ const errors = {
     unexpected: "无法完成请求，请查看诊断日志。",
   },
 };
+/**
+ * @param {{ code?: string, message: string, line?: number, column?: number }} error
+ * @returns {string}
+ */
 export function localizedFailure(error) {
   const locale = applicationLocale(document, navigator);
   // Detailed host validation messages are currently authored in Korean; preserve them only in that locale.
   if (locale === "ko" && error.code === "validation") return error.message;
-  return (errors[locale][error.code] || errors[locale].unexpected)
+  const table = /** @type {Record<string, string>} */ (errors[locale]);
+  return (table[error.code ?? ""] || errors[locale].unexpected)
     .replace("{line}", String(error.line ?? 1))
     .replace("{column}", String(error.column ?? 1));
 }

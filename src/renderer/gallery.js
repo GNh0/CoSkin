@@ -1,3 +1,4 @@
+// @ts-check
 import { t } from "./messages.js";
 import { draftRecovery } from "./draft-recovery.js";
 import { rememberDetailList } from "./detail-navigation.js";
@@ -43,20 +44,30 @@ import {
   batchSelection,
   batchOrganization,
 } from "./library-organization.js";
+/** @typedef {import("./panel.js").Panel} Panel */
+/** @typedef {keyof import("../core/library-filter.js").LibraryLabels} Facet */
+/**
+ * Panel fields the library filters write by name.
+ * @typedef {"filter" | "favoriteFilter" | "tagFilter" | "characterFilter" | "skinFilter" | "typeFilter" | "librarySort" | "groupFilter"} FilterKey
+ */
+/**
+ * @param {Panel} panel
+ * @param {HTMLElement} section
+ */
 export function galleryPage(panel, section) {
   if (panel.metadataMode === "create") {
     section.append(themeMetadata(panel, true));
     return;
   }
-  const importer = h("input", {
+  const importer = /** @type {HTMLInputElement} */ (h("input", {
     type: "file",
     accept: ".coskin",
     id: "coskin-import",
     class: "visually-hidden",
     "aria-label": ".coskin " + t("import"),
-  });
+  }));
   importer.onchange = panel.action(
-    () => importer.files[0] && panel.importFile(importer.files[0]),
+    () => importer.files?.[0] && panel.importFile(importer.files[0]),
   );
   const create = panel.button(t("create"), () => panel.create());
   create.className = "primary";
@@ -68,7 +79,16 @@ export function galleryPage(panel, section) {
   close.className = "icon-button";
   close.setAttribute("aria-label", t("close"));
   close.append(icon("close"));
-  const optionsMenu = h("details", { class: "library-options-menu" });
+  // Settings were only reachable inside the options menu; keep them one click away.
+  let settings = null;
+  if (panel.c.summary.runtimeSettingsAvailable) {
+    settings = panel.button("", () => panel.c.openSettings());
+    settings.className = "icon-button";
+    settings.setAttribute("aria-label", t("control.runtimeTitle"));
+    settings.setAttribute("title", t("control.runtimeTitle"));
+    settings.append(icon("settings"));
+  }
+  const optionsMenu = /** @type {HTMLDetailsElement} */ (h("details", { class: "library-options-menu" }));
   optionsMenu.open = !!panel.libraryOptionsOpen;
   const optionsSummary = h(
     "summary",
@@ -101,6 +121,7 @@ export function galleryPage(panel, section) {
             ]
           : []),
         optionsMenu,
+        ...(settings ? [settings] : []),
         close,
       ]),
     ]),
@@ -108,10 +129,10 @@ export function galleryPage(panel, section) {
   const recovery = draftRecovery(panel);
   if (recovery) section.append(recovery);
   if (panel.requestPromptOpen) {
-    const prompt = h("textarea", {
+    const prompt = /** @type {HTMLTextAreaElement} */ (h("textarea", {
       "aria-label": t("requestPromptLabel"),
       spellcheck: "false",
-    });
+    }));
     prompt.value = panel.requestPromptDraft ?? t("requestPromptTemplate");
     prompt.addEventListener("input", () => {
       panel.requestPromptDraft = prompt.value;
@@ -164,10 +185,11 @@ export function galleryPage(panel, section) {
   for (const id of panel.librarySelection)
     if (!Object.hasOwn(themes, id)) panel.librarySelection.delete(id);
   panel.libraryPickers ??= {};
+  const filterState = /** @type {Record<FilterKey, string | boolean | null | undefined>} */ (panel);
   for (const [key, values] of Object.entries(facets)) {
-    const property = key === "tags" ? "tagFilter" : key + "Filter";
-    if (panel[property] && !values.includes(panel[property]))
-      panel[property] = "";
+    const property = /** @type {FilterKey} */ (key === "tags" ? "tagFilter" : key + "Filter");
+    if (filterState[property] && !values.includes(/** @type {string} */ (filterState[property])))
+      filterState[property] = "";
   }
   if (
     panel.groupFilter &&
@@ -206,38 +228,57 @@ export function galleryPage(panel, section) {
     filtered: faceted || !!panel.filter,
   });
   const entries = model.themes;
-  const pageSize = libraryPageSizes.includes(panel.libraryPageSize)
-    ? panel.libraryPageSize
+  const pageSize = libraryPageSizes.includes(/** @type {number} */ (panel.libraryPageSize))
+    ? /** @type {number} */ (panel.libraryPageSize)
     : 24;
   const page = paginateLibrary(model.items, panel.page, pageSize);
   panel.page = page.page;
+  /**
+   * @param {FilterKey} key
+   * @param {string | boolean} value
+   * @param {string} [focus]
+   */
   const filter = (key, value, focus = key) => {
-    panel[key] = value;
+    filterState[key] = value;
     panel.page = 0;
     panel.libraryScrollTop = 0;
     panel.libraryFocus = focus;
     panel.render();
   };
-  const search = h("input", {
+  const search = /** @type {HTMLInputElement} */ (h("input", {
     type: "search",
     class: "search",
     placeholder: t("librarySearch"),
     "aria-label": t("librarySearch"),
     "data-library-focus": "filter",
     value: panel.filter || "",
-  });
-  search.onchange = () => {
+  }));
+  const commitSearch = () => {
     if (panel.filter !== search.value) filter("filter", search.value);
   };
+  search.onchange = commitSearch;
   search.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter") return;
+    if (event.key !== "Enter" || event.isComposing) return;
     event.preventDefault();
-    search.onchange();
+    clearTimeout(panel.searchTimer);
+    commitSearch();
   });
-  const sort = h("select", {
+  // Filter while typing. Rebuilding the page during Hangul/IME composition
+  // would drop the syllable being composed, so wait for it to finish.
+  const searchSoon = () => {
+    clearTimeout(panel.searchTimer);
+    panel.searchTimer = setTimeout(() => {
+      if (search.isConnected && panel.filter !== search.value) commitSearch();
+    }, 300);
+  };
+  search.addEventListener("input", (event) => {
+    if (!(/** @type {InputEvent} */ (event).isComposing)) searchSoon();
+  });
+  search.addEventListener("compositionend", searchSoon);
+  const sort = /** @type {HTMLSelectElement} */ (h("select", {
     "aria-label": t("sortThemes"),
     "data-library-focus": "librarySort",
-  });
+  }));
   for (const [value, key] of [
     ["library", "sortLibrary"],
     ["name-asc", "sortNameAsc"],
@@ -248,10 +289,10 @@ export function galleryPage(panel, section) {
     sort.append(h("option", { value, text: t(key) }));
   sort.value = panel.librarySort || "library";
   sort.onchange = () => filter("librarySort", sort.value);
-  const size = h("select", {
+  const size = /** @type {HTMLSelectElement} */ (h("select", {
     "aria-label": t("pageSize"),
     "data-library-focus": "libraryPageSize",
-  });
+  }));
   for (const value of libraryPageSizes)
     size.append(
       h("option", { value, text: t("pageSizeOption", { count: value }) }),
@@ -267,16 +308,23 @@ export function galleryPage(panel, section) {
   const tools = h("div", { class: "library-toolbar" }, [
     h("div", { class: "library-search" }, [icon("search"), search]),
   ]);
+  /**
+   * @param {FilterKey} key
+   * @param {string} label
+   * @param {[string, string][]} options
+   * @param {string} emptyLabel
+   */
   const picker = (key, label, options, emptyLabel) => {
-    panel.libraryPickers[key] ??= {};
+    const pickers = /** @type {NonNullable<Panel["libraryPickers"]>} */ (panel.libraryPickers);
+    pickers[key] ??= {};
     return searchablePicker(panel, {
       key,
       label,
       options,
       emptyLabel,
-      value: panel[key] || "",
-      state: panel.libraryPickers[key],
-      onChange: (value, focus) =>
+      value: /** @type {string} */ (filterState[key] || ""),
+      state: pickers[key],
+      onChange: (/** @type {string} */ value, /** @type {string} */ focus) =>
         key === "groupFilter"
           ? navigateExplorer(panel, value, focus)
           : filter(key, value, focus),
@@ -310,7 +358,7 @@ export function galleryPage(panel, section) {
     panel.page = 0;
     panel.libraryScrollTop = 0;
   };
-  const filters = h("details", { class: "library-filter-menu" });
+  const filters = /** @type {HTMLDetailsElement} */ (h("details", { class: "library-filter-menu" }));
   filters.open = !!panel.libraryFiltersOpen;
   const filterSummary = h(
     "summary",
@@ -320,12 +368,12 @@ export function galleryPage(panel, section) {
     },
     [icon("sliders"), h("span", { text: t("libraryFilters") })],
   );
-  const activeFilters = [
+  const activeFilters = /** @type {FilterKey[]} */ ([
     "tagFilter",
     "characterFilter",
     "skinFilter",
     "typeFilter",
-  ].filter((key) => !!panel[key]);
+  ]).filter((key) => !!filterState[key]);
   const filterCount = activeFilters.length + Number(!!panel.favoriteFilter);
   if (filterCount)
     filterSummary.append(
@@ -355,15 +403,15 @@ export function galleryPage(panel, section) {
       h("div", { class: "library-filters" }, [
         favorites,
         tag,
-        ...[
+        .../** @type {[Facet, string][]} */ ([
           ["character", "characterLabel"],
           ["skin", "skinLabel"],
           ["type", "themeTypeLabel"],
-        ]
+        ])
           .filter(([facet]) => facets[facet].length)
           .map(([facet, label]) =>
             picker(
-              facet + "Filter",
+              /** @type {FilterKey} */ (facet + "Filter"),
               t(label),
               facets[facet].map((name) => [name, name]),
               t("allValues"),
@@ -377,7 +425,7 @@ export function galleryPage(panel, section) {
     ...(panel.c.backgroundView
       ? [
           panel.button(appearanceText("backgroundOnly"), () =>
-            panel.c.backgroundView.toggle(),
+            /** @type {NonNullable<typeof panel.c.backgroundView>} */ (panel.c.backgroundView).toggle(),
           ),
         ]
       : []),
@@ -396,13 +444,10 @@ export function galleryPage(panel, section) {
       h("span", { class: "muted", text: t("scope") }),
       panel.scope(),
     ]),
-    ...(panel.c.summary.runtimeSettingsAvailable
-      ? [panel.button(t("control.runtimeTitle"), () => panel.c.openSettings())]
-      : []),
   );
   const pageThemes = page.entries
     .filter((item) => item.kind === "theme")
-    .map(({ id, entry }) => [id, entry]);
+    .map(({ id, entry }) => /** @type {[string, typeof entry]} */ ([id, entry]));
   const shell = h("div", {
     class: "library-explorer-shell",
     "data-sidebar": String(panel.explorerSidebarOpen !== false),
@@ -413,7 +458,7 @@ export function galleryPage(panel, section) {
         "aside",
         { class: "explorer-sidebar", "aria-label": t("folderNavigation") },
         [
-          folderBrowser(panel, (value, focus) =>
+          folderBrowser(panel, (/** @type {string} */ value, /** @type {string} */ focus) =>
             navigateExplorer(panel, value, focus),
           ),
         ],
@@ -431,7 +476,7 @@ export function galleryPage(panel, section) {
       ...(panel.filter ? ["filter"] : []),
       ...(panel.favoriteFilter ? ["favoriteFilter"] : []),
     ]) {
-      const value = key === "favoriteFilter" ? t("favorites") : panel[key];
+      const value = key === "favoriteFilter" ? t("favorites") : /** @type {string} */ (filterState[/** @type {FilterKey} */ (key)]);
       const chip = h(
         "button",
         {
@@ -446,7 +491,7 @@ export function galleryPage(panel, section) {
             )
               return;
             filter(
-              key,
+              /** @type {FilterKey} */ (key),
               key === "favoriteFilter" ? false : "",
               "library-filters",
             );
@@ -459,6 +504,7 @@ export function galleryPage(panel, section) {
     content.append(chips);
   }
   const menus = [filters, optionsMenu];
+  /** @param {Event} event */
   const dismiss = (event) => {
     const path = event.composedPath?.() || [];
     for (const menu of menus)
@@ -476,13 +522,14 @@ export function galleryPage(panel, section) {
     optionsSummary.focus();
     event.preventDefault();
   });
+  /** @param {"top" | "bottom"} position */
   const pager = (position) =>
     libraryPagination(panel, {
       total: model.items.length,
       page: page.page,
       pageSize,
       key: "library-" + position,
-      onPage: (value, focus) => {
+      onPage: (/** @type {number} */ value, /** @type {string} */ focus) => {
         panel.page = value;
         panel.libraryScrollTop = 0;
         panel.libraryFocus = focus.replace("library-bottom", "library-top");
@@ -540,7 +587,7 @@ export function galleryPage(panel, section) {
         "aria-label": t("detail", { name: entry.name }),
       },
       [
-        previewVisible ? thumbnail : explorerIcon(),
+        previewVisible ? /** @type {HTMLElement} */ (thumbnail) : explorerIcon(),
         h("div", { class: "card-info" }, [
           h("h3", { text: entry.name }),
           ...(media ? [media.element] : []),
@@ -557,11 +604,11 @@ export function galleryPage(panel, section) {
                 h(
                   "div",
                   { class: "theme-labels" },
-                  [
+                  /** @type {[Facet, string][]} */ ([
                     ["character", "characterLabel"],
                     ["skin", "skinLabel"],
                     ["type", "themeTypeLabel"],
-                  ]
+                  ])
                     .filter(([key]) => labels[key].length)
                     .map(([key, message]) =>
                       h("span", {
@@ -582,7 +629,7 @@ export function galleryPage(panel, section) {
                     .slice(0, 3)
                     .map((name) => h("span", { text: name })),
                   ...((metadata.tags || []).length > 3
-                    ? [h("span", { text: "+" + (metadata.tags.length - 3) })]
+                    ? [h("span", { text: "+" + (/** @type {string[]} */ (metadata.tags).length - 3) })]
                     : []),
                 ]),
               ]
@@ -616,7 +663,7 @@ export function galleryPage(panel, section) {
               ? " explorer-tree-card"
               : ""),
         "aria-selected": String(panel.selected === id),
-        "data-batch-selected": String(panel.librarySelection.has(id)),
+        "data-batch-selected": String(/** @type {Set<string>} */ (panel.librarySelection).has(id)),
         ...(panel.libraryView === "tree"
           ? { role: "treeitem", "aria-level": item.depth + 1 }
           : {}),
@@ -633,16 +680,17 @@ export function galleryPage(panel, section) {
       card.style.paddingInlineStart = Math.min(item.depth, 12) * 14 + "px";
     attachThemeDrag(panel, card, id);
     if (panel.librarySelectionMode) {
-      const check = h("input", {
+      const check = /** @type {HTMLInputElement} */ (h("input", {
         type: "checkbox",
         "aria-label": t("selectTheme", { name: entry.name }),
         "data-library-focus": "select-" + id,
-      });
-      check.checked = panel.librarySelection.has(id);
+      }));
+      const selection = /** @type {Set<string>} */ (panel.librarySelection);
+      check.checked = selection.has(id);
       check.disabled = !!panel.busy;
       check.onchange = () => {
-        if (check.checked) panel.librarySelection.add(id);
-        else panel.librarySelection.delete(id);
+        if (check.checked) /** @type {Set<string>} */ (panel.librarySelection).add(id);
+        else /** @type {Set<string>} */ (panel.librarySelection).delete(id);
         panel.libraryFocus = "select-" + id;
         panel.render();
       };
@@ -659,8 +707,8 @@ export function galleryPage(panel, section) {
     }
     grid.append(card);
     if (previewVisible)
-      mountPreview(panel, thumbnail, id, entry.revision, 640, {
-        onVisible: media.load,
+      mountPreview(panel, /** @type {HTMLElement} */ (thumbnail), id, entry.revision, 640, {
+        onVisible: /** @type {NonNullable<typeof media>} */ (media).load,
       });
   }
   content.append(grid);

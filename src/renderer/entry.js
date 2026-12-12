@@ -1,3 +1,4 @@
+// @ts-check
 import { downloadBytes, downloadBlob } from "./file-transfer.js";
 import { Controller, validateDocument, decodeImage } from "./controller.js";
 import { decodeVideoURL, decodeMedia, disposeMedia } from "./media.js";

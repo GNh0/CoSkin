@@ -1,10 +1,15 @@
+// @ts-check
 import { resolve } from "../core/engine.ts";
 import { editableState } from "../core/edit-state.ts";
 import { inheritImageAppearance } from "../core/image-inheritance.ts";
 import { h } from "./components.js";
 import { t } from "./messages.js";
 
+/** @typedef {import("./panel.js").Panel} Panel */
+/** @param {Panel} panel */
 export function displayConditionUi(panel) {
+  // Only rendered while editing, when a target is always chosen.
+  const target = () => /** @type {string} */ (panel.target);
   const profile = panel.doc.theme.profiles.find(
     (profile) => profile.id === panel.profile,
   );
@@ -13,14 +18,14 @@ export function displayConditionUi(panel) {
   const item = panel.targetItem || panel.pickedItem || null;
   const layer =
     panel.selectedLayer ||
-    (panel.target.startsWith("navigation.") ? "icon" : "background");
-  const base = resolve(profiles, panel.target, item, {}).style?.[layer];
+    (target().startsWith("navigation.") ? "icon" : "background");
+  const base = resolve(profiles, target(), item, {}).style?.[layer];
   const candidate = ["hover", "selected", "selectedHover"]
     .map(
       (state) =>
         resolve(
           profiles,
-          panel.target,
+          target(),
           item,
           state === "selectedHover"
             ? { selected: true, hover: true }
@@ -32,7 +37,7 @@ export function displayConditionUi(panel) {
     const count = inheritImageAppearance(
       panel.doc,
       panel.profile,
-      panel.target,
+      target(),
       panel.targetItem || null,
       layer,
       base,
@@ -40,7 +45,7 @@ export function displayConditionUi(panel) {
     const opacityCount = inheritImageAppearance(
       panel.doc,
       panel.profile,
-      panel.target,
+      target(),
       panel.targetItem || null,
       layer,
       base,
@@ -56,7 +61,7 @@ export function displayConditionUi(panel) {
             inheritImageAppearance(
               panel.doc,
               panel.profile,
-              panel.target,
+              target(),
               panel.targetItem || null,
               layer,
               base,
@@ -72,7 +77,7 @@ export function displayConditionUi(panel) {
             inheritImageAppearance(
               panel.doc,
               panel.profile,
-              panel.target,
+              target(),
               panel.targetItem || null,
               layer,
               base,
@@ -94,7 +99,7 @@ export function displayConditionUi(panel) {
           const state = editableState(
             panel.doc,
             panel.profile,
-            panel.target,
+            target(),
             panel.targetItem || null,
             "base",
           );

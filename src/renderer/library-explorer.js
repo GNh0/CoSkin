@@ -1,3 +1,4 @@
+// @ts-check
 import { h, icon } from "./components.js";
 import { t } from "./messages.js";
 import {
@@ -10,7 +11,11 @@ import {
   writeOrganizationBatch,
 } from "./library-organization.js";
 
+/** @typedef {import("./panel.js").Panel} Panel */
+/** @typedef {import("../core/library-explorer.js").ExplorerFolderItem} ExplorerFolderItem */
+
 export const themeDragMime = "application/x-coskin-library-themes";
+/** @param {import("./library-types.js").LibraryPanel} panel */
 const blocked = (panel) =>
   !!(panel.busy || panel.externalApplying || panel.c.externalApplying);
 
@@ -36,8 +41,18 @@ export function explorerIcon(folder = false) {
   return svg;
 }
 
+/**
+ * @param {Panel} panel
+ * @param {import("../core/library-explorer.js").ExplorerContents<unknown>} model
+ */
 export function explorerToolbar(panel, model) {
   const bar = h("div", { class: "explorer-toolbar" });
+  /**
+   * @param {string} label
+   * @param {string} key
+   * @param {() => void} run
+   * @param {Parameters<typeof icon>[0] | null} [iconName]
+   */
   const button = (label, key, run, disabled = false, iconName = null) => {
     const result = h("button", {
       type: "button",
@@ -242,6 +257,7 @@ export function explorerToolbar(panel, model) {
     viewSummary.focus();
     event.preventDefault();
   });
+  /** @param {Event} event */
   const dismissView = (event) => {
     if (viewMenu.open && !event.composedPath?.().includes(viewMenu))
       viewMenu.open = false;
@@ -269,25 +285,48 @@ export function explorerToolbar(panel, model) {
   return bar;
 }
 
+// aria-selected is only valid on tree items; cards elsewhere mark the
+// selection with aria-current and style it through data-selected.
+/**
+ * @param {Element} card
+ * @param {boolean} selected
+ */
+function setFolderSelected(card, selected) {
+  card.setAttribute("data-selected", String(selected));
+  if (card.getAttribute("role") === "treeitem")
+    card.setAttribute("aria-selected", String(selected));
+  else if (selected) card.setAttribute("aria-current", "true");
+  else card.removeAttribute("aria-current");
+}
+
+/**
+ * @param {Panel} panel
+ * @param {string} id
+ */
 function selectFolder(panel, id) {
   panel.explorerSelectedFolder = id;
   // Keep the same DOM node for the second click so real browser dblclick fires.
   for (const card of panel.shadow.querySelectorAll("[data-explorer-folder]"))
-    card.setAttribute(
-      "aria-selected",
-      String(card.getAttribute("data-explorer-folder") === id),
-    );
+    setFolderSelected(card, card.getAttribute("data-explorer-folder") === id);
 }
 
+/**
+ * @param {Panel} panel
+ * @param {ExplorerFolderItem} item
+ */
 export function explorerFolder(panel, item) {
   const tree = panel.libraryView === "tree";
   const row = panel.libraryDisplay === "list" || tree;
   const card = h("article", {
     class: "folder-card" + (row ? " explorer-row" : ""),
     "data-explorer-folder": item.id,
-    "aria-selected": String(panel.explorerSelectedFolder === item.id),
+    "data-selected": String(panel.explorerSelectedFolder === item.id),
+    ...(!tree && panel.explorerSelectedFolder === item.id
+      ? { "aria-current": "true" }
+      : {}),
     ...(tree
       ? {
+          "aria-selected": String(panel.explorerSelectedFolder === item.id),
           role: "treeitem",
           "aria-level": item.depth + 1,
           "aria-expanded": String(item.expanded),
@@ -322,13 +361,13 @@ export function explorerFolder(panel, item) {
         h("h3", { text: item.name }),
         h("span", {
           class: "muted",
-          text: t("explorerFolderContents", {
-            folders: item.folders,
-            themes: item.direct,
-          }),
+          // Total themes including subfolders, the number people look for;
+          // the direct count stays in the tooltip.
+          text: item.folders
+            ? t("control.folderSummary", { folders: item.folders, total: item.total })
+            : t("control.folderThemes", { total: item.total }),
         }),
       ]),
-      h("span", { class: "folder-count", text: String(item.total) }),
     ],
   );
   body.disabled = blocked(panel);
@@ -339,8 +378,10 @@ export function explorerFolder(panel, item) {
     } else if (tree && ["ArrowRight", "ArrowLeft"].includes(event.key)) {
       event.preventDefault();
       if (blocked(panel) || !item.hasContents || item.autoExpanded) return;
-      if (event.key === "ArrowRight") panel.explorerExpanded.add(item.id);
-      else panel.explorerExpanded.delete(item.id);
+      // The library view creates this set before it renders any folder.
+      const expanded = /** @type {Set<string>} */ (panel.explorerExpanded);
+      if (event.key === "ArrowRight") expanded.add(item.id);
+      else expanded.delete(item.id);
       panel.libraryFocus = "folder-" + item.id;
       panel.render();
     }
@@ -357,9 +398,10 @@ export function explorerFolder(panel, item) {
       "data-library-focus": "explorer-expand-" + item.id,
       onclick: () => {
         if (blocked(panel)) return;
-        if (panel.explorerExpanded.has(item.id))
-          panel.explorerExpanded.delete(item.id);
-        else panel.explorerExpanded.add(item.id);
+        const expanded = /** @type {Set<string>} */ (panel.explorerExpanded);
+        if (expanded.has(item.id))
+          expanded.delete(item.id);
+        else expanded.add(item.id);
         panel.libraryFocus = "explorer-expand-" + item.id;
         panel.render();
       },
@@ -377,13 +419,14 @@ export function explorerFolder(panel, item) {
   manage.className = "icon-button folder-card-actions";
   manage.setAttribute("aria-label", t("manageGroups") + " · " + item.name);
   manage.setAttribute("data-library-focus", "folder-actions-" + item.id);
-  manage.title = manage.getAttribute("aria-label");
+  manage.title = /** @type {string} */ (manage.getAttribute("aria-label"));
   manage.append(icon("sliders"));
   card.append(manage);
   attachFolderDrop(panel, card, item.id);
   return card;
 }
 
+/** @param {HTMLElement} content */
 export function explorerKeyboard(content) {
   content.addEventListener("keydown", (event) => {
     if (
@@ -391,11 +434,15 @@ export function explorerKeyboard(content) {
       event.altKey
     )
       return;
-    const items = [...content.querySelectorAll("[data-explorer-item]")].filter(
+    const items = [
+      .../** @type {NodeListOf<HTMLButtonElement>} */ (
+        content.querySelectorAll("[data-explorer-item]")
+      ),
+    ].filter(
       (button) => !button.disabled,
     );
     if (!items.length) return;
-    const at = items.indexOf(event.target);
+    const at = items.indexOf(/** @type {HTMLButtonElement} */ (event.target));
     if (at < 0) return;
     event.preventDefault();
     const next =
@@ -414,6 +461,11 @@ export function explorerKeyboard(content) {
   });
 }
 
+/**
+ * @param {Panel} panel
+ * @param {DataTransfer | null | undefined} dataTransfer
+ * @returns {string[]}
+ */
 function dragIds(panel, dataTransfer, read = false) {
   const active = panel.libraryDrag;
   if (
@@ -424,6 +476,7 @@ function dragIds(panel, dataTransfer, read = false) {
     !Array.from(dataTransfer.types || []).includes(themeDragMime)
   )
     throw Error(t("explorerInvalidDrop"));
+  /** @type {any} Untrusted drag data, validated below. */
   let payload = active;
   if (read) {
     if (typeof dataTransfer.getData !== "function")
@@ -458,6 +511,11 @@ function dragIds(panel, dataTransfer, read = false) {
   return ids;
 }
 
+/**
+ * @param {Panel} panel
+ * @param {HTMLElement} card
+ * @param {string} id
+ */
 export function attachThemeDrag(panel, card, id) {
   card.setAttribute("draggable", String(!blocked(panel)));
   card.addEventListener("dragstart", (event) => {
@@ -469,8 +527,10 @@ export function attachThemeDrag(panel, card, id) {
       event.preventDefault();
       return;
     }
-    const ids = panel.librarySelection.has(id)
-      ? [...panel.librarySelection]
+    // The library view creates the selection before it renders any card.
+    const selection = /** @type {Set<string>} */ (panel.librarySelection);
+    const ids = selection.has(id)
+      ? [...selection]
       : [id];
     if (
       !ids.length ||
@@ -503,8 +563,17 @@ export function attachThemeDrag(panel, card, id) {
   });
 }
 
+/**
+ * @param {Panel} panel
+ * @param {HTMLElement} card
+ * @param {string} groupId
+ */
 export function attachFolderDrop(panel, card, groupId) {
   card.setAttribute("data-drop-folder", groupId);
+  /**
+   * @param {DataTransfer | null} transfer
+   * @param {boolean} read
+   */
   const validate = (transfer, read) => {
     if (!Object.hasOwn(organization(panel).groups, groupId))
       throw Error(t("batchMissingGroup"));
@@ -517,14 +586,14 @@ export function attachFolderDrop(panel, card, groupId) {
     try {
       validate(event.dataTransfer, false);
       event.preventDefault();
-      event.dataTransfer.dropEffect = "move";
+      /** @type {DataTransfer} */ (event.dataTransfer).dropEffect = "move";
       card.setAttribute("data-drop-hover", "true");
     } catch {
       card.setAttribute("data-drop-hover", "false");
     }
   });
   card.addEventListener("dragleave", (event) => {
-    if (!card.contains?.(event.relatedTarget))
+    if (!card.contains?.(/** @type {Node | null} */ (event.relatedTarget)))
       card.setAttribute("data-drop-hover", "false");
   });
   card.addEventListener("drop", async (event) => {
@@ -536,7 +605,7 @@ export function attachFolderDrop(panel, card, groupId) {
       ids = validate(event.dataTransfer, true);
     } catch (error) {
       panel.libraryDrag = null;
-      panel.message = error.message;
+      panel.message = /** @type {Error} */ (error).message;
       panel.render();
       return;
     }

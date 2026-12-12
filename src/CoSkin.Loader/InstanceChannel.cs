@@ -89,12 +89,20 @@ internal sealed class InstanceChannel : IAsyncDisposable
                     var failure = Failure.Describe(error);
                     reply = new JsonObject { ["ok"] = false, ["code"] = failure.Code, ["message"] = failure.Message };
                 }
+                // An oversized reply used to throw here, so the caller only saw the pipe close.
+                if (Encoding.UTF8.GetByteCount(reply.ToJsonString()) > MaximumMessageBytes)
+                    reply = new JsonObject { ["ok"] = false, ["code"] = "reply-too-large", ["message"] = "응답이 너무 커서 보낼 수 없습니다." };
                 await Write(pipe, reply, deadline.Token);
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
             catch (Exception error) when (error is IOException or OperationCanceledException or InvalidDataException)
             {
                 Console.Error.WriteLine("실행 요청 연결 종료: " + error.Message);
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                // Any other failure ends this one request; the channel keeps serving quit and health.
+                DiagnosticLog.Record("instance-channel", error);
             }
         }
     }

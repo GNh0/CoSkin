@@ -1,15 +1,60 @@
+// @ts-check
 import { defaultCompatibility } from "./app-compatibility.js";
 import { featurePageContentRoots } from "./page-surfaces.js";
 
-export const paneSelector =
-  '[data-app-shell-focus-area="secondary"],[data-app-shell-focus-area="right-panel"],[data-app-shell-focus-area="bottom-panel"],[data-app-shell-right-panel]';
-export const shellSelector =
-  '[data-app-shell-focus-area="main"],[data-app-shell-main-surface],main,[role="main"],.messaging-root.messaging-embedded,' +
-  paneSelector;
-export const paintBoundarySelector =
-  '[data-coskin-ui],[data-coskin-decoration],[data-coskin-transition],iframe,webview,[role="dialog"],[role="menu"],[role="listbox"],[role="tooltip"],[popover],[data-message-id],[data-message-author-role],article,pre,canvas,video,input,textarea,button,[contenteditable="true"],.monaco-editor,.cm-editor,[data-summary-panel-variant],[data-codex-cloud-computer],[data-dot-computer-preview],.message-row,.message-surface,.message-bubble,[role="listitem"]';
+import { defaultPaint, paintOf, selectors } from "./profile-selectors.js";
+
+// Pane, shell and content-boundary hooks come from the app profile; the
+// generic boundary (CoSkin layers, embedded/editor/media content) is code-owned.
+const genericBoundary =
+  '[data-coskin-ui],[data-coskin-decoration],[data-coskin-transition],iframe,webview,[role="dialog"],[role="menu"],[role="listbox"],[role="tooltip"],[popover],article,pre,canvas,video,input,textarea,button,[contenteditable="true"],.monaco-editor,.cm-editor,[role="listitem"]';
+/** @typedef {import("./app-profiles.js").ProfilePaint} ProfilePaint */
+/** @typedef {import("./app-compatibility.js").CompatibilityProfile} CompatibilityProfile */
+/** @typedef {Record<string, string>} SnapshotStyle */
+/**
+ * A discovered paint source (the shared subset; adapter-paint adds flags).
+ * @typedef {object} SurfacePlan
+ * @property {Element} element
+ * @property {boolean} clearImage
+ * @property {string} [reason]
+ * @property {boolean} [pseudoOnly]
+ * @property {string[]} [pseudoBackdrops]
+ * @property {boolean} [preserveBackground]
+ * @property {boolean} [clearBorder]
+ * @property {boolean} [clearShadow]
+ */
+/**
+ * @typedef {object} DiscoveryContext
+ * @property {ParentNode} root
+ * @property {Map<Element, { clearImage?: boolean }>} retained
+ * @property {CompatibilityProfile} profile
+ * @property {PaintSnapshot} snapshot
+ * @property {string} boundary
+ */
+/** @type {WeakMap<ProfilePaint, { shell: string, boundary: string }>} */
+const composed = new WeakMap();
+/** @param {ProfilePaint} paint */
+function compose(paint) {
+  let value = composed.get(paint);
+  if (!value)
+    composed.set(
+      paint,
+      (value = {
+        shell: selectors(paint.mainShell, paint.messagingShell, paint.paneShell),
+        boundary: selectors(genericBoundary, paint.contentBoundary),
+      }),
+    );
+  return value;
+}
+/** @param {ProfilePaint} paint */
+const shellOf = (paint) => compose(paint).shell;
+/** @param {ProfilePaint} paint */
+const boundaryOf = (paint) => compose(paint).boundary;
+export const paneSelector = defaultPaint.paneShell;
+export const shellSelector = shellOf(defaultPaint);
+export const paintBoundarySelector = boundaryOf(defaultPaint);
 const inactiveSelector = '[hidden],[aria-hidden="true"],[inert]';
-const styleProperties = [
+const styleProperties = /** @type {const} */ ([
   "position",
   "pointerEvents",
   "display",
@@ -25,13 +70,16 @@ const styleProperties = [
   "top",
   "bottom",
   "zIndex",
-];
+]);
 const gradients = /^(?:repeating-)?(?:linear|radial|conic)-gradient\(/;
 
 export class PaintSnapshot {
   constructor() {
+    /** @type {WeakMap<Element, DOMRect>} */
     this.bounds = new WeakMap();
+    /** @type {WeakMap<Element, Map<string, SnapshotStyle>>} */
     this.styles = new WeakMap();
+    /** @type {WeakMap<ParentNode, Map<string, Element[]>>} */
     this.queries = new WeakMap();
     this.stats = {
       boundsReads: 0,
@@ -45,22 +93,31 @@ export class PaintSnapshot {
       planMisses: 0,
     };
   }
+  /**
+   * @param {Element} el
+   * @returns {DOMRect}
+   */
   rect(el) {
     if (this.bounds.has(el)) {
       this.stats.boundsHits++;
-      return this.bounds.get(el);
+      return /** @type {DOMRect} */ (this.bounds.get(el));
     }
     this.stats.boundsReads++;
     const value = el.getBoundingClientRect();
     this.bounds.set(el, value);
     return value;
   }
+  /**
+   * @param {Element} el
+   * @param {string} [pseudo]
+   * @returns {SnapshotStyle}
+   */
   style(el, pseudo = "") {
     let values = this.styles.get(el);
     if (!values) this.styles.set(el, (values = new Map()));
     if (values.has(pseudo)) {
       this.stats.styleHits++;
-      return values.get(pseudo);
+      return /** @type {SnapshotStyle} */ (values.get(pseudo));
     }
     this.stats.styleReads++;
     const view = el.ownerDocument?.defaultView;
@@ -73,12 +130,17 @@ export class PaintSnapshot {
     values.set(pseudo, value);
     return value;
   }
+  /**
+   * @param {ParentNode} root
+   * @param {string} selector
+   * @returns {Element[]}
+   */
   query(root, selector) {
     let values = this.queries.get(root);
     if (!values) this.queries.set(root, (values = new Map()));
     if (values.has(selector)) {
       this.stats.queryHits++;
-      return values.get(selector);
+      return /** @type {Element[]} */ (values.get(selector));
     }
     this.stats.queries++;
     const result = [...root.querySelectorAll(selector)];
@@ -90,13 +152,29 @@ export class PaintSnapshot {
 // One cache per synchronous render pass; event/resize passes get fresh geometry.
 export class PaintDiscoverySession {
   constructor() {
+    /** @type {WeakMap<object, Map<string, any>>} */
     this.plans = new WeakMap();
+    /** @type {boolean | undefined} */
+    this.disposed;
+    /** @type {PaintSnapshot[] | undefined} */
+    this.passes;
+    /** @type {PaintSnapshot | null | undefined} */
+    this.snapshot;
+    /** @type {PaintSnapshot["stats"] | null | undefined} */
+    this.lastStats;
   }
   invalidate() {
     this.plans = new WeakMap();
   }
+  /**
+   * @template T
+   * @param {object} root
+   * @param {string} target
+   * @param {() => T} discover
+   * @returns {T}
+   */
   plan(root, target, discover) {
-    if (this.disposed) return [];
+    if (this.disposed) return /** @type {T} */ (/** @type {unknown} */ ([]));
     let targets = this.plans.get(root);
     if (!targets) this.plans.set(root, (targets = new Map()));
     if (!targets.has(target)) {
@@ -107,17 +185,18 @@ export class PaintDiscoverySession {
   }
   beginPass() {
     if (this.disposed) return () => {};
-    this.passes ||= [];
+    const passes = (this.passes ||= []);
     const current = new PaintSnapshot();
-    this.passes.push(current);
+    passes.push(current);
     this.snapshot = current;
     let finished = false;
     return () => {
       if (finished || this.disposed) return;
       finished = true;
       this.lastStats = { ...current.stats };
-      this.passes.splice(this.passes.indexOf(current), 1);
-      this.snapshot = this.passes.at(-1) || null;
+      const live = /** @type {PaintSnapshot[]} */ (this.passes);
+      live.splice(live.indexOf(current), 1);
+      this.snapshot = live.at(-1) || null;
     };
   }
   dispose() {
@@ -129,6 +208,13 @@ export class PaintDiscoverySession {
   }
 }
 
+/**
+ * @param {ParentNode} root
+ * @param {Map<Element, { clearImage?: boolean }>} [retained]
+ * @param {CompatibilityProfile} [profile]
+ * @param {PaintSnapshot} [snapshot]
+ * @returns {DiscoveryContext}
+ */
 export function discoveryContext(
   root,
   retained = new Map(),
@@ -141,9 +227,13 @@ export function discoveryContext(
     retained,
     profile,
     snapshot,
-    boundary: paintBoundarySelector + extra,
+    boundary: boundaryOf(paintOf(profile)) + extra,
   };
 }
+/**
+ * @param {Element} el
+ * @param {DiscoveryContext} ctx
+ */
 function visible(el, ctx, allowHidden = false) {
   if (
     !el.isConnected ||
@@ -161,6 +251,10 @@ function visible(el, ctx, allowHidden = false) {
     (!s.opacity || Number(s.opacity) !== 0)
   );
 }
+/**
+ * @param {DOMRect} rect
+ * @param {DOMRect} bounds
+ */
 export function coversPane(rect, bounds, coverage = 0.85) {
   return (
     rect.width >= bounds.width * coverage &&
@@ -173,17 +267,23 @@ export function coversPane(rect, bounds, coverage = 0.85) {
 }
 
 export class ShellSurfaceStrategy {
+  /**
+   * @param {DiscoveryContext} ctx
+   * @returns {SurfacePlan[]}
+   */
   discover(ctx) {
     const { profile, snapshot, root } = ctx;
     if (!profile.shell.enabled) return [];
     const selector =
-      shellSelector +
+      shellOf(paintOf(profile)) +
       (profile.anchors.length ? "," + profile.anchors.join(",") : "");
     const anchors = new Set([
       ...snapshot.query(root, selector),
       ...featurePageContentRoots(root),
     ]);
-    if (root.matches?.(selector)) anchors.add(root);
+    const rootElement = /** @type {Element} */ (root);
+    if (rootElement.matches?.(selector)) anchors.add(rootElement);
+    /** @type {Set<Element>} */
     const result = new Set();
     let visited = 0;
     for (const anchor of anchors) {
@@ -193,11 +293,12 @@ export class ShellSurfaceStrategy {
       if (bounds.width < 180 || bounds.height < 180) continue;
       const queue = [{ element: anchor, depth: 0 }];
       while (queue.length && visited < profile.shell.maxNodes) {
-        const { element, depth } = queue.shift();
+        const { element, depth } = /** @type {{ element: Element, depth: number }} */ (queue.shift());
         visited++;
         if (!visible(element, ctx)) continue;
         result.add(element);
         if (depth >= profile.shell.maxDepth) continue;
+        /** @type {Element[]} */
         const candidates = [];
         for (const child of element.children) {
           if (child.closest(ctx.boundary) || child.closest(inactiveSelector))
@@ -242,11 +343,18 @@ export class ShellSurfaceStrategy {
 }
 
 export class PseudoBackdropStrategy {
+  /**
+   * @param {DiscoveryContext} ctx
+   * @returns {SurfacePlan[]}
+   */
   discoverPaneBackdrops(ctx) {
+    /** @type {SurfacePlan[]} */
     const plans = [];
     if (!ctx.profile.pseudo.enabled) return plans;
-    const anchors = [...ctx.snapshot.query(ctx.root, shellSelector)];
-    if (ctx.root.matches?.(shellSelector)) anchors.push(ctx.root);
+    const shell = shellOf(paintOf(ctx.profile));
+    const anchors = [...ctx.snapshot.query(ctx.root, shell)];
+    const rootElement = /** @type {Element} */ (ctx.root);
+    if (rootElement.matches?.(shell)) anchors.push(rootElement);
     let remaining = 32;
     for (const anchor of anchors) {
       if (!visible(anchor, ctx)) continue;
@@ -274,6 +382,11 @@ export class PseudoBackdropStrategy {
     }
     return plans;
   }
+  /**
+   * @param {Element} element
+   * @param {DiscoveryContext} ctx
+   * @returns {string[]}
+   */
   discover(element, ctx) {
     if (!ctx.profile.pseudo.enabled || !visible(element, ctx)) return [];
     const bounds = ctx.snapshot.rect(element);
@@ -293,6 +406,7 @@ export class PseudoBackdropStrategy {
       )
         continue;
       if (s.pointerEvents !== "none" && !(Number(s.zIndex) < 0)) continue;
+      /** @type {(value: string, extent: number, start: string, end: string) => number} */
       const size = (value, extent, start, end) => {
         if (value !== "auto") return parseFloat(value);
         const a = parseFloat(start),
@@ -317,17 +431,19 @@ export class PseudoBackdropStrategy {
 }
 
 export class ComposerMaskStrategy {
+  /**
+   * @param {DiscoveryContext} ctx
+   * @param {(footer: Element) => boolean} isFooter
+   * @returns {SurfacePlan[]}
+   */
   discover(ctx, isFooter) {
     if (!ctx.profile.composerMask.enabled) return [];
+    /** @type {SurfacePlan[]} */
     const result = [];
-    for (const footer of ctx.snapshot.query(
-      ctx.root,
-      '[data-thread-scroll-footer="true"]',
-    )) {
+    const paint = paintOf(ctx.profile);
+    for (const footer of ctx.snapshot.query(ctx.root, paint.threadFooter)) {
       if (!isFooter(footer)) continue;
-      const timeline = footer.closest(
-        "[data-app-action-timeline-scroll],.thread-scroll-container",
-      );
+      const timeline = footer.closest(paint.timelineScroll);
       if (!timeline) continue;
       const bounds = ctx.snapshot.rect(footer),
         fade = ctx.profile.composerMask.maxFadePx;
@@ -368,21 +484,25 @@ export class ComposerMaskStrategy {
   }
 }
 
+/**
+ * @param {MutationRecord} record
+ * @param {CompatibilityProfile} [profile]
+ */
 export function compatibilityMutationNeedsDiscovery(
   record,
   profile = defaultCompatibility,
 ) {
+  const paint = paintOf(profile);
+  const boundary = boundaryOf(paint);
   if (
     record.type !== "childList" ||
     record.target.nodeType !== 1 ||
-    record.target.closest(paintBoundarySelector)
+    /** @type {Element} */ (record.target).closest(boundary)
   )
     return false;
-  const timeline = record.target.closest(
-    "[data-app-action-timeline-scroll],.thread-scroll-container",
-  );
-  for (const node of record.addedNodes) {
-    if (node.nodeType !== 1 || node.closest(paintBoundarySelector)) continue;
+  const timeline = /** @type {Element} */ (record.target).closest(paint.timelineScroll);
+  for (const node of /** @type {NodeListOf<Element>} */ (record.addedNodes)) {
+    if (node.nodeType !== 1 || node.closest(boundary)) continue;
     if (
       profile.anchors.length &&
       (node.matches(profile.anchors.join(",")) ||
@@ -396,7 +516,7 @@ export function compatibilityMutationNeedsDiscovery(
     )
       return true;
     if (
-      timeline?.querySelector('[data-thread-scroll-footer="true"]') &&
+      timeline?.querySelector(paint.threadFooter) &&
       (node.matches('[aria-hidden="true"],.pointer-events-none') ||
         node.querySelector('[aria-hidden="true"],.pointer-events-none'))
     )
@@ -405,17 +525,21 @@ export function compatibilityMutationNeedsDiscovery(
   return false;
 }
 
+/**
+ * @param {DiscoveryContext} ctx
+ * @returns {SurfacePlan[]}
+ */
 export function surfaceFixPaintSources(ctx) {
+  /** @type {Map<Element, SurfacePlan & { preserveBackground: boolean, clearBorder: boolean, clearShadow: boolean }>} */
   const plans = new Map();
   let remaining = 128;
+  const scope = paintOf(ctx.profile).fixScope;
   for (const fix of ctx.profile.surfaceFixes)
     for (const element of ctx.snapshot.query(ctx.root, fix.selector)) {
       if (--remaining < 0) return [...plans.values()];
       if (
         !visible(element, ctx) ||
-        !element.closest(
-          'main,aside,[role="main"],[data-app-shell-main-surface]',
-        )
+        !element.closest(scope)
       )
         continue;
       const old = plans.get(element);
@@ -429,7 +553,7 @@ export function surfaceFixPaintSources(ctx) {
       };
       if (old) {
         next.preserveBackground &&= old.preserveBackground;
-        for (const key of ["clearImage", "clearBorder", "clearShadow"])
+        for (const key of /** @type {const} */ (["clearImage", "clearBorder", "clearShadow"]))
           next[key] ||= old[key];
       }
       plans.set(element, next);

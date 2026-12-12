@@ -7,6 +7,6 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../src/CoSkin.Loader/PosterCache.cs" Link="PosterCache.cs" />
+    <Compile Include="../../src/CoSkin.Loader/PosterCache.cs;../../src/CoSkin.Loader/AtomicFile.cs" Link="%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

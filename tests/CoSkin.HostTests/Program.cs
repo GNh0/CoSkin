@@ -5,6 +5,7 @@ using System.Text;
 
 var scratch = Path.Combine(Path.GetTempPath(), "CoSkin-host-tests-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(scratch);
+DiagnosticLog.Configure(scratch); // never write the real store's log
 var passed = 0;
 void Check(bool value, string name) { if (!value) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
 void Reject(Action operation, string name) { try { operation(); throw new Exception("거부하지 않음: " + name); } catch (InvalidDataException) { passed++; Console.WriteLine("PASS " + name); } }
@@ -22,12 +23,19 @@ try
     Reject(() => ExternalImportOptions.ShowLibrary(new JsonObject { ["op"] = "import", ["previewDiagnostics"] = true }), "진단 옵션으로 테마 가져오기 동작을 변경하지 않음");
     Reject(() => ExternalImportOptions.ShowLibrary(new JsonObject { ["op"] = "health", ["previewDiagnostics"] = "true" }), "미리보기 진단 상태 읽기 형식 경계 유지");
     WindowCapacityTests.Run(Check);
+    RendererRetryPolicyTests.Run(Check);
+    UpdateStorageTests.Run(Check, scratch);
+    HostHardeningTests.Run(Check, scratch);
+    LibraryCompactionTests.Run(Check, scratch);
     AppCompatibilityTests.Run(Check, Reject, scratch);
     await CompatibilityUpdateTests.Run(Check, Reject, scratch);
     await DraftLifecycleTests.Run(Check, Reject, scratch);
     MediaMetadataTests.Run(Check);
     await RendererRepliesTests.Run(Check);
     await RendererReadinessTests.Run(Check);
+    await RendererCallsTests.Run(Check, scratch);
+    await WindowSessionTests.Run(Check, scratch);
+    LocatorHealthTests.Run(Check);
     if (args.Contains("--renderer-replies-only", StringComparer.Ordinal))
     {
         Console.WriteLine($"{passed} tests passed");
@@ -54,6 +62,7 @@ try
     if (args.Contains("--theme-export-only", StringComparer.Ordinal))
     {
         await ThemeExportTests.Run(Check, scratch);
+        await PackageStreamingTests.Run(Check, Reject, scratch);
         Console.WriteLine($"{passed} tests passed");
         return;
     }
@@ -713,6 +722,27 @@ try
     var id = manifest["id"]!.GetValue<string>();
     var applied = await store.Handle(new JsonObject { ["op"] = "apply", ["id"] = id, ["scope"] = "global", ["revision"] = 1 }, Validate, Decode);
     Check(applied["bindings"]?["global"]?["revision"]?.GetValue<int>() == 1, "외부 원본 삭제 후 내부 리비전 적용");
+    {
+        var appliedDocument = await store.Handle(new JsonObject { ["op"] = "read", ["id"] = id }, Validate, Decode);
+        var assetFile = Path.Combine(scratch, "library", "assets", appliedDocument["assets"]!["assets/search.png"]!.GetValue<string>() + ".bin");
+        using (new FileStream(assetFile, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var again = await store.Handle(new JsonObject { ["op"] = "apply", ["id"] = id, ["scope"] = "global", ["revision"] = 1 }, Validate, Decode);
+            Check(again["bindings"]?["global"]?["revision"]?.GetValue<int>() == 1, "검증된 뒤 바뀌지 않은 자산은 다시 적용할 때 다시 읽지 않음");
+        }
+        var original = File.ReadAllBytes(assetFile);
+        var tampered = (byte[])original.Clone();
+        tampered[^1] ^= 0xFF;
+        File.WriteAllBytes(assetFile, tampered);
+        File.SetLastWriteTimeUtc(assetFile, DateTime.UtcNow.AddMinutes(1));
+        try
+        {
+            await store.Handle(new JsonObject { ["op"] = "apply", ["id"] = id, ["scope"] = "global", ["revision"] = 1 }, Validate, Decode);
+            Check(false, "검증 뒤 바뀐 자산을 다시 검증해 거절");
+        }
+        catch (InvalidDataException) { Check(true, "검증 뒤 바뀐 자산을 다시 검증해 거절"); }
+        File.WriteAllBytes(assetFile, original);
+    }
     var document = await store.Handle(new JsonObject { ["op"] = "read", ["id"] = id }, Validate, Decode);
     document["manifest"]!["name"] = "이름 변경";
     await store.Handle(new JsonObject { ["op"] = "save", ["document"] = document.DeepClone(), ["baseRevision"] = 1 }, Validate, Decode);
@@ -921,6 +951,7 @@ try
     }
     var output = await store.Handle(new JsonObject { ["op"] = "export", ["id"] = id, ["revision"] = 1 }, Validate, Decode);
     await ThemeExportTests.Run(Check, scratch);
+    await PackageStreamingTests.Run(Check, Reject, scratch);
     var package = Package.Read(Convert.FromBase64String(output["data"]!.GetValue<string>()));
     Check(!package.Files.Keys.Any(key => key.Contains("organization")) && package.Manifest["organization"] is null, "개인 분류 정보는 내보낸 테마에 포함하지 않음");
     Check(package.Files["assets/search.png"].SequenceEqual(assets["assets/search.png"]), "내보내기 자산 바이트 보존");

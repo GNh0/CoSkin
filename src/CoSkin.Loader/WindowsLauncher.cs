@@ -110,8 +110,15 @@ internal static class WindowsLauncher
         var app = Path.GetFullPath(Path.Combine(JsonContract.String(package, "location"), "app"));
         return (family, version, app);
     }
+    internal const string Publisher = "OpenAI OpCo, LLC";
     internal static async Task VerifySignature(string executable)
     {
+        var clock = Stopwatch.StartNew();
+        if (AuthenticodeVerifier.VerifiedPublisher(executable) == Publisher)
+        {
+            DiagnosticLog.Record("signature-fast-path", elapsedMs: clock.ElapsedMilliseconds);
+            return;
+        }
         var result = await PowerShell("$ErrorActionPreference='Stop'; Import-Module ($PSHOME+'\\Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop; $s=Get-AuthenticodeSignature -LiteralPath " + Literal(executable) + "; [pscustomobject]@{status=$s.Status.ToString();publisher=$s.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false)}|ConvertTo-Json -Compress");
         var signature = JsonNode.Parse(result)?.AsObject() ?? throw new IOException("실행 파일 서명 검사 실패");
         if (signature["status"]?.GetValue<string>() != "Valid" || signature["publisher"]?.GetValue<string>() != "OpenAI OpCo, LLC")
@@ -217,13 +224,7 @@ internal static class WindowsLauncher
         await PowerShell("$ErrorActionPreference='Stop'; Invoke-CommandInDesktopPackage -PackageFamilyName " + Literal(installation.Family) + " -AppId 'App' -Command " + Literal(executable) + " -Args " + Literal(arguments) + " -PreventBreakaway");
         Console.WriteLine("CoSkin으로 Codex 실행을 요청했습니다. 기존 로그인·프로젝트 데이터는 Codex가 관리합니다.");
         var connection = Path.Combine(Path.GetFullPath(store), "managed-connection.json");
-        var temporary = connection + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temporary, new JsonObject { ["formatVersion"] = 1, ["port"] = port, ["executable"] = executable }.ToJsonString());
-            File.Move(temporary, connection, true);
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        AtomicFile.Write(connection, System.Text.Encoding.UTF8.GetBytes(new JsonObject { ["formatVersion"] = 1, ["port"] = port, ["executable"] = executable }.ToJsonString()));
         return port;
     }
     internal static async Task<int?> ManagedConnection(string store, CodexInstallation installation)

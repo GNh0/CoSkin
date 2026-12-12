@@ -39,7 +39,7 @@
   top: 0;
 }
 .folder-browser-heading {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--muted);
   margin: 8px 10px 12px;
@@ -133,7 +133,7 @@
   border-radius: 0;
   padding: 0;
   min-width: 0;
-  font-size: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   opacity: 0.65;
 }
@@ -315,7 +315,7 @@
   padding: 4px 0;
   border: 0;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 .library-filters {
   display: grid;
@@ -339,7 +339,7 @@
   overscroll-behavior: contain;
 }
 .filter-count {
-  font-size: 10px;
+  font-size: 12px;
   min-width: 18px;
   text-align: center;
   border-radius: 5px;
@@ -357,7 +357,7 @@
   align-items: center;
   gap: 6px;
   padding: 4px 8px;
-  font-size: 11px;
+  font-size: 12px;
   background: var(--accent-bg);
   color: var(--accent);
   border: 0;
@@ -429,7 +429,7 @@
 }
 .explorer-result {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
 }
 .explorer-items {
   gap: 12px;
@@ -477,7 +477,7 @@
 }
 .folder-card:hover .folder-card-actions,
 .folder-card:focus-within .folder-card-actions,
-.folder-card[aria-selected="true"] .folder-card-actions {
+.folder-card[data-selected="true"] .folder-card-actions {
   opacity: 1;
 }
 .folder-card-actions:hover {
@@ -501,7 +501,7 @@
   margin-bottom: 3px;
 }
 .folder-card .muted {
-  font-size: 11px;
+  font-size: 12px;
 }
 .explorer-list {
   display: flex;
@@ -526,7 +526,7 @@
   background: var(--accent-bg);
 }
 [data-library-page] .pagination {
-  font-size: 11px;
+  font-size: 12px;
   margin: 12px 0;
 }
 [data-library-page] .pagination button {
@@ -566,7 +566,7 @@
 .selection-outside {
   width: 100%;
   padding: 2px 6px;
-  font-size: 11px;
+  font-size: 12px;
 }
 .library-selection-menu {
   position: relative;
@@ -743,7 +743,7 @@
   font-weight: 550;
 }
 .group-list-label .muted {
-  font-size: 10px;
+  font-size: 12px;
 }
 .library-dialog .group-row,
 .library-dialog .group-create {
@@ -832,7 +832,7 @@
   max-width: none;
 }
 .library-dialog .batch-organization > .muted {
-  font-size: 11px;
+  font-size: 12px;
   margin-bottom: 0;
 }
 @media (max-width: 800px) {

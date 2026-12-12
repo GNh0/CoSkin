@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 using System.Collections.Concurrent;
 namespace CoSkin;
 
-internal static class Program
+internal static partial class Program
 {
 #if COSKIN_INTEGRATION
     internal static Func<Cdp[]> IntegrationWindows { get; private set; } = () => [];
@@ -81,30 +81,57 @@ internal static class Program
             library.PickBackgroundExportPath = (name, extension) => NativeFilePicker.SaveBackground(name, extension, library.Locale == "ko" ? "배경 추출 파일 저장" : "Save exported background");
             library.PickThemeExportPath = name => NativeFilePicker.SaveTheme(name, library.Locale == "ko" ? "CoSkin 테마 내보내기" : "Export CoSkin theme");
             library.PickBackgroundConverter = () => NativeFilePicker.Converter(library.Locale == "ko" ? "FFmpeg 변환기 선택" : "Select FFmpeg converter");
-            var installed = WindowsInstaller.IsInstalledStore(library);
+            bool installed;
+            try { installed = WindowsInstaller.IsInstalledStore(library); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException)
+            {
+                DiagnosticLog.Record("installation-record-unreadable", error);
+                installed = false;
+            }
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var nativeModules = NativeAttachment.ModuleHash() is string module ? StoreMaintenance.SweepNativeModules(store, module) : 0;
+                    if (nativeModules > 0)
+                        DiagnosticLog.Record("store-maintenance", reason: $"native={nativeModules}");
+                }
+                catch (Exception error) { DiagnosticLog.Record("store-maintenance", error); }
+                try
+                {
+                    var compacted = await library.Compact(DateTimeOffset.UtcNow);
+                    if (compacted.Revisions + compacted.Assets + compacted.PrunedBackups > 0)
+                        DiagnosticLog.Record("library-compaction", reason: $"revisions={compacted.Revisions} assets={compacted.Assets} bytes={compacted.Bytes} pruned={compacted.PrunedBackups}");
+                }
+                catch (Exception error) { DiagnosticLog.Record("library-compaction", error); }
+            });
             if (installed) library.SetStartup = enabled => new InstallationService(store, new WindowsInstallationPlatform()).SetStartup(enabled);
-            var sessions = new ConcurrentDictionary<string, Cdp>();
+            using var stop = new CancellationTokenSource();
             var requests = new ConcurrentDictionary<long, Task>();
             var replies = new RendererReplies();
             var rendererOwners = new RendererOwners(library.ReleaseOwner);
             long nextRequest = 0;
+            var sessionId = Guid.NewGuid().ToString("N");
+            WindowSessions windows = null!;
+            windows = new WindowSessions(library, compatibility, replies, rendererOwners, sessionId, bundle, (current, replyTarget, currentWindow, payload) =>
+            {
+                var requestNumber = Interlocked.Increment(ref nextRequest);
+                // Called on the connection's receive loop. Parsing a multi-megabyte
+                // request or reading the library synchronously there stalls every
+                // CDP reply behind it, so the work starts on the pool.
+                var pending = Task.Run(() => Handle(current, library, payload, sessionId, windows.Snapshot,
+                    replies, rendererOwners, replyTarget, currentWindow, stop.Token));
+                requests[requestNumber] = pending;
+                _ = pending.ContinueWith(completed => { requests.TryRemove(requestNumber, out _); }, TaskScheduler.Default);
+            });
 #if COSKIN_INTEGRATION
-            IntegrationWindows = () => sessions.Values.ToArray();
+            IntegrationWindows = windows.Snapshot;
 #endif
             const int exitCode = 0;
             int? verifiedProcess = null;
             string? verifiedAppVersion = null;
-            var nativeWindows = new ConcurrentDictionary<string, IntPtr>();
-            var lastVisibility = new ConcurrentDictionary<string, bool>();
-            var lastPlaying = new ConcurrentDictionary<string, bool>();
-            var capacity = new WindowCapacity();
-            int? capacityOwner = null;
-            var uncertainWindows = new HashSet<string>(StringComparer.Ordinal);
-            var discoveredWindows = 0;
-            var detachedRetryAfter = new Dictionary<string, DateTimeOffset>();
-            var sessionId = Guid.NewGuid().ToString("N");
-            using var stop = new CancellationTokenSource();
             NativeRendererSession? nativeSession = null;
+            var runtimeSwept = false;
 #if COSKIN_INTEGRATION
             IntegrationMain = () => nativeSession?.Main;
 #endif
@@ -122,25 +149,27 @@ internal static class Program
                 else number = await WindowsLauncher.Launch(store, false);
                 verifiedProcess = null; connectionSignal.Connected(number); connectionSignal.Wake();
             }
-            using var tray = new TrayController(library, await library.TrayState(), () => sessions.Values.ToArray(),
-                (renderer, request) => ExecuteRequest(renderer, library, request, () => sessions.Values.ToArray()), () => stop.Cancel(), LaunchOrAttach,
+            using var tray = new TrayController(library, await library.TrayState(), windows.Snapshot,
+                (renderer, request) => ExecuteRequest(renderer, library, request, windows.Snapshot), () => stop.Cancel(), LaunchOrAttach,
                 async renderer =>
                 {
-                    var targetId = sessions.FirstOrDefault(pair => ReferenceEquals(pair.Value, renderer)).Key;
-                    if (targetId is not null && nativeWindows.TryGetValue(targetId, out var handle))
-                        NativeWindow.Activate(handle, verifiedProcess ?? 0);
+                    NativeWindow.Activate(windows.HandleOf(renderer), verifiedProcess ?? 0);
                     await renderer.Send("Page.bringToFront");
                 }, connectionSignal.Wake);
             await tray.Ready;
-            await using var updates = new UpdateCoordinator(library, () => sessions.Values.ToArray(), () => stop.Cancel(), installed);
-            await using var compatibilityUpdates = new CompatibilityUpdateCoordinator(library, compatibility, () => sessions.Values.ToArray(), () => verifiedAppVersion ?? "unknown", installed);
-            instance.Start((command, cancellationToken) => ExternalRequest(command, number, library, () => sessions.Values.ToArray(), cancellationToken, LaunchOrAttach, requested => { number = requested; verifiedProcess = null; connectionSignal.RequestPort(requested); return Task.CompletedTask; }, () =>
+            windows.Health.Locale = () => library.Locale;
+            windows.Health.TipChanged += tray.SetTip;
+            await using var updates = new UpdateCoordinator(library, windows.Snapshot, () => stop.Cancel(), installed);
+            await using var compatibilityUpdates = new CompatibilityUpdateCoordinator(library, compatibility, windows.Snapshot, () => verifiedAppVersion ?? "unknown", installed);
+            instance.Start((command, cancellationToken) => ExternalRequest(command, number, library, windows.Snapshot, cancellationToken, LaunchOrAttach, requested => { number = requested; verifiedProcess = null; connectionSignal.RequestPort(requested); return Task.CompletedTask; }, () =>
             {
                 var preferences = library.Preferences.Read();
-                return new JsonObject { ["connectedPid"] = verifiedProcess, ["targetPid"] = options.CodexProcess, ["windows"] = sessions.Count, ["port"] = number,
+                var connected = windows.Connections.Count;
+                var playing = windows.Playback.PlayingCount;
+                return new JsonObject { ["connectedPid"] = verifiedProcess, ["targetPid"] = options.CodexProcess, ["windows"] = connected, ["port"] = number,
                     ["maxConnectedWindows"] = preferences.MaxConnectedWindows, ["maxPlayingWindows"] = preferences.MaxPlayingWindows,
-                    ["playingWindows"] = lastPlaying.Count(pair => pair.Value), ["playbackLimitDeferred"] = lastPlaying.Count(pair => pair.Value) > preferences.MaxPlayingWindows,
-                    ["waitingWindows"] = Math.Max(0, discoveredWindows - sessions.Count), ["connectionLimitDeferred"] = sessions.Count > preferences.MaxConnectedWindows,
+                    ["playingWindows"] = playing, ["playbackLimitDeferred"] = playing > preferences.MaxPlayingWindows,
+                    ["waitingWindows"] = Math.Max(0, windows.Discovered - connected), ["connectionLimitDeferred"] = connected > preferences.MaxConnectedWindows,
                     ["compatibilityUpdates"] = compatibilityUpdates.Status };
             }, () => { _ = Task.Run(async () => { await Task.Delay(250); stop.Cancel(); }); }, compatibility));
             var initialLaunch = await ResidentLaunch.Try(options.Command == LaunchCommand.Coupled, library.Preferences.Read(), async () => { await LaunchOrAttach(); return number; });
@@ -155,17 +184,28 @@ internal static class Program
                 tray.ReportConnectionFailure(launchError);
             }
             var initialImport = options.Command == LaunchCommand.Import;
+            // Heartbeats run on their own timer and reach every window concurrently,
+            // so neither the scan loop nor a stalled window delays them.
             var heartbeatPump = Task.Run(async () =>
             {
                 using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
                 try
                 {
                     while (await timer.WaitForNextTickAsync(stop.Token))
-                        await RendererNotifications.Broadcast(sessions.Values.ToArray(), "window.__coskin?.heartbeat()",
+                        await RendererNotifications.Broadcast(windows.Snapshot(), RendererMethod.Heartbeat,
                             (window, error) => DiagnosticLog.Record("renderer-heartbeat-deferred", error, reason: "id=" + window.RendererId));
                 }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             });
+            async Task Disconnect()
+            {
+                await windows.Detach(TimeSpan.FromSeconds(5));
+                library.OpenAssetMedia = null; library.ReleaseAssetMedia = null;
+                await library.ReleaseAllMedia();
+                if (nativeSession is not null) { await nativeSession.DisposeAsync(); nativeSession = null; }
+                verifiedProcess = null;
+                number = 0;
+            }
             Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
             Console.WriteLine("CoSkin 연결을 기다립니다. 종료하려면 Ctrl+C를 누르세요.");
             while (!stop.IsCancellationRequested)
@@ -193,12 +233,7 @@ internal static class Program
                         verifiedProcess = owner;
                         DiagnosticLog.Record("connected", targetPid: owner, reason: nativeDiscovery.VerifiedConnection(owner, number) is null ? "renderer-cdp" : "authenticated-pipe");
                         tray.WatchVerifiedProcess(owner);
-                        if (capacityOwner != owner)
-                        {
-                            await rendererOwners.Clear();
-                            nativeWindows.Clear(); lastVisibility.Clear(); lastPlaying.Clear();
-                            uncertainWindows.Clear(); capacity = new WindowCapacity(); capacityOwner = owner;
-                        }
+                        await windows.ChangeOwner(owner);
                     }
                     var list = JsonNode.Parse(await Http.GetStringAsync($"http://127.0.0.1:{number}/json/list", stop.Token))!.AsArray();
                     if (list.Any(target => target?["type"]?.GetValue<string>() == "node"))
@@ -214,258 +249,43 @@ internal static class Program
                         }
                         list = await nativeSession.List();
                     }
-                    var supported = list.Where(target => target?["type"]?.GetValue<string>() == "page" && CodexPageContract.Supports(target?["url"]?.GetValue<string>())).ToArray();
-                    var alive = supported.Select(target => target!["id"]!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
-                    discoveredWindows = alive.Count;
-                    foreach (var ended in uncertainWindows.Where(id => !alive.Contains(id)).ToArray())
-                    {
-                        uncertainWindows.Remove(ended); lastPlaying.TryRemove(ended, out _);
-                        replies.Forget(owner + ":" + ended);
-                        await rendererOwners.Forget(owner + ":" + ended);
-                    }
-                    var candidates = new List<WindowCandidate>();
-                    foreach (var target in supported)
-                    {
-                        var id = target!["id"]!.GetValue<string>();
-                        var available = !detachedRetryAfter.TryGetValue(id, out var retryAt) || retryAt <= DateTimeOffset.UtcNow;
-                        var protectedWindow = false;
-                        if (uncertainWindows.Contains(id)) { protectedWindow = true; available = false; }
-                        if (sessions.TryGetValue(id, out var connected))
-                        {
-                            if (!available) protectedWindow = true;
-                            else try { protectedWindow = (await connected.Evaluate("window.__coskin?.connectionProtected() === true", TimeSpan.FromSeconds(2)))?.GetValue<bool>() == true; }
-                            catch (Exception error) when (CodexPageContract.IsRecoverableRendererFailure(target["url"]?.GetValue<string>(), error, nativeSession?.Main.IsClosed == true))
-                            {
-                                DiagnosticLog.Record("renderer-retry", error, reason: "id=" + id + ";step=capacity-state");
-                                detachedRetryAfter[id] = DateTimeOffset.UtcNow.AddSeconds(30);
-                                // A lost reply does not prove that the window or its video stopped.
-                                // Keep its connection and playback reservation until closure is confirmed.
-                                protectedWindow = true;
-                                available = false;
-                            }
-                        }
-                        if (nativeSession is not null) nativeWindows[id] = NativeWindow.RendererWindow(owner, target);
-                        nativeWindows.TryGetValue(id, out var handle);
-                        candidates.Add(new(id, NativeWindow.Visible(handle, owner), NativeWindow.Focused(handle, owner), sessions.ContainsKey(id) || uncertainWindows.Contains(id), protectedWindow, available));
-                    }
-                    foreach (var stale in sessions.Keys.Where(id => !alive.Contains(id)).ToArray())
-                    {
-                        if (sessions.TryRemove(stale, out var ended)) await ended.DisposeAsync();
-                        nativeWindows.TryRemove(stale, out _);
-                        lastVisibility.TryRemove(stale, out _);
-                        lastPlaying.TryRemove(stale, out _);
-                        detachedRetryAfter.Remove(stale);
-                        replies.Forget(owner + ":" + stale);
-                        await rendererOwners.Forget(owner + ":" + stale);
-                        DiagnosticLog.Record("renderer-removed", reason: "id=" + stale);
-                    }
-                    var limits = library.Preferences.Read();
-                    var plan = capacity.Select(candidates, limits.MaxConnectedWindows, limits.MaxPlayingWindows);
-                    foreach (var candidate in candidates.Where(candidate => candidate.Connected && !plan.Connected.Contains(candidate.Id)).ToArray())
-                    {
-                        if (!sessions.TryGetValue(candidate.Id, out var previous)) continue;
-                        try
-                        {
-                            // The renderer checks again atomically, so a new draft between polling and release cannot be lost.
-                            if ((await previous.Evaluate("window.__coskin?.tryReleaseConnection() ?? true", TimeSpan.FromSeconds(2)))?.GetValue<bool>() != true)
-                            {
-                                var index = candidates.FindIndex(item => item.Id == candidate.Id);
-                                candidates[index] = candidate with { Protected = true };
-                                continue;
-                            }
-                            sessions.TryRemove(candidate.Id, out _);
-                            await previous.DisposeAsync();
-                            lastVisibility.TryRemove(candidate.Id, out _);
-                            lastPlaying.TryRemove(candidate.Id, out _);
-                            replies.Forget(owner + ":" + candidate.Id);
-                            await rendererOwners.Forget(owner + ":" + candidate.Id);
-                            DiagnosticLog.Record("renderer-capacity-release", reason: "id=" + candidate.Id);
-                        }
-                        catch (Exception error) when (CodexPageContract.IsRecoverableRendererFailure(supported.First(target => target!["id"]!.GetValue<string>() == candidate.Id)!["url"]?.GetValue<string>(), error, nativeSession?.Main.IsClosed == true))
-                        {
-                            // If release cannot be confirmed, retain ownership and stop its motion instead of attaching a duplicate.
-                            var index = candidates.FindIndex(item => item.Id == candidate.Id);
-                            candidates[index] = candidate with { Protected = true };
-                            DiagnosticLog.Record("renderer-capacity-release-deferred", error, reason: "id=" + candidate.Id);
-                        }
-                    }
-                    candidates = candidates.Select(candidate => candidate with { Connected = sessions.ContainsKey(candidate.Id) || uncertainWindows.Contains(candidate.Id) }).ToList();
-                    plan = capacity.Select(candidates, limits.MaxConnectedWindows, limits.MaxPlayingWindows);
-                    // Pause the previous budget first; starting the next window must not briefly exceed the playback limit.
-                    foreach (var previous in sessions.Where(pair => lastPlaying.GetValueOrDefault(pair.Key) && !plan.Playing.Contains(pair.Key)))
-                    {
-                        try
-                        {
-                            await previous.Value.Evaluate("window.__coskin?.pauseMotion(true)", TimeSpan.FromSeconds(2));
-                            lastPlaying[previous.Key] = false;
-                        }
-                        catch (Exception error) when (CodexPageContract.IsRecoverableRendererFailure(supported.First(target => target!["id"]!.GetValue<string>() == previous.Key)!["url"]?.GetValue<string>(), error, nativeSession?.Main.IsClosed == true))
-                        {
-                            // A timed-out pause is not counted as released playback capacity.
-                            DiagnosticLog.Record("renderer-playback-pause-deferred", error, reason: "id=" + previous.Key);
-                        }
-                    }
-                    var initializedThisPass = false;
-                    foreach (var target in supported)
-                    {
-                        var pageUrl = target?["url"]?.GetValue<string>();
-                        if (target?["type"]?.GetValue<string>() != "page" || !CodexPageContract.Supports(pageUrl))
-                            continue;
-                        var id = target["id"]!.GetValue<string>();
-                        if (!plan.Connected.Contains(id)) continue;
-                        if (detachedRetryAfter.TryGetValue(id, out var retryAfter) && retryAfter > DateTimeOffset.UtcNow)
-                            continue;
-                        var rendererClock = System.Diagnostics.Stopwatch.StartNew();
-                        var newlyConnected = false;
-                        Cdp? pendingSession = null;
-                        var rendererStage = "attach";
-                        alive.Add(id);
-                        try
-                        {
-                            if (!sessions.TryGetValue(id, out var cdp))
-                            {
-                                if ((sessions.Count >= limits.MaxConnectedWindows && !uncertainWindows.Contains(id)) || initializedThisPass) continue;
-                                newlyConnected = true;
-                                if (nativeSession is not null) cdp = new Cdp(nativeSession.Main, int.Parse(id, System.Globalization.CultureInfo.InvariantCulture));
-                                else
-                                {
-                                    var uri = new Uri(target["webSocketDebuggerUrl"]!.GetValue<string>());
-                                    if (uri.Host != "127.0.0.1" || uri.Port != number || uri.Scheme != "ws" || uri.UserInfo.Length != 0)
-                                        throw new InvalidDataException("잘못된 연결 주소");
-                                    cdp = new Cdp();
-                                    pendingSession = cdp;
-                                    await cdp.Connect(uri);
-                                }
-                                pendingSession = cdp;
-                                var current = cdp;
-                                var requestOwner = owner;
-                                var replyTarget = requestOwner + ":" + id;
-                                cdp.Event += message => {
-                                    if (message["method"]?.GetValue<string>() != "Runtime.bindingCalled" || message["params"]?["name"]?.GetValue<string>() != "__coskinRequest") return;
-                                    var requestNumber = Interlocked.Increment(ref nextRequest);
-                                    var pending = Handle(current, library, message["params"]!["payload"]!.GetValue<string>(), sessionId, () => sessions.Values.ToArray(),
-                                        replies, rendererOwners, replyTarget, () => capacityOwner == requestOwner && sessions.TryGetValue(id, out var active) ? active : null, stop.Token);
-                                    requests[requestNumber] = pending;
-                                    _ = pending.ContinueWith(completed => { requests.TryRemove(requestNumber, out _); }, TaskScheduler.Default);
-                                };
-                                await cdp.Send("Runtime.enable");
-                                await cdp.Send("Runtime.addBinding", new JsonObject { ["name"] = "__coskinRequest" });
-                                sessions[id] = cdp;
-                                pendingSession = null;
-                            }
-                            if (newlyConnected)
-                            {
-                                rendererStage = "metadata";
-                                await cdp.Evaluate("window.__coskinNativeMotionPaused=true;window.__coskinNativeSuspended=true;window.__coskin?.pauseMotion(true);window.__coskin?.suspend(true);window.__coskinHostVersion=" + System.Text.Json.JsonSerializer.Serialize(verifiedAppVersion) + ";window.__coskinEngineVersion=" + System.Text.Json.JsonSerializer.Serialize(ProductVersion.Display.Split('+')[0]));
-                                lastPlaying[id] = false;
-                                await cdp.Evaluate("window.__coskinSessionId=" + System.Text.Json.JsonSerializer.Serialize(sessionId) + ";if(window.__coskin)window.__coskin.sessionId=window.__coskinSessionId");
-                                await cdp.Evaluate("window.__coskinCompatibilityHotfix=" + (compatibility.Current?.ToJsonString() ?? "null"));
-                                var appLanguage = (await cdp.Evaluate("document.documentElement.lang || navigator.language"))?.GetValue<string>();
-                                await library.Handle(new JsonObject { ["op"] = "runtime-locale", ["locale"] = UiLocale.Normalize(appLanguage) }, _ => Task.CompletedTask, (_, _) => Task.CompletedTask);
-                            }
-                            var status = await cdp.Evaluate("Boolean(window.__coskin)", TimeSpan.FromSeconds(2));
-                            var needsInjection = status?.GetValue<bool>() != true;
-                            if (!needsInjection)
-                            {
-                                var epoch = (await cdp.Evaluate("window.__coskin?.requestEpoch", TimeSpan.FromSeconds(2)))?.GetValue<string>();
-                                if (epoch is not null) await rendererOwners.Register(owner + ":" + id, epoch);
-                            }
-                            if (needsInjection)
-                            {
-                                if (initializedThisPass) continue;
-                                initializedThisPass = true;
-                                rendererStage = "initialize";
-                                var epoch = Guid.NewGuid().ToString("N");
-                                await rendererOwners.Register(owner + ":" + id, epoch);
-                                await cdp.Evaluate("window.__coskinRequestEpoch=" + System.Text.Json.JsonSerializer.Serialize(epoch));
-                                await cdp.Evaluate("window.__coskinSessionId=" + System.Text.Json.JsonSerializer.Serialize(sessionId));
-                                await cdp.Evaluate(bundle, TimeSpan.FromSeconds(5));
-                                await RendererReadiness.Wait((expression, timeout) => cdp.Evaluate(expression, timeout), TimeSpan.FromSeconds(10));
-                                if (await cdp.Evaluate("Boolean(window.__coskin)") is not JsonValue ready || !ready.GetValue<bool>())
-                                    throw new InvalidDataException("화면 초기화를 완료하지 못했습니다.");
-                                Console.WriteLine("Codex 창에 CoSkin 테마스킨 목록을 연결했습니다.");
-                            }
-                            if (newlyConnected || needsInjection)
-                            {
-                                var backendId = System.Text.Json.JsonSerializer.Serialize(nativeSession?.BackendId ?? "cdp");
-                                await cdp.Evaluate("window.__coskinMediaBackend=" + backendId + ";window.__coskin?.receiveMediaBackend(" + backendId + ")");
-                                DiagnosticLog.Record("renderer-ready", elapsedMs: rendererClock.ElapsedMilliseconds, reason: "id=" + id + ";page=" + (CodexPageContract.IsDetached(pageUrl) ? "detached" : "main"));
-                            }
-                            rendererStage = "compatibility";
-                            await compatibility.Synchronize(cdp);
-                            rendererStage = "heartbeat";
-                            await cdp.Evaluate("window.__coskin?.heartbeat()", TimeSpan.FromSeconds(2));
-                            rendererStage = "pending-response";
-                            await replies.Deliver(owner + ":" + id, (function, arguments) => cdp.Invoke(function, arguments, TimeSpan.FromSeconds(2)));
-                            if (!nativeWindows.TryGetValue(id, out var window) || window == IntPtr.Zero)
-                            {
-                                if (nativeSession is not null) window = NativeWindow.RendererWindow(owner, target!);
-                                else
-                                {
-                                    var geometry = (await cdp.Evaluate("({x:screenX,y:screenY,width:outerWidth,height:outerHeight})"))?.AsObject();
-                                    window = geometry is null ? IntPtr.Zero : NativeWindow.MatchWindow(owner, geometry);
-                                }
-                                nativeWindows[id] = window;
-                            }
-                            var nativeVisible = NativeWindow.Visible(window, owner);
-                            rendererStage = "visibility";
-                            if (window == IntPtr.Zero)
-                            {
-                                await cdp.Evaluate("window.__coskin?.pauseMotion(true);window.__coskin?.suspend(false)", TimeSpan.FromSeconds(2));
-                                lastPlaying[id] = false;
-                                continue;
-                            }
-                            var playing = nativeVisible && plan.Playing.Contains(id) &&
-                                (lastPlaying.GetValueOrDefault(id) || lastPlaying.Count(pair => pair.Value) < limits.MaxPlayingWindows);
-                            if (newlyConnected || needsInjection || !lastPlaying.TryGetValue(id, out var previousPlaying) || previousPlaying != playing)
-                            {
-                                if (playing) lastPlaying[id] = true; // Reserve before sending an effect whose reply may be lost.
-                                await cdp.Evaluate("window.__coskin?.pauseMotion(" + (playing ? "false" : "true") + ")", TimeSpan.FromSeconds(2));
-                                if (!playing) lastPlaying[id] = false;
-                            }
-                            if (newlyConnected || needsInjection || !lastVisibility.TryGetValue(id, out var previousVisible) || previousVisible != nativeVisible)
-                                await cdp.Evaluate("window.__coskin?.suspend(" + (nativeVisible ? "false" : "true") + ")", TimeSpan.FromSeconds(2));
-                            lastVisibility[id] = nativeVisible;
-                            lastPlaying[id] = playing;
-                            uncertainWindows.Remove(id);
-                            detachedRetryAfter.Remove(id);
-                        }
-                        catch (Exception error) when (CodexPageContract.IsRecoverableRendererFailure(pageUrl, error, nativeSession?.Main.IsClosed == true))
-                        {
-                            DiagnosticLog.Record("renderer-retry", error, elapsedMs: rendererClock.ElapsedMilliseconds, reason: "id=" + id + ";step=" + rendererStage + ";page=" + (CodexPageContract.IsDetached(pageUrl) ? "detached" : "main"));
-                            detachedRetryAfter[id] = DateTimeOffset.UtcNow.AddSeconds(30);
-                            var closedTarget = error.Message.Contains("target closed while handling command", StringComparison.Ordinal);
-                            if (closedTarget || !sessions.ContainsKey(id))
-                            {
-                                try
-                                {
-                                    if (sessions.TryRemove(id, out var failed)) await failed.DisposeAsync();
-                                    if (pendingSession is not null) await pendingSession.DisposeAsync();
-                                }
-                                catch (Exception cleanupError) { DiagnosticLog.Record("renderer-cleanup", cleanupError, reason: "id=" + id); }
-                                nativeWindows.TryRemove(id, out _);
-                                lastPlaying.TryRemove(id, out _);
-                                uncertainWindows.Remove(id);
-                                replies.Forget(owner + ":" + id);
-                                if (closedTarget) await rendererOwners.Forget(owner + ":" + id);
-                            }
-                            lastVisibility.TryRemove(id, out _);
-                        }
-                    }
-                    foreach (var missing in detachedRetryAfter.Keys.Where(id => !list.Any(target => target?["id"]?.GetValue<string>() == id)).ToArray())
-                        detachedRetryAfter.Remove(missing);
+                    var supported = list.Where(target => target?["type"]?.GetValue<string>() == "page" && CodexPageContract.Supports(target?["url"]?.GetValue<string>()))
+                        .Select(target => target!.AsObject()).ToArray();
+                    await windows.Pass(list, supported, owner, number, nativeSession, verifiedAppVersion, library.Preferences.Read(), stop.Token);
                     connectionSignal.Connected(number);
-                    if (initialImport && sessions.Count > 0)
+                    // The copied runtime serves only the legacy launch. Remove it once the
+                    // native bridge has actually connected, never while a fallback may use it.
+                    if (nativeSession is not null && !runtimeSwept)
+                    {
+                        runtimeSwept = true;
+                        _ = Task.Run(() =>
+                        {
+                            try
+                            {
+                                var removed = StoreMaintenance.SweepRuntimeCopies(store, nativeAvailable: true);
+                                if (removed > 0) DiagnosticLog.Record("store-maintenance", reason: $"runtime={removed}");
+                            }
+                            catch (Exception error) { DiagnosticLog.Record("store-maintenance", error); }
+                        });
+                    }
+                    if (initialImport && windows.Connections.Count > 0)
                     {
                         initialImport = false;
-                        try
+                        // A large import must not hold up the next window pass; it is tracked
+                        // with the renderer requests so exit still waits for it briefly.
+                        var importPort = number;
+                        var import = Task.Run(async () =>
                         {
-                            await ExternalRequest(launchRequest, number, library, () => sessions.Values.ToArray(), stop.Token);
-                        }
-                        catch (Exception error) when (error is not OperationCanceledException)
-                        {
-                            Console.Error.WriteLine(Failure.Describe(error).Message);
-                        }
+                            try { await ExternalRequest(launchRequest, importPort, library, windows.Snapshot, stop.Token); }
+                            catch (Exception error) when (error is not OperationCanceledException)
+                            {
+                                Console.Error.WriteLine(Failure.Describe(error).Message);
+                            }
+                            catch (OperationCanceledException) { }
+                        });
+                        var importNumber = Interlocked.Increment(ref nextRequest);
+                        requests[importNumber] = import;
+                        _ = import.ContinueWith(completed => { requests.TryRemove(importNumber, out _); }, TaskScheduler.Default);
                     }
                 }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
@@ -475,15 +295,7 @@ internal static class Program
                     connectionSignal.Block();
                     nativeDiscovery.Invalidate();
                     Console.Error.WriteLine("연결을 중지했습니다. 테마스킨 목록은 보존합니다. " + ex.Message);
-                    uncertainWindows.UnionWith(sessions.Keys);
-                    foreach (var session in sessions.Values)
-                        await session.DisposeAsync();
-                    sessions.Clear();
-                    library.OpenAssetMedia = null; library.ReleaseAssetMedia = null;
-                    await library.ReleaseAllMedia();
-                    if (nativeSession is not null) { await nativeSession.DisposeAsync(); nativeSession = null; }
-                    verifiedProcess = null;
-                    number = 0;
+                    await Disconnect();
                     try
                     {
                         await connectionSignal.Wait(stop.Token);
@@ -497,15 +309,7 @@ internal static class Program
                     connectionSignal.BeginRecovery(number);
                     nativeDiscovery.Invalidate();
                     Console.Error.WriteLine("연결 대기: " + ex.Message);
-                    uncertainWindows.UnionWith(sessions.Keys);
-                    foreach (var session in sessions.Values)
-                        await session.DisposeAsync();
-                    sessions.Clear();
-                    library.OpenAssetMedia = null; library.ReleaseAssetMedia = null;
-                    await library.ReleaseAllMedia();
-                    if (nativeSession is not null) { await nativeSession.DisposeAsync(); nativeSession = null; }
-                    verifiedProcess = null;
-                    number = 0;
+                    await Disconnect();
                     try
                     {
                         await connectionSignal.Wait(stop.Token);
@@ -523,17 +327,19 @@ internal static class Program
             try { await heartbeatPump.WaitAsync(TimeSpan.FromSeconds(3)); }
             catch (TimeoutException) { DiagnosticLog.Record("renderer-heartbeat-cleanup-pending"); }
             await instance.StopServer();
-            foreach (var cdp in sessions.Values)
+            // A window sync still running must not race the restore below.
+            await windows.WaitForSyncs(TimeSpan.FromSeconds(5));
+            await Task.WhenAll(windows.Snapshot().Select(async cdp =>
             {
                 try
                 {
-                    await cdp.Evaluate("window.__coskin?.dispose()");
+                    await cdp.Call(RendererMethod.Dispose);
                 }
                 catch (Exception ex) { Console.Error.WriteLine("복원 확인 실패: " + ex.Message); }
-            }
+            }));
             try { await Task.WhenAll(requests.Values).WaitAsync(TimeSpan.FromSeconds(2)); }
             catch (TimeoutException) { DiagnosticLog.Record("request-cleanup-pending"); }
-            foreach (var cdp in sessions.Values) await cdp.DisposeAsync();
+            foreach (var cdp in windows.Snapshot()) await cdp.DisposeAsync();
             await rendererOwners.Clear();
             await library.ReleaseAllMedia();
             if (nativeSession is not null) await nativeSession.DisposeAsync();
@@ -546,262 +352,6 @@ internal static class Program
             Console.Error.WriteLine(ex);
             ApplicationNotice.Failure(ex);
             return 1;
-        }
-    }
-    private static async Task<JsonObject> ExternalRequest(JsonObject command, int port, Library library, Func<Cdp[]> windows, CancellationToken cancellationToken, Func<Task>? launch = null, Func<int, Task>? requestPort = null, Func<JsonObject>? connectionStatus = null, Action? quit = null, AppCompatibilityHost? compatibility = null)
-    {
-        var showLibrary = ExternalImportOptions.ShowLibrary(command);
-        if (command["codexPid"] is not null && connectionStatus is not null)
-        {
-            var requestedPid = command["codexPid"]!.GetValue<int>();
-            var status = connectionStatus();
-            if (requestedPid <= 0 || (status["targetPid"]?.GetValue<int>() ?? status["connectedPid"]?.GetValue<int>()) != requestedPid)
-                throw new InvalidDataException("실행 중인 CoSkin의 대상 Codex와 요청한 프로세스가 다릅니다.");
-        }
-        if (command["op"]?.GetValue<string>() == "open" && command["port"] is not null && port == 0 && requestPort is not null)
-        {
-            var requested = command["port"]!.GetValue<int>();
-            if (requested < 1024 || requested > 65535)
-                throw new InvalidDataException("연결 포트 범위 오류");
-            await requestPort(requested);
-            return new JsonObject { ["ok"] = true, ["waiting"] = true };
-        }
-        if (command["port"] is not null && command["port"]!.GetValue<int>() != port)
-            throw new InvalidDataException("이 저장소는 다른 Codex 창에 연결되어 있습니다.");
-        var operation = JsonContract.String(command, "op");
-        if (operation is "compatibility-hotfix" or "compatibility-rollback")
-        {
-            if (compatibility is null) throw new InvalidDataException("앱 호환 핫픽스를 지원하지 않는 호스트입니다.");
-            return await compatibility.Apply(command["path"]?.GetValue<string>(), operation == "compatibility-rollback", windows(), cancellationToken);
-        }
-        if (operation == "quit" && quit is not null)
-        {
-            foreach (var window in windows()) await window.Evaluate("window.__coskin?.persistDraftForExit()");
-            quit();
-            return new JsonObject { ["ok"] = true };
-        }
-        if (operation == "health")
-        {
-            var health = connectionStatus?.Invoke() ?? new JsonObject();
-            health["compatibility"] = compatibility?.Status();
-            if (command["compatibilityDiagnostics"]?.GetValue<bool>() == true)
-            {
-                var policies = new JsonArray();
-                foreach (var window in windows())
-                    try {
-                        policies.Add(new JsonObject { ["rendererId"] = window.RendererId,
-                            ["compatibility"] = (await window.Evaluate("window.__coskin?.compatibilityDiagnostics?.() ?? {legacy:true,recentRenders:window.__coskin?.renderTimings?.slice(-8) ?? []}", TimeSpan.FromSeconds(2)))?.DeepClone() });
-                    } catch (Exception error) { policies.Add(new JsonObject { ["rendererId"] = window.RendererId, ["error"] = Failure.Describe(error).Code }); }
-                health["compatibilityDiagnostics"] = policies;
-            }
-            if (command["previewDiagnostics"]?.GetValue<bool>() == true)
-            {
-                var diagnostics = new JsonArray();
-                foreach (var window in windows())
-                {
-                    try
-                    {
-                        diagnostics.Add(new JsonObject { ["rendererId"] = window.RendererId,
-                            ["preview"] = (await window.Evaluate("window.__coskin?.previewDiagnostics() ?? null", TimeSpan.FromSeconds(2)))?.DeepClone() });
-                    }
-                    catch (Exception error)
-                    {
-                        diagnostics.Add(new JsonObject { ["rendererId"] = window.RendererId, ["error"] = Failure.Describe(error).Code });
-                    }
-                }
-                health["rendererDiagnostics"] = diagnostics;
-            }
-            health["ok"] = true; health["pid"] = Environment.ProcessId; health["version"] = ProductVersion.Display;
-            return health;
-        }
-        if (operation is not ("open" or "import" or "launch"))
-            throw new InvalidDataException("지원하지 않는 실행 요청입니다.");
-        if (operation == "launch")
-        {
-            if (launch is null)
-                throw new InvalidDataException("실행 요청을 처리할 수 없습니다.");
-            await launch();
-            return new JsonObject { ["ok"] = true, ["waiting"] = true };
-        }
-        if (operation == "open" && windows().Length == 0)
-            return new JsonObject { ["ok"] = true, ["waiting"] = true };
-        var file = operation == "import" ? await ImportFile.Read(JsonContract.String(command, "path"), cancellationToken) : null;
-        if (windows().Length == 0)
-            throw new TrayActionException("not-connected");
-        Cdp? renderer = null;
-        while (renderer is null)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            renderer = await RendererSelection.MainShell(windows());
-            if (renderer is null)
-                await Task.Delay(100, cancellationToken);
-        }
-        if (file is not null)
-        {
-            var token = library.StageTransfer(file);
-            try
-            {
-                await ExecuteRequest(renderer, library, new JsonObject { ["op"] = "import", ["token"] = token }, windows);
-            }
-            finally { library.CancelTransfer(token); }
-            var summary = await library.Handle(new JsonObject { ["op"] = "list" }, _ => Task.CompletedTask, (_, _) => Task.CompletedTask);
-            await RendererNotifications.Broadcast(windows(), "window.__coskin?.receiveSummary(" + summary.ToJsonString() + ")",
-                (window, error) => DiagnosticLog.Record("summary-notification-failure", error, reason: "id=" + window.RendererId));
-            if (!showLibrary) return new JsonObject { ["ok"] = true, ["background"] = true };
-        }
-        try
-        {
-            var opened = await renderer.Evaluate("window.__coskin.openLibrary()");
-            return new JsonObject { ["ok"] = true, ["deferred"] = opened?.GetValue<bool>() != true };
-        }
-        catch (Exception error) when (file is not null)
-        {
-            // Import is already committed. Opening a closing window cannot undo it.
-            DiagnosticLog.Record("import-interface-deferred", error, reason: "id=" + renderer.RendererId);
-            return new JsonObject { ["ok"] = true, ["deferred"] = true };
-        }
-    }
-    private static async Task<JsonNode> ExecuteRequest(Cdp cdp, Library library, JsonObject request, Func<Cdp[]> windows)
-    {
-        if (request["op"]?.GetValue<string>() == "background-view")
-            return await cdp.SetBackgroundView(request["active"]?.GetValue<bool>() ?? throw new InvalidDataException("배경만 보기 상태가 필요합니다."));
-        return await library.Handle(request,
-                async doc => { await cdp.Evaluate("window.__coskinValidate(" + doc.ToJsonString() + ")"); },
-                async (bytes, mime) =>
-                {
-                    var openMedia = library.OpenAssetMedia;
-                    var releaseMedia = library.ReleaseAssetMedia;
-                    // Validation must obey the same CSP admission as playback.
-                    // A connected pipe can offer HTTP media even when this renderer forbids it.
-                    var directMedia = openMedia is not null && releaseMedia is not null &&
-                        (await cdp.Evaluate("window.__coskinDirectMediaAvailable === true"))?.GetValue<bool>() == true;
-                    if (directMedia)
-                    {
-                        var temporaryDirectory = Path.Combine(Path.GetTempPath(), "coskin-media-validation-" + Guid.NewGuid().ToString("N"));
-                        var temporaryFile = Path.Combine(temporaryDirectory, "media.bin");
-                        JsonObject? source = null;
-                        Directory.CreateDirectory(temporaryDirectory);
-                        try
-                        {
-                            await File.WriteAllBytesAsync(temporaryFile, bytes);
-                            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
-                            source = await openMedia!(temporaryFile, mime, bytes.LongLength, hash);
-                            await cdp.Evaluate("window.__coskinDecodeURL(" + source.ToJsonString() + ")", TimeSpan.FromMinutes(5));
-                        }
-                finally
-                        {
-                            if (source?["token"]?.GetValue<string>() is string mediaToken)
-                                try { await releaseMedia!(mediaToken); } catch { }
-                            if (File.Exists(temporaryFile)) File.Delete(temporaryFile);
-                            Directory.Delete(temporaryDirectory);
-                        }
-                        return;
-                    }
-                    var token = library.StageTransfer(bytes, TransferStore.LargeChunkBytes);
-                    try
-                    {
-                        var transfer = new JsonObject { ["token"] = token, ["length"] = bytes.Length, ["chunkBytes"] = TransferStore.LargeChunkBytes };
-                        await cdp.Evaluate("window.__coskinDecode(" + transfer.ToJsonString() + "," + System.Text.Json.JsonSerializer.Serialize(mime) + ")", TimeSpan.FromMinutes(5));
-                    }
-                    finally { library.CancelTransfer(token); }
-                },
-                async (next, previous) =>
-                {
-                    var participants = windows();
-                    try
-                    {
-                        foreach (var window in participants)
-                            await window.Evaluate("window.__coskin.prepare(" + next.ToJsonString() + ")", TimeSpan.FromMinutes(5));
-                        foreach (var window in participants)
-                            await window.Evaluate("window.__coskin.receiveSummary(" + next.ToJsonString() + ")");
-                    }
-                    catch
-                    {
-                        foreach (var window in participants)
-                            try
-                            {
-                                await window.Evaluate("window.__coskin?.receiveSummary(" + previous.ToJsonString() + ")");
-                            }
-                            catch (Exception rollback) { Console.Error.WriteLine("창 복구 대기: " + rollback.Message); }
-                        throw new InvalidDataException("일부 창에서 적용하지 못해 이전 적용 상태로 복원했습니다.");
-                    }
-                });
-    }
-    private static async Task Handle(Cdp cdp, Library library, string payload, string sessionId, Func<Cdp[]> windows,
-        RendererReplies replies, RendererOwners rendererOwners, string replyTarget, Func<Cdp?> currentWindow, CancellationToken shuttingDown)
-    {
-        string? requestId = null;
-        var operationCompleted = false;
-        async Task DeliverReply()
-        {
-            var active = currentWindow();
-            if (active is null || active.IsClosed || shuttingDown.IsCancellationRequested) return;
-            await replies.Deliver(replyTarget, (function, arguments) => active.Invoke(function, arguments, TimeSpan.FromSeconds(2)));
-        }
-        async Task CompleteReply(JsonNode? value, JsonNode? error)
-        {
-            if (replies.TryEnqueue(replyTarget, requestId!, value, error))
-            {
-                await DeliverReply();
-                return;
-            }
-            // Existing responses remain intact. Still try the newly completed
-            // response directly rather than leaving a healthy caller busy.
-            DiagnosticLog.Record("response-backlog-capacity", reason: "id=" + cdp.RendererId);
-            var active = currentWindow();
-            if (active is not null && !active.IsClosed && !shuttingDown.IsCancellationRequested)
-                await active.Invoke(RendererReplies.ResponseFunction,
-                    new JsonArray(JsonValue.Create(requestId), value?.DeepClone(), error?.DeepClone()), TimeSpan.FromSeconds(2));
-        }
-        try
-        {
-            var request = JsonContract.Read(System.Text.Encoding.UTF8.GetBytes(payload), 4 * 1024 * 1024);
-            requestId = JsonContract.String(request, "requestId");
-            if (request["sessionId"]?.GetValue<string>() != sessionId || request["contractVersion"]?.GetValue<int>() != 1)
-                throw new InvalidDataException("연결 계약 오류");
-            if (!ReferenceEquals(currentWindow(), cdp) || !rendererOwners.Accepts(replyTarget, requestId))
-                throw new InvalidDataException("종료되거나 교체된 화면의 요청입니다.");
-            var result = await ExecuteRequest(cdp, library, request, windows);
-            operationCompleted = true;
-            try
-            {
-                await CompleteReply(result, null);
-            }
-            finally
-            {
-                if (request["op"]?.GetValue<string>() == "runtime-settings-write")
-                    try
-                    {
-                        await RendererNotifications.Broadcast(windows(), "window.__coskin?.receiveRuntimeSettings(" + result.ToJsonString() + ")",
-                            (window, error) => DiagnosticLog.Record("settings-notification-failure", error, reason: "id=" + window.RendererId));
-                    }
-                    catch (Exception error) { DiagnosticLog.Record("settings-notification-failure", error, reason: "id=" + cdp.RendererId); }
-                if (request["op"]?.GetValue<string>() is "create" or "save" or "import" or "apply" or "disable" or "enable" or "inherit" or "delete" or "motion-policy" or "organization-write" or "organization-batch" or "group-write" or "group-delete")
-                    try
-                    {
-                        var summary = await library.Handle(new JsonObject { ["op"] = "list" }, _ => Task.CompletedTask, (_, _) => Task.CompletedTask);
-                        await RendererNotifications.Broadcast(windows(), "window.__coskin?.receiveSummary(" + summary.ToJsonString() + ")",
-                            (window, error) => DiagnosticLog.Record("summary-notification-failure", error, reason: "id=" + window.RendererId));
-                    }
-                    catch (Exception error) { DiagnosticLog.Record("summary-notification-failure", error, reason: "id=" + cdp.RendererId); }
-            }
-        }
-        catch (Exception ex)
-        {
-            if (operationCompleted)
-            {
-                DiagnosticLog.Record("completed-request-delivery-failure", ex, reason: "id=" + cdp.RendererId);
-                return;
-            }
-            if (shuttingDown.IsCancellationRequested) return;
-            var failure = Failure.Describe(ex);
-            Console.Error.WriteLine($"{failure.Code}: {ex}");
-            if (requestId is not null)
-                try
-                {
-                    await CompleteReply(null, new JsonObject { ["code"] = failure.Code, ["message"] = failure.Message, ["line"] = failure.Line, ["column"] = failure.Column });
-                }
-                catch (Exception reply) { Console.Error.WriteLine("요청 응답 실패: " + reply.Message); }
         }
     }
 }

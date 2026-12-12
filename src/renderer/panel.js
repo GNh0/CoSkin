@@ -1,3 +1,4 @@
+// @ts-check
 import { settingsPage } from "./runtime-settings.js";
 import { createModeLayout } from "./mode-layout.js";
 import { defaultTargetSelection } from "../core/target-scope.ts";
@@ -15,16 +16,240 @@ import { disposePreviews } from "./previews.js";
 import { text } from "./strings.js";
 import { validateTheme } from "../core/engine.ts";
 import { h } from "./components.js";
+import { nativeNavigationTarget } from "./adapter.js";
+import { libraryDialog } from "./library-organization.js";
 import { EditorDraftSession } from "./editor-draft-session.js";
+/** @typedef {import("../core/contracts.ts").ThemeDocument} ThemeDocument */
+/** @typedef {import("../core/contracts.ts").StateName} StateName */
+/** @typedef {import("../core/contracts.ts").ThemeState} ThemeState */
+/** @typedef {import("../core/contracts.ts").LayerName} LayerName */
+/** @typedef {import("./editor-draft-session.js").DraftRecord} DraftRecord */
+/**
+ * UI state of one searchable picker, kept across page renders.
+ * @typedef {{ open?: boolean, query?: string, page?: number }} PickerState
+ */
+/**
+ * Unsaved values of one detail-page form.
+ * @typedef {{ id: string | null, values: any, save: (values: any) => unknown }} DetailDraft
+ */
+/**
+ * Options of `Panel.change`: which rule the edit belongs to.
+ * @typedef {object} ChangeOptions
+ * @property {string} [target]
+ * @property {string | null} [item]
+ * @property {string} [profile]
+ * @property {StateName} [state]
+ * @property {boolean} [clearAllExceptions]
+ * @property {boolean} [preview]
+ */
 export class Panel {
+  /** @param {import("./controller.js").Controller} controller */
   constructor(controller) {
     this.c = controller;
     this.session = new UiSession();
+    /** @type {string | null} */
     this.selected = null;
+    /** @type {ThemeDocument[]} */
     this.history = [];
+    /** @type {ThemeDocument[]} */
     this.redo = [];
+    /** @type {(() => void)[]} */
     this.pageResources = [];
+    // Fields set lazily here or by the page modules. Declared without values:
+    // each statement only names the field for the checker.
+    /**
+     * The edited document. Pages that read it only render while it is loaded;
+     * it is cleared after the selected theme is deleted.
+     * @type {ThemeDocument}
+     */
+    this.doc;
+    /** @type {number} */
+    this.baseRevision;
+    /** @type {string} */
+    this.profile;
+    /** @type {string | undefined} */
+    this.target;
+    /** @type {string | null | undefined} */
+    this.targetItem;
+    /** @type {string | null | undefined} */
+    this.pickedItem;
+    /** @type {StateName | undefined} */
+    this.state;
+    /** @type {LayerName | null | undefined} */
+    this.selectedLayer;
+    /** @type {string | undefined} */
+    this.activeSection;
+    /** @type {boolean | undefined} */
+    this.dirty;
+    /** @type {boolean | undefined} */
+    this.busy;
+    /** @type {boolean | undefined} Page modules also treat this as busy (mirrors `c.externalApplying`). */
+    this.externalApplying;
+    /** @type {EditorDraftSession | undefined} */
+    this.drafts;
+    /** @type {DraftRecord[] | undefined} */
+    this.recoverableDrafts;
+    /** @type {HTMLElement | undefined} */
+    this.toast;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    this.noticeTimer;
+    /** @type {HTMLElement | null | undefined} */
+    this.pendingNavigation;
+    /** @type {(() => void) | null | undefined} */
+    this.pageCleanup;
+    /** @type {string | null | undefined} Theme id awaiting delete confirmation. */
+    this.deleteConfirm;
+    /** @type {string | null | undefined} */
+    this.metadataMode;
+    /** @type {boolean | undefined} */
+    this.settingsOpen;
+    /** @type {boolean | undefined} */
+    this.downloadsOpen;
+    /** @type {number | undefined} */
+    this.libraryScrollTop;
+    /** @type {boolean | undefined} */
+    this.backgroundExportOpen;
+    /** @type {Map<string, import("./background-export.js").BackgroundExportFormState> | undefined} */
+    this.backgroundExports;
+    /** @type {number | undefined} */
+    this.downloadsOffset;
+    /** @type {Record<string, any> | undefined} Host runtime settings. */
+    this.runtimeSettings;
+    /** @type {Record<string, any> | null | undefined} */
+    this.runtimeSettingsDraft;
+    /** @type {{ status: string, version?: string } | undefined} Host update reply. */
+    this.updateStatus;
+    /** @type {boolean | undefined} */
+    this.updateRequesting;
+    // Detail page.
+    /** @type {boolean | undefined} */
+    this.detailMoreOpen;
+    /** @type {{ ids: string[], pages: Map<string, number> } | undefined} */
+    this.detailNavigation;
+    /** @type {{ from: string | null, id: string } | null | undefined} */
+    this.detailNavigationPending;
+    /** @type {Map<string, DetailDraft> | undefined} */
+    this.detailDrafts;
+    // Editor.
+    /** @type {string | undefined} */
+    this.effectEvent;
+    /** @type {string | undefined} */
+    this.effectCategory;
+    /** @type {string | null | undefined} */
+    this.effectDelete;
+    /** @type {any} Host `effect-import` reply that reported a conflict. */
+    this.effectConflict;
+    // Library page.
+    /** @type {string | undefined} */
+    this.filter;
+    /** @type {boolean | undefined} */
+    this.favoriteFilter;
+    /** @type {string | undefined} */
+    this.tagFilter;
+    /** @type {string | undefined} */
+    this.characterFilter;
+    /** @type {string | undefined} */
+    this.skinFilter;
+    /** @type {string | undefined} */
+    this.typeFilter;
+    /** @type {string | null | undefined} Folder location: a group id, "all", "ungrouped" or "". */
+    this.groupFilter;
+    /** @type {import("../core/library-explorer.js").ExplorerFrame[] | undefined} */
+    this.explorerBack;
+    /** @type {import("../core/library-explorer.js").ExplorerFrame[] | undefined} */
+    this.explorerForward;
+    /** @type {Map<string, import("../core/library-explorer.js").ExplorerFrame> | undefined} */
+    this.explorerLocations;
+    /** @type {string | undefined} */
+    this.librarySort;
+    /** @type {number | undefined} */
+    this.page;
+    /** @type {number | undefined} */
+    this.libraryPageSize;
+    /** @type {string | null | undefined} */
+    this.libraryFocus;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    this.searchTimer;
+    /** @type {string | undefined} */
+    this.libraryView;
+    /** @type {string | undefined} */
+    this.libraryDisplay;
+    /** @type {boolean | undefined} */
+    this.folderIncludeChildren;
+    /** @type {Set<string> | undefined} */
+    this.explorerExpanded;
+    /** @type {boolean | undefined} */
+    this.explorerSidebarOpen;
+    /** @type {string | null | undefined} */
+    this.explorerSelectedFolder;
+    /** @type {Set<string> | undefined} */
+    this.librarySelection;
+    /** @type {boolean | undefined} */
+    this.librarySelectionMode;
+    /** @type {Record<string, PickerState> | undefined} */
+    this.libraryPickers;
+    /** @type {boolean | undefined} */
+    this.libraryOptionsOpen;
+    /** @type {boolean | undefined} */
+    this.libraryFiltersOpen;
+    /** @type {boolean | undefined} */
+    this.libraryViewOptionsOpen;
+    /** @type {string | null | undefined} */
+    this.libraryDialogReturnFocus;
+    /** @type {{ version: number, kind: string, token: string, ids: string[] } | null | undefined} */
+    this.libraryDrag;
+    /** @type {boolean | undefined} */
+    this.requestPromptOpen;
+    /** @type {string | undefined} */
+    this.requestPromptDraft;
+    // Folder tree and folder manager.
+    /** @type {Set<string> | undefined} */
+    this.folderExpanded;
+    /** @type {string | null | undefined} */
+    this.folderTreeFocused;
+    /** @type {string | undefined} */
+    this.folderTreeLocation;
+    /** @type {string | undefined} */
+    this.folderTreeQuery;
+    /** @type {number | undefined} */
+    this.folderTreeScrollTop;
+    /** @type {boolean | undefined} */
+    this.manageGroups;
+    /** @type {boolean | undefined} */
+    this.groupManagerCreate;
+    /** @type {string | null | undefined} */
+    this.groupManagerSelected;
+    /** @type {number | undefined} */
+    this.groupManagerPage;
+    /** @type {string | undefined} */
+    this.groupManagerQuery;
+    /** @type {string | null | undefined} */
+    this.groupDelete;
+    /** @type {string | undefined} */
+    this.groupCreateParent;
+    /** @type {string | undefined} */
+    this.groupCreateDraft;
+    /** @type {PickerState | undefined} */
+    this.groupCreatePicker;
+    /** @type {Record<string, string> | undefined} */
+    this.groupNameDrafts;
+    /** @type {Record<string, string> | undefined} */
+    this.groupParentDrafts;
+    /** @type {Record<string, PickerState> | undefined} */
+    this.groupParentPickers;
+    // Batch organization.
+    /** @type {boolean | undefined} */
+    this.batchOrganizationOpen;
+    /** @type {{ count: number, total: number } | null | undefined} */
+    this.batchProgress;
+    /** @type {string | undefined} */
+    this.batchGroup;
+    /** @type {PickerState | undefined} */
+    this.batchGroupPicker;
+    /** @type {string | undefined} */
+    this.batchTagsDraft;
     this.modeLayout = createModeLayout();
+    /** @type {WeakMap<ThemeDocument, Partial<Pick<Panel, "target" | "targetItem" | "pickedItem" | "state">>>} Target selection to restore with each undo entry. */
     this.scopeUndo = new WeakMap();
     this.draftGeneration = 0;
     this.draftWrite = Promise.resolve();
@@ -57,17 +282,12 @@ export class Panel {
     document.addEventListener(
       "click",
       (event) => {
-        const target =
-          event.target instanceof Element
-            ? event.target.closest(
-                'nav[data-app-navigation-rail="true"] button',
-              )
-            : null;
+        const target = nativeNavigationTarget(event.target);
         if (!target || target === this.entry) return;
         if (this.editing && this.dirty) {
           event.preventDefault();
           event.stopImmediatePropagation();
-          this.pendingNavigation = target;
+          this.pendingNavigation = /** @type {HTMLElement} */ (target);
           this.closePrompt = true;
           this.host.hidden = false;
           this.render();
@@ -158,6 +378,7 @@ export class Panel {
     this.preview();
     this.render();
   }
+  /** @param {string} target */
   selectTarget(target) {
     this.target = target;
     Object.assign(this, defaultTargetSelection(target, null));
@@ -207,6 +428,7 @@ export class Panel {
       target.click();
     } else this.openPage();
   }
+  /** @param {MouseEvent} event */
   contextMenu(event) {
     if (
       !this.editing ||
@@ -216,7 +438,7 @@ export class Panel {
       return;
     const node = event.target;
     if (!(node instanceof Node)) return;
-    const candidates = this.c.targets.filter((target) =>
+    const candidates = /** @type {NonNullable<import("./controller.js").Controller["targets"]>} */ (this.c.targets).filter((target) =>
       target.el.contains(node),
     );
     const target =
@@ -235,7 +457,7 @@ export class Panel {
     Object.assign(this, defaultTargetSelection(target.target, target.item));
     this.targetTitle = target.item
       ? (
-          target.el.getAttribute("aria-label") || target.el.textContent.trim()
+          target.el.getAttribute("aria-label") || (target.el.textContent ?? "").trim()
         ).slice(0, 80)
       : "";
     this.message = "";
@@ -247,15 +469,43 @@ export class Panel {
     this.host.hidden = false;
     this.render();
   }
-  notify(message) {
-    clearTimeout(this.noticeTimer);
-    this.message = message;
-    this.render();
-    this.noticeTimer = setTimeout(() => {
-      this.message = "";
-      if (!this.host.hidden) this.render();
-    }, 5000);
+  /**
+   * Status messages live in one toast outside the page. Showing or expiring a
+   * message must not rebuild the page: that dropped half-typed input and the
+   * caret, and a message rendered at the top was out of view on long pages.
+   */
+  /** @returns {string} */
+  get message() {
+    return this.currentMessage || "";
   }
+  /**
+   * Any new message, however it is set, is shown once by the next render.
+   * @param {string | null | undefined} value
+   */
+  set message(value) {
+    /** @type {string} */
+    this.currentMessage = value || "";
+    this.messagePending = !!value;
+  }
+  /** @param {string | null | undefined} message */
+  notify(message) {
+    this.currentMessage = message || "";
+    this.messagePending = false;
+    this.toast ??= Object.assign(h("output", { class: "panel-toast", role: "status" }), { hidden: true });
+    if (!this.toast.isConnected) this.shadow.append(this.toast);
+    clearTimeout(this.noticeTimer);
+    this.toast.textContent = message ?? null;
+    this.toast.hidden = !message;
+    if (message)
+      this.noticeTimer = setTimeout(() => {
+        /** @type {HTMLElement} */ (this.toast).hidden = true;
+        this.currentMessage = "";
+      }, 5000);
+  }
+  /**
+   * @param {() => unknown} fn
+   * @returns {() => Promise<void>}
+   */
   action(fn) {
     return async () => {
       if (this.busy || this.c.externalApplying) return;
@@ -263,32 +513,37 @@ export class Panel {
       try {
         await fn();
       } catch (e) {
-        this.message = e.message;
+        this.message = /** @type {Error} */ (e).message;
       }
       this.busy = false;
       this.render();
       if (this.c.decorationRefreshPending) this.c.schedule();
     };
   }
+  /**
+   * @param {string} label
+   * @param {() => unknown} fn
+   * @param {boolean} [disabled]
+   */
   button(label, fn, disabled = false) {
-    const e = h("button", {
+    const e = /** @type {HTMLButtonElement} */ (h("button", {
       type: "button",
       text: label,
       onclick: this.action(fn),
-    });
-    e.disabled = disabled || this.busy;
+    }));
+    e.disabled = disabled || !!this.busy;
     return e;
   }
   scope() {
     const row = h("div", { class: "scope-control" });
-    const select = h("select", { "aria-label": t("scope") });
+    const select = /** @type {HTMLSelectElement} */ (h("select", { "aria-label": t("scope") }));
     for (const [value, label] of [
       ["global", t("global")],
       ["project", t("project")],
       ["thread", t("thread")],
     ]) {
-      const opt = h("option", { value, text: label });
-      opt.disabled = value !== "global" && !this.c.adapter.context()[value];
+      const opt = /** @type {HTMLOptionElement} */ (h("option", { value, text: label }));
+      opt.disabled = value !== "global" && !this.c.adapter.context()[/** @type {"thread" | "project"} */ (value)];
       select.append(opt);
     }
     select.value = this.scopeKind || "global";
@@ -307,10 +562,18 @@ export class Panel {
   }
   scopeData() {
     const scope = this.scopeKind || "global";
-    return { scope, contextId: this.c.adapter.context()[scope] };
+    return { scope, contextId: this.c.adapter.context()[/** @type {"thread" | "project"} */ (scope)] };
   }
   async stopDraft() {
-    await this.drafts?.flush();
+    // Autosave is a recovery aid. A host that cannot store a draft must not
+    // block save, discard or navigation; the failure is reported instead.
+    try {
+      await this.drafts?.flush();
+      return true;
+    } catch (error) {
+      this.notify(/** @type {Error | undefined} */ (error)?.message || String(error));
+      return false;
+    }
   }
   async refreshDrafts() {
     try {
@@ -319,19 +582,20 @@ export class Panel {
       if (!this.host.hidden && this.session.view.kind === "page") this.render();
     } catch { /* Draft availability must not block the library. */ }
   }
+  /** @param {DraftRecord} record */
   async restoreDraft(record) {
-    this.drafts ??= new EditorDraftSession((op, data) => this.c.request(op, data), (error) => this.notify(error.message));
+    this.drafts ??= new EditorDraftSession((op, data) => this.c.request(op, data), (/** @type {Error} */ error) => this.notify(error.message));
     const restored = await this.drafts.restore(record);
     if (!this.c.summary.themes[record.id]) {
-      const document = structuredClone(restored.document);
+      const document = structuredClone(/** @type {ThemeDocument} */ (restored.document));
       document.manifest.id = "local." + crypto.randomUUID();
       await this.c.update("create", { document });
       await this.drafts.clear();
       await this.load(document.manifest.id);
     } else {
       this.selected = record.id;
-      this.doc = restored.document;
-      this.baseRevision = restored.baseRevision;
+      this.doc = /** @type {ThemeDocument} */ (restored.document);
+      this.baseRevision = /** @type {number} */ (restored.baseRevision);
       this.profile = restored.editor?.profile || this.doc.manifest.defaultProfile;
       this.history = [];
       this.redo = [];
@@ -342,7 +606,9 @@ export class Panel {
     await this.refreshDrafts();
     this.render();
   }
+  /** @param {string} id */
   async load(id) {
+    /** @type {number} */
     const generation = this.loadGeneration = (this.loadGeneration || 0) + 1;
     await this.stopDraft();
     const snapshot = await this.c.request("read-snapshot", { id });
@@ -356,6 +622,7 @@ export class Panel {
     this.profile = this.doc.manifest.defaultProfile;
     return true;
   }
+  /** @returns {ThemeDocument} */
   builtin() {
     const id = "local." + crypto.randomUUID();
     return {
@@ -378,6 +645,7 @@ export class Panel {
       assets: {},
     };
   }
+  /** @param {{ name: string, author: string, description?: string }} [metadata] */
   async create(metadata) {
     if (!metadata) {
       this.metadataMode = "create";
@@ -397,7 +665,7 @@ export class Panel {
   }
   async duplicate() {
     const doc = structuredClone(this.doc);
-    const metadata = this.c.summary.organization?.themes[this.selected];
+    const metadata = this.c.summary.organization?.themes[/** @type {string} */ (this.selected)];
     doc.manifest.id = "local." + crypto.randomUUID();
     doc.manifest.name += " " + t("duplicate");
     await this.c.update("create", {
@@ -406,6 +674,10 @@ export class Panel {
     });
     await this.load(doc.manifest.id);
   }
+  /**
+   * @param {() => void} fn
+   * @param {ChangeOptions} [options]
+   */
   change(fn, options = {}) {
     const previous = structuredClone(this.doc);
     try {
@@ -417,7 +689,7 @@ export class Panel {
       const profile = options.profile ?? this.profile;
       if (
         !item &&
-        ["sidebar.project-row", "sidebar.thread-row"].includes(target) &&
+        ["sidebar.project-row", "sidebar.thread-row"].includes(/** @type {string} */ (target)) &&
         options.clearAllExceptions === true
       ) {
         for (const rule of this.doc.localOverrides?.[profile] || [])
@@ -450,9 +722,9 @@ export class Panel {
     this.scheduleDraft();
   }
   scheduleDraft() {
-    this.drafts ??= new EditorDraftSession((op, data) => this.c.request(op, data), (error) => this.notify(error.message));
+    this.drafts ??= new EditorDraftSession((op, data) => this.c.request(op, data), (/** @type {Error} */ error) => this.notify(error.message));
     this.drafts.changed({
-      id: this.selected,
+      id: /** @type {string} */ (this.selected),
       baseRevision: this.baseRevision,
       document: structuredClone(this.doc),
       editor: { profile: this.profile },
@@ -482,6 +754,7 @@ export class Panel {
     await this.stopDraft();
     const generation = this.drafts?.generation;
     const document = structuredClone(this.doc);
+    /** @type {{ revision: number }} */
     const result = await this.c.update("save", {
       document,
       baseRevision: this.baseRevision,
@@ -491,7 +764,7 @@ export class Panel {
     this.dirty = !!this.drafts && this.drafts.generation !== generation;
     if (this.dirty) this.scheduleDraft();
     else try { await this.drafts?.clear(generation); }
-    catch (error) { this.notify(error.message); }
+    catch (error) { this.notify(/** @type {Error} */ (error).message); }
     this.message = t("panel.saved");
   }
   async apply() {
@@ -519,10 +792,11 @@ export class Panel {
     await this.stopDraft();
     await this.drafts?.clear();
     this.c.preview = null;
-    await this.load(this.selected);
+    await this.load(/** @type {string} */ (this.selected));
     this.c.render();
     this.message = t("panel.restored");
   }
+  /** @param {File} file */
   async importFile(file) {
     await uploadFile(this.c, file, "import");
     this.c.summary = await this.c.request("list");
@@ -582,8 +856,7 @@ export class Panel {
       "aria-label": this.editing ? t("panel.editorTitle") : text.title,
     });
     if (library) section.setAttribute("data-library-page", "");
-    if (this.message)
-      section.append(h("output", { role: "status", text: this.message }));
+    if (this.messagePending) this.notify(this.message);
     if (this.closePrompt) {
       section.append(
         h("p", { text: t("panel.dirty") }),
@@ -607,39 +880,52 @@ export class Panel {
       this.shadow.append(section);
       return;
     }
-    if (this.deleteConfirm) {
-      section.append(
-        h("p", {
-          text: t("panel.deletePrompt"),
-        }),
-        this.button(t("delete"), async () => {
-          await this.c.update("delete", {
-            id: this.deleteConfirm,
-            releaseBindings: true,
-          });
-          if (this.selected === this.deleteConfirm) {
-            this.selected = null;
-            this.doc = null;
-            this.detail = false;
-          }
-          this.deleteConfirm = null;
-        }),
-        this.button(t("panel.cancel"), () => (this.deleteConfirm = null)),
-      );
-    } else if (!this.editing) {
+    if (!this.editing) {
       if (this.downloadsOpen) backgroundDownloadsPage(this, section);
       else if (this.settingsOpen) settingsPage(this, section);
       else if (this.detail && this.doc) detailPage(this, section);
       else this.library(section);
     } else this.editor(section);
+    if (this.deleteConfirm) section.append(this.deleteDialog());
     this.shadow.append(section);
     if (library) section.scrollTop = scrollTop;
   }
+  /** @param {HTMLElement} section */
   library(section) {
     galleryPage(this, section);
   }
+  /** A modal over the page that names the theme, instead of replacing the page with one sentence. */
+  deleteDialog() {
+    const id = this.deleteConfirm;
+    const name = (id && this.c.summary.themes?.[id]?.name) || (this.selected === id ? this.doc?.manifest.name : "") || "";
+    const confirm = this.button(t("delete"), async () => {
+      await this.c.update("delete", { id, releaseBindings: true });
+      if (this.selected === id) {
+        this.selected = null;
+        this.doc = /** @type {ThemeDocument} */ (/** @type {unknown} */ (null));
+        this.detail = false;
+      }
+      this.deleteConfirm = null;
+    });
+    confirm.className = "danger-primary";
+    confirm.setAttribute("data-library-focus", "delete-confirm");
+    const cancel = this.button(t("panel.cancel"), () => (this.deleteConfirm = null));
+    cancel.setAttribute("data-library-focus", "delete-cancel");
+    return libraryDialog(this, {
+      key: "delete-theme",
+      title: name ? `${t("delete")}: ${name}` : t("delete"),
+      content: h("div", { class: "delete-dialog-body" }, [
+        h("p", { text: t("panel.deletePrompt") }),
+        h("div", { class: "row delete-dialog-actions" }, [cancel, confirm]),
+      ]),
+      // Safe default: Enter on an accidental open cancels.
+      initialFocus: "delete-cancel",
+      close: () => (this.deleteConfirm = null),
+    });
+  }
+  /** @returns {ThemeState} The editable state of the selected rule, created when missing. */
   rule() {
-    const profile = this.doc.theme.profiles.find((p) => p.id === this.profile);
+    const profile = /** @type {import("../core/contracts.ts").Profile} */ (this.doc.theme.profiles.find((p) => p.id === this.profile));
     let rules = profile.rules;
     if (this.targetItem) {
       this.doc.localOverrides ??= {};
@@ -662,8 +948,9 @@ export class Panel {
     }
     const state = this.state || "base";
     rule.states[state] ??= { style: {} };
-    return rule.states[state];
+    return /** @type {ThemeState} */ (rule.states[state]);
   }
+  /** @param {HTMLElement} section */
   editor(section) {
     editorContext(this, section);
   }

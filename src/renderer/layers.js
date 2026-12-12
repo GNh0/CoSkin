@@ -1,3 +1,5 @@
+// @ts-check
+import { rowRadius } from "./row-radius.js";
 import { keyframes } from "../core/engine.ts";
 import { MediaPlayer } from "./media.js";
 import { NativePaintScope } from "./native-paint.js";
@@ -6,10 +8,41 @@ import { TextPaint } from "./text-paint.js";
 import { blendColors, readableThemeColor } from "../core/theme-colors.js";
 import { containedBackgroundTop } from "./media-viewport.js";
 import { nativeIconFor, ThreadIconLayout } from "./thread-icon.js";
+import { defaultPaint } from "./profile-selectors.js";
+import { contentTopOf } from "./shell-geometry.js";
+/** @typedef {import("../core/contracts.ts").LayerName} LayerName */
+/** @typedef {import("../core/contracts.ts").Motion} Motion */
+/** @typedef {import("../core/contracts.ts").EventName} EventName */
+/** @typedef {import("../core/custom-effects.ts").RuntimeEffect} RuntimeEffect */
+/** @typedef {import("./adapter-paint.js").PaintSource} PaintSource */
+/** @typedef {import("./media.js").DecodedMedia} DecodedMedia */
+/** Resolved layer style; theme typography adds `cascade`. */
+/** @typedef {import("../core/contracts.ts").LayerStyle & { cascade?: boolean }} DecorationLayerStyle */
+/** @typedef {Partial<Record<LayerName, DecorationLayerStyle | null>>} DecorationStyle */
+/**
+ * A discovered paint target (see adapter.js DiscoveredTarget).
+ * @typedef {{
+ *   target: string,
+ *   el: Element,
+ *   item?: string | null,
+ *   paintSources?: (retained: Map<Element, PaintSource>) => PaintSource[],
+ * }} DecorationTarget
+ */
+/** @typedef {(path: string) => DecodedMedia | "" | null | undefined} DecorationAsset */
+/** Computed style read by property name (keyframe keys are camelCase CSS properties). */
+/** @typedef {Record<string, string>} StyleRecord */
+/**
+ * @param {string | null | undefined} color
+ * @param {number | null} [opacity]
+ */
 const rgba = (color, opacity = 1) => {
   const v = parseInt((color || "#000000").slice(1), 16);
   return `rgba(${v >> 16},${(v >> 8) & 255},${v & 255},${opacity})`;
 };
+/**
+ * @param {RuntimeEffect} effect
+ * @param {Element} element
+ */
 const animationFrames = (effect, element) => {
   const style = getComputedStyle(element);
   return keyframes(effect, {
@@ -17,27 +50,39 @@ const animationFrames = (effect, element) => {
     filter: style.filter,
   });
 };
+/**
+ * @param {{ target: string, el: Element }} target
+ * @param {(element: Element) => { borderRadius: string }} [computed]
+ */
 export const nativeRadiusFor = (target, computed = getComputedStyle) => {
   const surface =
     target.target === "composer.surface"
-      ? target.el.querySelector(
-          "[data-composer-surface-variant][data-composer-layout]",
-        ) || target.el
+      ? target.el.querySelector(defaultPaint.composerVariant) || target.el
       : target.el;
   return computed(surface).borderRadius;
 };
 // Decoration layers stay within the target paint box; native content and input remain intact.
 export class Decoration {
+  /**
+   * @param {DecorationTarget} target
+   * @param {DecorationAsset} asset
+   */
   constructor(target, asset) {
     this.target = target;
     // Native overflow clips paint; viewport visibility never writes DOM hidden attributes.
     this.hidden = false;
     this.asset = asset;
-    this.layers = {};
+    /** Every layer is created below. */
+    this.layers = /** @type {Record<LayerName, HTMLDivElement>} */ ({});
+    /** @type {Animation[]} */
     this.animations = [];
     this.restore = [];
+    /** @type {Map<LayerName, MediaPlayer>} */
     this.players = new Map();
+    /** @type {Element[]} */
     this.clipAncestors = [];
+    /** @type {ReturnType<typeof setTimeout> | undefined} Set by DecorationManager while closing. */
+    this.closingTimer; // Declaration only.
     for (
       let ancestor = target.el.parentElement;
       ancestor;
@@ -48,11 +93,12 @@ export class Decoration {
         this.clipAncestors.push(ancestor);
     }
     this.nativeRadius = nativeRadiusFor(target);
-    this.originalPosition = target.el.style.position;
-    this.originalIsolation = target.el.style.isolation;
+    // Paint targets are HTML elements; DecorationTarget keeps the adapter's Element type.
+    this.originalPosition = /** @type {HTMLElement} */ (target.el).style.position;
+    this.originalIsolation = /** @type {HTMLElement} */ (target.el).style.isolation;
     if (getComputedStyle(target.el).position === "static")
-      target.el.style.position = "relative";
-    target.el.style.isolation = "isolate";
+      /** @type {HTMLElement} */ (target.el).style.position = "relative";
+    /** @type {HTMLElement} */ (target.el).style.isolation = "isolate";
     this.root = document.createElement("div");
     this.root.dataset.coskinDecoration = "";
     Object.assign(this.root.style, {
@@ -64,7 +110,7 @@ export class Decoration {
       borderRadius: getComputedStyle(target.el).borderRadius,
     });
     target.el.prepend(this.root);
-    for (const name of ["background", "decoration", "border", "icon", "text"]) {
+    for (const name of /** @type {LayerName[]} */ (["background", "decoration", "border", "icon", "text"])) {
       const el = document.createElement("div");
       el.dataset.coskinLayer = name;
       Object.assign(el.style, {
@@ -82,13 +128,16 @@ export class Decoration {
     this.pseudoPaint = new NativePseudoPaint(
       target.el.ownerDocument || document,
     );
+    /** @type {Map<Element, PaintSource>} */
     this.paintSources = new Map();
+    /** @type {PaintSource[]} */
     this.paintSurfaces = [];
     if (target.target === "summary.surface") {
       this.summaryStyles = document.createElement("style");
       this.summaryStyles.dataset.coskinUi = "";
       this.summaryStyles.textContent =
-        '[data-summary-panel-variant="summary"][data-coskin-summary-paint] header::before { background-color:var(--coskin-summary-header-paint)!important; background-image:none!important; }';
+        defaultPaint.summaryPanel +
+        "[data-coskin-summary-paint] header::before { background-color:var(--coskin-summary-header-paint)!important; background-image:none!important; }";
       target.el.append(this.summaryStyles);
     }
     this.updatePaintSurfaces();
@@ -130,7 +179,7 @@ export class Decoration {
         if (clearBorder)
           this.paintScope.set(element, "border-color", "transparent");
         if (clearShadow) this.paintScope.set(element, "box-shadow", "none");
-        if (chromeHeader) this.paintChromeText(element);
+        if (chromeHeader || source.chromeText) this.paintChromeText(element);
         if (summaryHeader)
           this.paintScope.set(element, "--coskin-summary-header-paint", paint);
         if (fileTree) {
@@ -144,6 +193,7 @@ export class Decoration {
     this.paintSurfaces = [...this.paintSources.values()];
     this.pseudoPaint?.sync(this.style?.background ? this.paintSurfaces : []);
   }
+  /** @param {Element} element */
   paintChromeText(element) {
     const background = this.style?.background?.color || "#17191f";
     const color = readableThemeColor(this.style?.border?.color || "#ffffff", [
@@ -154,13 +204,15 @@ export class Decoration {
     this.paintScope.set(element, "--coskin-font-color", color);
     this.paintScope.set(element, "--coskin-font-shadow", "none");
   }
+  /** @param {DecorationStyle | null} [style] */
   set(style = {}) {
+    /** @type {DecorationStyle} */
     const nextStyle = style || {};
     const fingerprint = JSON.stringify(nextStyle);
     const resolvedMedia = new Map(
-      Object.entries(nextStyle)
+      /** @type {[LayerName, DecorationLayerStyle | null | undefined][]} */ (Object.entries(nextStyle))
         .filter(([, value]) => value?.image)
-        .map(([name, value]) => [name, this.asset(value.image)]),
+        .map(([name, value]) => [name, this.asset(/** @type {string} */ (value?.image))]),
     );
     const mediaUnchanged = [...resolvedMedia].every(([name, media]) =>
       media ? this.players.get(name)?.media === media : !this.players.has(name),
@@ -172,11 +224,13 @@ export class Decoration {
       (!!nextStyle.icon?.image &&
         this.players.get("icon")?.media !== resolvedMedia.get("icon")) ||
       !!this.target.paintSources;
+    /** @type {string | undefined} */
     this.styleFingerprint = fingerprint;
+    /** @type {DecorationStyle | undefined} */
     this.style = nextStyle;
     if (this.summaryStyles && this.style.background)
       this.target.el.setAttribute("data-coskin-summary-paint", "");
-    for (const [name, el] of Object.entries(this.layers)) {
+    for (const [name, el] of /** @type {[LayerName, HTMLDivElement][]} */ (Object.entries(this.layers))) {
       // The unchanged icon already occupies its native glyph's paint box.
       // Resetting its inset here without positioning it again stretches its
       // canvas over the entire row when only another layer changes.
@@ -187,7 +241,7 @@ export class Decoration {
         inset: "0",
         pointerEvents: "none",
       });
-      const v = this.style[name];
+      const v = nextStyle[name];
       el.style.display = v ? "" : "none";
       const existing = this.players.get(name);
       if (!v) {
@@ -198,7 +252,7 @@ export class Decoration {
       if (v.image) {
         const media = resolvedMedia.get(name);
         if (existing?.media === media && media) {
-          existing.updateAppearance(
+          /** @type {MediaPlayer} */ (existing).updateAppearance(
             v.fit || "cover",
             v.position || { x: 0.5, y: 0.5 },
           );
@@ -224,21 +278,18 @@ export class Decoration {
       if (name === "background") {
         el.style.backgroundColor = rgba(v.color, 1);
         el.style.opacity = String(v.opacity ?? 1);
-        el.style.filter = v.blurPx > 0 ? `blur(${v.blurPx}px)` : "none";
+        el.style.filter = /** @type {number} */ (v.blurPx) > 0 ? `blur(${v.blurPx}px)` : "none";
         if (
           this.target.target === "app.background" &&
           this.players.get(name)?.media
         ) {
-          const railTop =
-            document
-              .querySelector('nav[data-app-navigation-rail="true"]')
-              ?.getBoundingClientRect().top ?? 0;
-          el.style.clipPath = `inset(${Math.max(0, Math.min(80, railTop))}px 0 0 0)`;
+          const contentTop = contentTopOf(document);
+          el.style.clipPath = `inset(${Math.max(0, Math.min(80, contentTop))}px 0 0 0)`;
         }
         if (
           this.target.target === "sidebar.surface" &&
           !v.image &&
-          v.blurPx > 0
+          /** @type {number} */ (v.blurPx) > 0
         ) {
           el.style.backgroundColor = rgba(v.color, v.opacity ?? 1);
           el.style.opacity = "1";
@@ -275,7 +326,8 @@ export class Decoration {
                 : "transparent",
               "important",
             );
-          if (surface.chromeHeader) this.paintChromeText(surface.element);
+          if (surface.chromeHeader || surface.chromeText)
+            this.paintChromeText(surface.element);
           if (surface.summaryHeader)
             this.paintScope.set(
               surface.element,
@@ -306,14 +358,18 @@ export class Decoration {
           ["app.background", "main.surface"].includes(this.target.target) ||
           this.style.border?.radiusPx == null
             ? this.nativeRadius
-            : `${this.style.border.radiusPx}px`;
+            : rowRadius(
+                this.target.target,
+                this.style.border.radiusPx,
+                this.nativeRadius,
+              );
       } else if (name === "border") {
         el.style.border = `${v.widthPx || 1}px solid ${rgba(v.color, v.opacity)}`;
         el.style.borderRadius = ["app.background", "main.surface"].includes(
           this.target.target,
         )
           ? this.nativeRadius
-          : `${v.radiusPx || 0}px`;
+          : rowRadius(this.target.target, v.radiusPx || 0, this.nativeRadius);
         if (v.glow)
           el.style.boxShadow = `0 0 ${v.glow}px ${rgba(v.color, v.opacity)}`;
       } else if (name === "icon") {
@@ -414,7 +470,22 @@ export class Decoration {
     if (this.hidden) this.cancel();
     return wasHidden !== this.hidden;
   }
+  /**
+   * @param {Motion | null | undefined} motion
+   * @param {EventName} event
+   * @param {boolean} reduce
+   * @param {Map<string, Record<string, string>>} [continuation] computed values a
+   *   replaced ghost layer had, so the enter effect starts where the exit left off
+   */
   play(motion, event, reduce, continuation = new Map()) {
+    // Clicks bubble to every containing decoration (app.background holds them
+    // all). A click with no click effects must not cancel a running idle loop.
+    if (
+      event === "click" &&
+      !reduce &&
+      !(motion?.mode === "effects" && motion.events?.click?.length)
+    )
+      return;
     this.cancel();
     if (
       reduce ||
@@ -440,7 +511,8 @@ export class Decoration {
         this.ownAnimation(a);
       }
     }
-    if (event === "enter" && motion.events?.idle?.length) {
+    // Idle resumes after enter, and after a click effect replaced it.
+    if ((event === "enter" || event === "click") && motion.events?.idle?.length) {
       const generation = this.animationGeneration;
       Promise.allSettled(
         this.animations.map((animation) => animation.finished),
@@ -451,7 +523,7 @@ export class Decoration {
           document.hidden
         )
           return;
-        for (const effect of motion.events.idle) {
+        for (const effect of /** @type {RuntimeEffect[]} */ (motion?.events?.idle)) {
           for (const layer of this.effectTargets(effect)) {
             const animation = layer.animate(animationFrames(effect, layer), {
               duration: effect.durationMs,
@@ -467,6 +539,10 @@ export class Decoration {
       });
     }
   }
+  /**
+   * @param {RuntimeEffect} effect
+   * @returns {Element[]}
+   */
   effectTargets(effect) {
     if (effect.layer === "text") {
       return [...this.target.el.querySelectorAll("span,p,strong,em")].filter(
@@ -483,7 +559,7 @@ export class Decoration {
       return [this.icon];
     if (layer.style.display === "none") return [];
     if (effect.effect === "gradient.move") {
-      let gradient = layer.querySelector("[data-coskin-gradient]");
+      let gradient = /** @type {HTMLElement | null} */ (layer.querySelector("[data-coskin-gradient]"));
       if (!gradient) {
         gradient = document.createElement("div");
         gradient.dataset.coskinGradient = "";
@@ -491,7 +567,7 @@ export class Decoration {
           position: "absolute",
           inset: "0",
           pointerEvents: "none",
-          backgroundImage: `linear-gradient(110deg,transparent,${rgba(this.style[effect.layer]?.color || "#ffffff", 0.3)},transparent)`,
+          backgroundImage: `linear-gradient(110deg,transparent,${rgba(/** @type {DecorationStyle} */ (this.style)[effect.layer]?.color || "#ffffff", 0.3)},transparent)`,
           backgroundSize: "200% 100%",
         });
         layer.append(gradient);
@@ -500,16 +576,26 @@ export class Decoration {
     }
     return [layer];
   }
+  /**
+   * @param {DecorationStyle | null | undefined} style
+   * @param {Motion | null | undefined} motion
+   * @param {Motion | null | undefined} previous
+   * @param {boolean} reduce
+   */
   transition(style, motion, previous, reduce) {
+    // merge() resolves `style: null` (clear inherited style) to null; that is
+    // "no layers", not an error.
+    style ||= {};
     let exitDuration = 0;
+    /** @type {Map<string, Record<string, string>>} */
     const continuation = new Map();
     if (this.ghost && !reduce && motion?.mode === "effects")
       for (const effect of motion.events?.enter || []) {
-        const element = this.ghost.querySelector(
+        const element = /** @type {HTMLElement | null} */ (this.ghost.querySelector(
           `[data-coskin-layer="${effect.layer}"]`,
-        );
+        ));
         if (!element || element.style.display === "none") continue;
-        const computed = getComputedStyle(element);
+        const computed = /** @type {StyleRecord} */ (/** @type {unknown} */ (getComputedStyle(element)));
         const properties = [
           ...new Set(
             animationFrames(effect, element).flatMap((frame) =>
@@ -524,9 +610,9 @@ export class Decoration {
           ),
         );
       }
-    const paintedLayers = Object.entries(this.style || {}).filter(
+    const paintedLayers = /** @type {[LayerName, DecorationLayerStyle][]} */ (Object.entries(this.style || {}).filter(
       ([, value]) => value && (value.image || value.color),
-    );
+    ));
     const samePaint =
       JSON.stringify(this.style) === JSON.stringify(style) ||
       (paintedLayers.length > 0 &&
@@ -539,6 +625,7 @@ export class Decoration {
               : next.color === previous.color)
           );
         }));
+    /** @type {{ element: Element, effect: RuntimeEffect, properties: string[], from: Record<string, string> }[]} */
     const returnFrames = [];
     if (
       !reduce &&
@@ -548,7 +635,7 @@ export class Decoration {
     )
       for (const effect of previous.events?.exit || [])
         for (const element of this.effectTargets(effect)) {
-          const computed = getComputedStyle(element);
+          const computed = /** @type {StyleRecord} */ (/** @type {unknown} */ (getComputedStyle(element)));
           const properties = [
             ...new Set(
               animationFrames(effect, element).flatMap((frame) =>
@@ -565,6 +652,7 @@ export class Decoration {
             ),
           });
         }
+    /** @type {HTMLDivElement | null} */
     let ghost = null;
     if (
       !reduce &&
@@ -572,22 +660,22 @@ export class Decoration {
       previous?.mode === "effects" &&
       (previous.events?.exit || []).length
     ) {
-      ghost = this.root.cloneNode(true);
+      ghost = /** @type {HTMLDivElement} */ (this.root.cloneNode(true));
       const sourceCanvases = this.root.querySelectorAll("canvas");
       ghost.querySelectorAll("canvas").forEach((canvas, index) => {
         const player = [...this.players.values()].find(
           (player) => player.canvas === sourceCanvases[index],
         );
         if (player) player.snapshot(canvas);
-        else canvas.getContext("2d").drawImage(sourceCanvases[index], 0, 0);
+        else /** @type {CanvasRenderingContext2D} */ (canvas.getContext("2d")).drawImage(sourceCanvases[index], 0, 0);
       });
       for (const video of ghost.querySelectorAll("video")) video.remove();
       ghost.removeAttribute("data-coskin-decoration");
       ghost.dataset.coskinTransition = "";
       const originals = [...this.root.children];
-      [...ghost.children].forEach((copy, index) => {
+      [.../** @type {HTMLCollectionOf<HTMLElement>} */ (ghost.children)].forEach((copy, index) => {
         const computed = getComputedStyle(originals[index]);
-        for (const property of ["clipPath", "transform", "opacity", "filter"])
+        for (const property of /** @type {const} */ (["clipPath", "transform", "opacity", "filter"]))
           copy.style[property] = computed[property];
       });
     }
@@ -595,7 +683,7 @@ export class Decoration {
     this.set(style);
     this.play(motion, "enter", reduce, continuation);
     for (const { element, effect, properties, from } of returnFrames) {
-      const computed = getComputedStyle(element);
+      const computed = /** @type {StyleRecord} */ (/** @type {unknown} */ (getComputedStyle(element)));
       const to = Object.fromEntries(
         properties.map((property) => [property, computed[property]]),
       );
@@ -611,32 +699,35 @@ export class Decoration {
       this.root.after(ghost);
       this.ghost = ghost;
       let duration = 0;
-      for (const effect of previous.events.exit) {
-        const layer = ghost.querySelector(
+      for (const effect of /** @type {RuntimeEffect[]} */ (previous?.events?.exit)) {
+        const layer = /** @type {HTMLElement | null} */ (ghost.querySelector(
           `[data-coskin-layer="${effect.layer}"]`,
-        );
+        ));
         if (!layer || layer.style.display === "none") continue;
         const animation = layer.animate(animationFrames(effect, layer), {
           duration: effect.durationMs,
           delay: effect.delayMs,
           easing: effect.easing,
-          iterations: effect.iterations,
+          iterations: /** @type {number} */ (effect.iterations),
           fill: "forwards",
         });
         this.ownAnimation(animation);
         duration = Math.max(
           duration,
-          effect.delayMs + effect.durationMs * effect.iterations,
+          // Exit effects are finite (infinite iterations are idle-only).
+          effect.delayMs + effect.durationMs * /** @type {number} */ (effect.iterations),
         );
       }
+      /** @type {ReturnType<typeof setTimeout> | undefined} */
       this.ghostTimer = setTimeout(() => {
-        ghost.remove();
+        /** @type {HTMLDivElement} */ (ghost).remove();
         if (this.ghost === ghost) this.ghost = null;
       }, duration);
       exitDuration = duration;
     }
     return exitDuration;
   }
+  /** @param {Animation} animation */
   ownAnimation(animation) {
     this.animations.push(animation);
     if (this.scrollPaused) {
@@ -651,21 +742,31 @@ export class Decoration {
     this.scrollAnimations?.clear();
     clearTimeout(this.ghostTimer);
     this.ghost?.remove();
+    /** @type {HTMLDivElement | null | undefined} */
     this.ghost = null;
   }
+  /** @param {boolean | undefined} play */
   setPlaying(play) {
+    /** @type {boolean | undefined} */
     this.playRequested = play;
     for (const [layer, player] of this.players) {
       player.setVisible(!this.hidden && !document.hidden && !this.suspended);
-      player.setPlaying(play && this.style[layer]?.imagePlayback !== "poster");
+      player.setPlaying(play && /** @type {DecorationStyle} */ (this.style)[layer]?.imagePlayback !== "poster");
     }
   }
+  /** @param {boolean} value */
   setSuspended(value) {
+    /** @type {boolean | undefined} */
     this.suspended = value;
     this.setPlaying(this.playRequested);
   }
+  /**
+   * @param {boolean} value
+   * @param {boolean} [pauseMedia]
+   */
   setScrollPaused(value, pauseMedia = value) {
     if (this.scrollPaused !== value) {
+      /** @type {boolean | undefined} */
       this.scrollPaused = value;
       if (value) {
         this.scrollAnimations = new Set(
@@ -686,6 +787,7 @@ export class Decoration {
       }
     }
     if (this.scrollMediaPaused !== pauseMedia) {
+      /** @type {boolean | undefined} */
       this.scrollMediaPaused = pauseMedia;
       for (const player of this.players.values()) player.pause(pauseMedia);
     }
@@ -699,6 +801,7 @@ export class Decoration {
   }
   restoreText() {
     this.textPaint?.dispose();
+    /** @type {TextPaint | null | undefined} */
     this.textPaint = null;
   }
   restoreBackground() {
@@ -710,6 +813,7 @@ export class Decoration {
     }
     this.paintScope.release(this.target.el);
   }
+  /** @param {PaintSource} surface */
   restorePaintSurface(surface) {
     this.paintScope.release(surface.element);
   }
@@ -726,8 +830,9 @@ export class Decoration {
     this.summaryStyles?.remove();
     if (this.summaryStyles)
       this.target.el.removeAttribute("data-coskin-summary-paint");
+    this.root.dataset.coskinDisposed = ""; // Our own removal: no re-render needed.
     this.root.remove();
-    this.target.el.style.position = this.originalPosition;
-    this.target.el.style.isolation = this.originalIsolation;
+    /** @type {HTMLElement} */ (this.target.el).style.position = this.originalPosition;
+    /** @type {HTMLElement} */ (this.target.el).style.isolation = this.originalIsolation;
   }
 }

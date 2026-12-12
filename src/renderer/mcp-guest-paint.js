@@ -1,3 +1,6 @@
+// @ts-check
+import { defaultPaint } from "./profile-selectors.js";
+
 // Code-owned reading paint; themes cannot supply guest selectors or scripts.
 export const MCP_APP_READING_PAINT = Object.freeze({
   rgb: [12, 18, 28],
@@ -7,8 +10,37 @@ export const MCP_APP_READING_PAINT = Object.freeze({
   tertiary: "#f2f6fc",
 });
 
+// The original app's page-shell markers inside the guest, from the app
+// profile. They are passed as data; the guest program itself is fixed.
+export const MCP_GUEST_MARKERS = Object.freeze({
+  shell: defaultPaint.mcpGuestShell,
+  clear: defaultPaint.mcpGuestClear,
+  protect: defaultPaint.mcpGuestProtect,
+  frame: defaultPaint.mcpGuestFrame,
+});
+
+/** @typedef {{ value: string, priority: string }} StyleValue */
+/**
+ * @typedef {object} GuestDocumentEntry
+ * @property {MutationObserver} observer
+ * @property {Map<HTMLElement, Map<string, { original: StyleValue, applied: StyleValue }>>} paint
+ * @property {Set<HTMLElement>} clear
+ * @property {boolean} qualified
+ */
+/**
+ * @typedef {object} GuestPaintOptions
+ * @property {string} owner
+ * @property {boolean} active
+ * @property {typeof MCP_APP_READING_PAINT} reading
+ * @property {typeof MCP_GUEST_MARKERS} markers
+ */
+
 // Serialized into a verified native MCP guest. Keep the function self-contained.
-function paintNativeMcpGuest({ owner, active, reading }) {
+/**
+ * @param {GuestPaintOptions} options
+ * @returns {{ paintedDocuments: number, opaqueSurfaces: number }}
+ */
+function paintNativeMcpGuest({ owner, active, reading, markers }) {
   if (
     window.location.protocol !== "codex-sandbox:" ||
     !/^mcp-app-[a-f0-9]+\.web-sandbox\.oaiusercontent\.com$/.test(
@@ -28,22 +60,31 @@ function paintNativeMcpGuest({ owner, active, reading }) {
     return previous.diagnostics();
   }
   previous?.dispose();
+  /** @type {Map<Document, GuestDocumentEntry>} */
   const documents = new Map(),
+    /** @type {Map<HTMLIFrameElement, () => void>} */
     frames = new Map(),
+    /** @type {WeakMap<Document, CSSStyleDeclaration>} */
     parsers = new WeakMap();
   const protectedSelector =
-    '[hidden],[aria-hidden="true"],[role="dialog"],[role="menu"],[role="tooltip"],[data-message-id],[data-message-author-role],article,pre,canvas,video,input,textarea,[contenteditable="true"],.monaco-editor,.cm-editor';
+    '[hidden],[aria-hidden="true"],[role="dialog"],[role="menu"],[role="tooltip"],article,pre,canvas,video,input,textarea,[contenteditable="true"],.monaco-editor,.cm-editor,' +
+    markers.protect;
+  /** @type {number | null} */
   let pending = null,
     disposed = false;
+  /** @type {(el: HTMLElement, name: string) => StyleValue} */
   const read = (el, name) => ({
     value: el.style.getPropertyValue(name),
     priority: el.style.getPropertyPriority(name),
   });
+  /** @type {(a: StyleValue, b: StyleValue) => boolean} */
   const equal = (a, b) => a.value === b.value && a.priority === b.priority;
+  /** @type {(el: HTMLElement, name: string, value: StyleValue) => void} */
   const write = (el, name, value) => {
     if (value.value) el.style.setProperty(name, value.value, value.priority);
     else el.style.removeProperty(name);
   };
+  /** @type {(entry: GuestDocumentEntry, el: HTMLElement) => void} */
   const release = (entry, el) => {
     const properties = entry.paint.get(el);
     if (!properties) return;
@@ -53,6 +94,7 @@ function paintNativeMcpGuest({ owner, active, reading }) {
     }
     entry.paint.delete(el);
   };
+  /** @type {(entry: GuestDocumentEntry, el: HTMLElement, name: string, value: string) => void} */
   const set = (entry, el, name, value) => {
     let properties = entry.paint.get(el);
     if (!properties) entry.paint.set(el, (properties = new Map()));
@@ -78,6 +120,7 @@ function paintNativeMcpGuest({ owner, active, reading }) {
       property.applied = read(el, name);
     }
   };
+  /** @type {(el: Element, width: number, height: number) => boolean} */
   const fullArea = (el, width, height) => {
     const rect = el.getBoundingClientRect();
     return (
@@ -96,10 +139,11 @@ function paintNativeMcpGuest({ owner, active, reading }) {
       if (!disposed) refresh();
     });
   };
+  /** @param {Document} doc */
   const syncDocument = (doc) => {
     let entry = documents.get(doc);
     if (!entry) {
-      const observer = new doc.defaultView.MutationObserver((records) => {
+      const observer = new (/** @type {Window & typeof globalThis} */ (doc.defaultView).MutationObserver)((records) => {
         const root = doc.getElementById("root");
         const width = doc.documentElement.clientWidth;
         const height = doc.documentElement.clientHeight;
@@ -107,11 +151,11 @@ function paintNativeMcpGuest({ owner, active, reading }) {
           records.some(
             ({ target }) =>
               target.nodeType === 1 &&
-              !target.closest(protectedSelector) &&
+              !(/** @type {Element} */ (target)).closest(protectedSelector) &&
               (target === doc.documentElement ||
                 target === doc.body ||
                 target === root ||
-                fullArea(target, width, height)),
+                fullArea(/** @type {Element} */ (target), width, height)),
           )
         )
           schedule();
@@ -136,16 +180,13 @@ function paintNativeMcpGuest({ owner, active, reading }) {
     // These are the original app's page shell markers, not generic app cards.
     const native =
       root?.tagName === "DIV" &&
-      !!root.querySelector(
-        '[class*="_MainContentSurface_"],[class~="@container/app-shell-detail-panel"],[data-app-shell-main-surface]',
-      );
+      !!root.querySelector(markers.shell);
     entry.qualified = !!(native && width >= 180 && height >= 180);
+    /** @type {Set<HTMLElement>} */
     const clear = new Set();
     if (entry.qualified) {
       for (const el of [doc.body, root]) if (el) clear.add(el);
-      for (const el of root.querySelectorAll(
-        'div[class~="bg-surface"],section[class~="bg-surface"],main[class*="_MainContentSurface_"],[data-app-shell-main-surface],[class~="@container/app-shell-detail-panel"]',
-      )) {
+      for (const el of /** @type {NodeListOf<HTMLElement>} */ (/** @type {HTMLElement} */ (root).querySelectorAll(markers.clear))) {
         if (!el.closest(protectedSelector) && fullArea(el, width, height))
           clear.add(el);
       }
@@ -179,7 +220,7 @@ function paintNativeMcpGuest({ owner, active, reading }) {
   };
   const refresh = () => {
     const live = new Set([document]);
-    for (const frame of [...document.querySelectorAll("iframe#root")].slice(
+    for (const frame of /** @type {HTMLIFrameElement[]} */ ([...document.querySelectorAll(markers.frame)]).slice(
       0,
       2,
     )) {
@@ -216,7 +257,7 @@ function paintNativeMcpGuest({ owner, active, reading }) {
       for (const [doc, entry] of documents) {
         if (entry.qualified) paintedDocuments++;
         for (const el of entry.clear) {
-          const color = doc.defaultView.getComputedStyle(el).backgroundColor;
+          const color = /** @type {Window} */ (doc.defaultView).getComputedStyle(el).backgroundColor;
           if (
             color !== "transparent" &&
             !/^rgba\([^)]*,\s*0(?:\.0+)?\)$/.test(color)
@@ -251,6 +292,10 @@ function paintNativeMcpGuest({ owner, active, reading }) {
   return state.diagnostics();
 }
 
+/**
+ * @param {string} owner
+ * @param {boolean} active
+ */
 export function mcpGuestPaintProgram(owner, active) {
   return (
     "(" +
@@ -260,6 +305,7 @@ export function mcpGuestPaintProgram(owner, active) {
       owner,
       active,
       reading: MCP_APP_READING_PAINT,
+      markers: MCP_GUEST_MARKERS,
     }) +
     ")"
   );

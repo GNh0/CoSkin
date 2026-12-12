@@ -1,0 +1,81 @@
+{
+  "app": "openai.codex.desktop",
+  "version": "26.1209.1",
+  "note": "Hand-trimmed structure of a Codex 26.1209 chat window (sidebar column without the legacy icon rail, ChatGPT project conversation row, split main panes with a hidden cached tab, composer, summary panel, closed hover dialog). Only the hooks CoSkin reads are kept; data-fixture-id is test-only.",
+  "viewport": [1522, 927],
+  "body": [
+    ["div", { "id": "root", "$rect": [0, 0, 1522, 927], "data-fixture-id": "root" },
+      ["header", { "data-app-shell-titlebar": "true", "class": "h-toolbar draggable", "$rect": [0, 0, 1522, 40] }],
+      ["div", { "data-app-shell-workspace-row": "true", "$rect": [0, 40, 1522, 887], "data-fixture-id": "workspace" },
+        ["div", { "class": "sidebar-column", "$rect": [0, 40, 260, 887], "data-fixture-id": "sidebar-column" },
+          ["aside", { "data-app-shell-left-panel-appearance": "default", "class": "_Sidebar_k3j9a_1", "$rect": [0, 40, 260, 887], "data-fixture-id": "sidebar" },
+            ["nav", { "aria-label": "Sidebar", "$rect": [0, 40, 260, 887], "data-fixture-id": "sidebar-nav" },
+              ["div", { "class": "sidebar-header", "$rect": [8, 44, 244, 32] },
+                ["span", "Codex"],
+                ["div", { "class": "header-buttons", "$rect": [180, 46, 72, 28], "data-fixture-id": "header-buttons" },
+                  ["button", { "aria-label": "New chat", "$rect": [180, 46, 28, 28], "data-fixture-id": "new-chat" }, ["svg"]],
+                  ["button", { "aria-label": "Search", "class": "icon-button size-7", "$rect": [216, 46, 28, 28], "data-fixture-id": "search" }, ["svg"]]
+                ]
+              ],
+              ["div", { "data-sidebar-nav-list": "", "$rect": [8, 84, 244, 128], "data-fixture-id": "nav-list" },
+                ["button", { "data-sidebar-destination": "builtin:home", "$rect": [8, 84, 244, 30], "data-fixture-id": "dest-home" }, ["svg"], "Home"],
+                ["button", { "data-sidebar-destination": "builtin:automations", "$rect": [8, 116, 244, 30], "data-fixture-id": "dest-automations" }, ["svg"], "Automations"],
+                ["button", { "data-sidebar-destination": "builtin:customize", "$rect": [8, 148, 244, 30], "data-fixture-id": "dest-customize" }, ["svg"], "Plugins"],
+                ["div", { "role": "menu", "hidden": "" },
+                  ["div", { "role": "menuitem", "data-sidebar-destination": "builtin:skills", "$rect": [0, 0, 0, 0] }, "Skills"]
+                ]
+              ],
+              ["div", { "class": "threads", "$rect": [8, 220, 244, 400] },
+                ["div", { "class": "project-title", "$rect": [8, 220, 244, 30] }, "CustomCodex"],
+                ["div", { "data-app-action-sidebar-project-list-id": "proj-coskin", "$rect": [8, 250, 244, 120] },
+                  ["div", { "data-app-action-sidebar-thread-row": "", "data-app-action-sidebar-thread-id": "local:01a0", "data-app-action-sidebar-thread-active": "true", "data-app-action-sidebar-thread-selected": "true", "$rect": [8, 250, 244, 30], "data-fixture-id": "thread-active" },
+                    ["button", { "data-interactive-row-button": "", "$rect": [8, 250, 200, 30] }, "Fix the build"],
+                    ["button", { "aria-label": "Pin", "$rect": [212, 254, 20, 20] }, ["svg"]]
+                  ],
+                  ["div", { "data-app-action-sidebar-thread-row": "", "data-app-action-sidebar-thread-id": "local:01a1", "$rect": [8, 282, 244, 30], "data-fixture-id": "thread-second" },
+                    ["button", { "data-interactive-row-button": "", "$rect": [8, 282, 200, 30] }, "Write tests"]
+                  ],
+                  ["div", { "data-app-action-sidebar-thread-row": "", "$rect": [8, 314, 244, 30], "data-fixture-id": "thread-no-id" }, "Draft"]
+                ],
+                ["div", { "data-sidebar-archive-chatgpt-id": "6a0b1fdb-8088", "role": "group", "$rect": [8, 380, 244, 30], "data-fixture-id": "chatgpt-row" },
+                  ["button", { "data-interactive-row-button": "", "$rect": [8, 380, 244, 30] }, "Trip plan"]
+                ]
+              ]
+            ]
+          ]
+        ],
+        ["main", { "data-app-shell-main-surface": "default", "data-app-shell-focus-area": "main", "$rect": [260, 40, 900, 887], "data-fixture-id": "main" },
+          ["div", { "data-app-shell-fade": "true", "$rect": [260, 40, 900, 60] }],
+          ["div", { "data-app-action-timeline-scroll": "", "$rect": [260, 100, 900, 827] },
+            ["div", { "class": "messaging-root", "$rect": [300, 120, 820, 500] },
+              ["div", { "data-message-author-role": "user", "$rect": [600, 140, 500, 60] }, "Hello"]
+            ],
+            ["div", { "data-thread-scroll-footer": "true", "$rect": [260, 780, 900, 147], "$style": { "position": "absolute", "pointerEvents": "none" } },
+              ["div", { "data-pip-obstacle": "thread-footer", "$rect": [365, 800, 690, 120] },
+                ["div", { "data-codex-composer-root": "", "$rect": [365, 800, 690, 120], "data-fixture-id": "composer-root" },
+                  ["form", { "class": "composer-form", "$rect": [365, 805, 690, 114], "data-fixture-id": "composer-form" },
+                    ["div", { "data-composer-surface-variant": "default", "data-composer-layout": "compact", "class": "_Composer_q81bz_4", "$rect": [365, 809, 678, 114], "data-fixture-id": "composer-surface" },
+                      ["div", { "contenteditable": "true", "data-codex-composer": "", "role": "textbox", "aria-label": "Message Codex", "$rect": [380, 820, 640, 40], "data-fixture-id": "composer-editor" }],
+                      ["div", { "class": "composer-toolbar", "$rect": [380, 870, 640, 40] },
+                        ["button", { "aria-label": "Attach", "$rect": [380, 874, 28, 28] }, ["svg"]],
+                        ["button", { "aria-label": "Send", "$rect": [1000, 874, 28, 28], "data-fixture-id": "send" }, ["svg"]]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ]
+          ]
+        ],
+        ["main", { "data-app-shell-main-surface": "default", "$rect": [0, 0, 0, 0], "data-fixture-id": "cached-main" }],
+        ["div", { "data-app-shell-focus-area": "right-panel", "$rect": [1160, 40, 362, 887] },
+          ["div", { "data-summary-panel-variant": "summary", "$rect": [1160, 40, 362, 300], "data-fixture-id": "summary" },
+            ["header", { "$rect": [1160, 40, 362, 40] }, "Summary"]
+          ]
+        ]
+      ]
+    ],
+    ["div", { "role": "dialog", "$rect": [0, 0, 0, 0], "data-fixture-id": "closed-dialog" }],
+    ["iframe", { "id": "root", "$rect": [0, 0, 0, 0] }]
+  ]
+}

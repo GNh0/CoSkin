@@ -28,15 +28,23 @@ internal sealed class AssetStorageLocation
         RejectLinks(DefaultPath);
     }
 
-    internal string? Normalize(string? requestedPath)
+    internal string? Normalize(string? requestedPath) => Normalize(requestedPath, allowNetwork: false);
+
+    // New folders must be local drives: a network share can vanish mid-write
+    // and is checked after normalization, since "//server" becomes "\\server".
+    // A share an older CoSkin already stored stays usable, so that library
+    // still opens and the user can move it to a local folder.
+    private string? Normalize(string? requestedPath, bool allowNetwork)
     {
         if (string.IsNullOrWhiteSpace(requestedPath)) return null;
         var value = requestedPath.Trim();
         if (value.Length > 2048 || value.Any(char.IsControl) || !Path.IsPathFullyQualified(value) ||
-            value.StartsWith("\\\\?\\", StringComparison.Ordinal) || value.StartsWith("\\\\.\\", StringComparison.Ordinal) ||
             value.IndexOf(':', 2) >= 0)
             throw new InvalidDataException("테마 전체 보관 폴더의 절대 경로를 입력해 주세요.");
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(value));
+        if (full.StartsWith("\\\\", StringComparison.Ordinal) && !allowNetwork &&
+            !string.Equals(requestedPath, preferences.Read().AssetStoragePath, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("테마 전체 보관 폴더는 이 PC의 드라이브에 있어야 합니다.");
         RejectLinks(full);
         if (File.Exists(full)) throw new InvalidDataException("테마 전체 보관 위치는 폴더여야 합니다.");
         return SamePath(full, DefaultPath) ? null : full;
@@ -44,7 +52,7 @@ internal sealed class AssetStorageLocation
 
     private string Resolve(string? requestedPath)
     {
-        var path = Normalize(requestedPath) ?? DefaultPath;
+        var path = Normalize(requestedPath, allowNetwork: true) ?? DefaultPath;
         RejectLinks(path);
         return path;
     }
@@ -176,16 +184,5 @@ internal sealed class AssetStorageLocation
     }
     private static string Hash(Stream stream) => Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
     private static bool SamePath(string a, string b) => string.Equals(Path.TrimEndingDirectorySeparator(a), Path.TrimEndingDirectorySeparator(b), StringComparison.OrdinalIgnoreCase);
-    private static void RejectLinks(string candidate)
-    {
-        for (var path = candidate; path is not null; path = Path.GetDirectoryName(path))
-        {
-            FileAttributes attributes;
-            try { attributes = File.GetAttributes(path); }
-            catch (FileNotFoundException) { continue; }
-            catch (DirectoryNotFoundException) { continue; }
-            if (attributes.HasFlag(FileAttributes.ReparsePoint))
-                throw new InvalidDataException("테마 보관 경로에 파일 연결을 사용할 수 없습니다.");
-        }
-    }
+    private static void RejectLinks(string candidate) => AtomicFile.RejectLinks(candidate, "테마 보관 경로에 파일 연결을 사용할 수 없습니다.");
 }

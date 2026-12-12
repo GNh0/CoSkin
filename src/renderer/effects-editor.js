@@ -1,3 +1,4 @@
+// @ts-check
 import { t } from "./messages.js";
 import { inspectorPreview } from "./editor-chrome.js";
 import { editorState } from "./editor-model.js";
@@ -9,13 +10,32 @@ import {
   parameterLabels,
   valueLabels,
 } from "./strings.js";
+/** @typedef {import("../core/contracts.ts").Effect} Effect */
+/** @typedef {import("../core/contracts.ts").Motion} Motion */
+/** @typedef {import("../core/contracts.ts").EventName} EventName */
+/** @typedef {import("../core/contracts.ts").LayerName} LayerName */
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {Partial<HTMLElementTagNameMap[K]>} [properties]
+ * @returns {HTMLElementTagNameMap[K]}
+ */
 const element = (tag, properties = {}) =>
   Object.assign(document.createElement(tag), properties);
+/**
+ * @param {string} label
+ * @param {Node} input
+ */
 const field = (label, input) => {
   const wrapper = element("label", { textContent: label });
   wrapper.append(input);
   return wrapper;
 };
+/**
+ * @param {[string, string][]} values
+ * @param {string} current
+ * @param {(value: string) => void} change
+ */
 const select = (values, current, change) => {
   const input = element("select");
   for (const [value, label] of values)
@@ -24,6 +44,13 @@ const select = (values, current, change) => {
   input.onchange = () => change(input.value);
   return input;
 };
+/**
+ * @param {number} value
+ * @param {number} min
+ * @param {number} max
+ * @param {(value: number) => void} change
+ * @param {number} [step]
+ */
 const number = (value, min, max, change, step = 1) => {
   const input = element("input", {
     type: "number",
@@ -35,13 +62,18 @@ const number = (value, min, max, change, step = 1) => {
   input.onchange = () => change(Number(input.value));
   return input;
 };
+/**
+ * @param {import("./panel.js").Panel} panel
+ * @param {import("../core/contracts.ts").ThemeState | undefined} state
+ */
 export function effectEditor(panel, state) {
   const section = element("div", { className: "effects-editor" });
+  /** @param {() => void} fn */
   const change = (fn) => {
     try {
       panel.change(fn);
     } catch (e) {
-      panel.message = e.message;
+      panel.message = /** @type {Error} */ (e).message;
     }
     panel.render();
   };
@@ -62,12 +94,13 @@ export function effectEditor(panel, state) {
             if (mode === "inherit") delete current.motion;
             else
               current.motion =
-                mode === "none" ? { mode } : { mode, events: { enter: [] } };
+                mode === "none" ? { mode } : { mode: /** @type {"effects"} */ (mode), events: { enter: [] } };
           }),
       ),
     ),
   );
   if (existing?.mode !== "effects") return section;
+  /** @type {Record<EventName, string>} */
   const events = {
     enter: t("control.enter"),
     exit: t("control.exit"),
@@ -87,15 +120,19 @@ export function effectEditor(panel, state) {
     eventTabs.append(tab);
   }
   section.append(eventTabs);
-  for (const [event, label] of Object.entries(events)) {
+  for (const [event, label] of /** @type {[EventName, string][]} */ (Object.entries(events))) {
     if (event !== activeEvent) continue;
     const heading = element("h3", { textContent: label });
     section.append(heading);
+    /** The edited rule's effects for this event; the editor only shows while they exist. */
+    const eventEffects = () =>
+      /** @type {Effect[]} */ (/** @type {Required<Motion>} */ (panel.rule().motion).events[event]);
     const effects = existing.events?.[event] || [];
     effects.forEach((effect, index) => {
       const definition = panel.doc.theme.customEffects?.find(
         (definition) => definition.id === effect.effect,
       );
+      /** @type {Pick<import("../core/contracts.ts").EffectDefinition, "layers" | "parameters">} */
       const spec = EFFECTS[effect.effect] || { ...definition, parameters: {} };
       const card = element("fieldset", { className: "effect-card" });
       card.append(
@@ -123,8 +160,9 @@ export function effectEditor(panel, state) {
         );
         card.append(chooseImage);
       }
+      /** @param {(effect: Effect) => void} fn */
       const update = (fn) =>
-        change(() => fn(panel.rule().motion.events[event][index]));
+        change(() => fn(eventEffects()[index]));
       const resolvedStyle = editorState(panel).style || {};
       if (
         !resolvedStyle[effect.layer] &&
@@ -147,12 +185,12 @@ export function effectEditor(panel, state) {
         field(
           t("control.layer"),
           select(
-            (spec.layers || Object.keys(layerLabels)).map((l) => [
+            (spec.layers || Object.keys(layerLabels)).map((l) => /** @type {[string, string]} */ ([
               l,
               layerLabels[l],
-            ]),
+            ])),
             effect.layer,
-            (v) => update((e) => (e.layer = v)),
+            (v) => update((e) => (e.layer = /** @type {LayerName} */ (v))),
           ),
         ),
       );
@@ -185,7 +223,7 @@ export function effectEditor(panel, state) {
               ["ease-in-out", t("control.easeInOut")],
             ],
             effect.easing,
-            (v) => update((e) => (e.easing = v)),
+            (v) => update((e) => (e.easing = /** @type {Effect["easing"]} */ (v))),
           ),
         ),
       );
@@ -232,15 +270,15 @@ export function effectEditor(panel, state) {
         const input =
           typeof limits[0] === "number"
             ? number(
-                value ?? limits[0],
+                /** @type {number} */ (value ?? limits[0]),
                 limits[0],
-                limits[1],
+                /** @type {[number, number]} */ (limits)[1],
                 (v) => update((e) => (e.parameters[key] = v)),
                 0.05,
               )
             : select(
-                limits.map((v) => [v, valueLabels[v] || v]),
-                value ?? limits[0],
+                /** @type {string[]} */ (limits).map((v) => /** @type {[string, string]} */ ([v, valueLabels[v] || v])),
+                /** @type {string} */ (value ?? limits[0]),
                 (v) => update((e) => (e.parameters[key] = v)),
               );
         advanced.append(field(parameterLabels[key], input));
@@ -248,14 +286,14 @@ export function effectEditor(panel, state) {
       card.append(advanced);
       card.append(
         panel.button(t("control.removeEffect"), () =>
-          change(() => panel.rule().motion.events[event].splice(index, 1)),
+          change(() => eventEffects().splice(index, 1)),
         ),
       );
       if (index > 0)
         card.append(
           panel.button(t("control.moveUp"), () =>
             change(() => {
-              const list = panel.rule().motion.events[event];
+              const list = eventEffects();
               [list[index - 1], list[index]] = [list[index], list[index - 1]];
             }),
           ),
@@ -263,7 +301,7 @@ export function effectEditor(panel, state) {
       section.append(card);
     });
     const choice = select(
-      Object.keys(EFFECTS).map((e) => [e, effectLabels[e]]),
+      Object.keys(EFFECTS).map((e) => /** @type {[string, string]} */ ([e, effectLabels[e]])),
       "reveal.edge",
       () => {},
     );
@@ -272,9 +310,11 @@ export function effectEditor(panel, state) {
       panel.button(t("control.addEffect"), () =>
         change(() => {
           const s = panel.rule();
-          s.motion.events ??= {};
-          s.motion.events[event] ??= [];
+          const motion = /** @type {Motion} */ (s.motion);
+          motion.events ??= {};
+          motion.events[event] ??= [];
           const spec = EFFECTS[choice.value];
+          /** @type {Record<string, number>} */
           const defaults = {
             x: 0,
             y: 8,
@@ -292,17 +332,18 @@ export function effectEditor(panel, state) {
               typeof values[0] === "number"
                 ? Math.max(
                     values[0],
-                    Math.min(values[1], defaults[key] ?? values[0]),
+                    Math.min(/** @type {number} */ (values[1]), defaults[key] ?? values[0]),
                   )
                 : values[0],
             ]),
           );
-          s.motion.events[event].push({
+          /** @type {Effect[]} */ (motion.events[event]).push({
             id: "effect-" + crypto.randomUUID(),
             layer: (() => {
-              const allowed = spec.layers || Object.keys(layerLabels);
+              const allowed = /** @type {LayerName[]} */ (spec.layers || Object.keys(layerLabels));
               const style = editorState(panel).style || {};
-              const selected = panel.selectedLayer;
+              // Only returned when it is one of the allowed layers.
+              const selected = /** @type {LayerName} */ (panel.selectedLayer);
               return allowed.includes(selected) && style[selected]?.image
                 ? selected
                 : allowed.find((layer) => style[layer]?.image) ||

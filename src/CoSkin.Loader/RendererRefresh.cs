@@ -10,7 +10,7 @@ internal static class RendererRefresh
         {
             try
             {
-                return (await window.Evaluate("window.__coskin?.refreshDecorations()", TimeSpan.FromSeconds(2)))?.GetValue<bool>() == true;
+                return RendererCalls.IsTrue(await window.Call(RendererMethod.RefreshDecorations, TimeSpan.FromSeconds(2)));
             }
             catch (Exception error)
             {

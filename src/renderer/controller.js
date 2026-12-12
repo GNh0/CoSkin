@@ -1,9 +1,12 @@
+// @ts-check
+import { probeDom } from "./dom-probe.js";
+import { assetRetryDelay } from "./asset-retry.js";
 import {
   pauseMediaForSidebarScroll,
   sidebarForScroll,
 } from "./scroll-media-policy.js";
 import { applyThemeTypography } from "./theme-typography.js";
-import { heartbeatExpired } from "./heartbeat-policy.js";
+import { heartbeatState, discountSuspension, WATCHDOG_INTERVAL_MS } from "./heartbeat-policy.js";
 import { BackgroundView, GreetingVisibility } from "./background-view.js";
 import {
   mediaMemoryBytes,
@@ -27,6 +30,7 @@ import {
 } from "../core/engine.ts";
 import { CodexAdapter } from "./adapter.js";
 import { McpAppBackground } from "./mcp-app-background.js";
+import { guestBridgeSource } from "./guest-bridge.js";
 import { DecorationManager } from "./decoration-manager.js";
 import { renderPlan } from "./render-plan.js";
 import { MediaRepository } from "./media-repository.js";
@@ -37,11 +41,54 @@ import {
 import { Panel } from "./panel.js";
 import { decodeMedia, disposeMedia } from "./media.js";
 import { ResourceQueue } from "./resource-queue.js";
+
+/** @typedef {import("../core/contracts.ts").ThemeDocument} ThemeDocument */
+/** @typedef {import("../core/contracts.ts").Profile} ThemeProfile */
+/** @typedef {import("../core/contracts.ts").Flags} Flags */
+/** @typedef {import("./adapter.js").DiscoveredTarget} DiscoveredTarget */
+/** Decorations are built from discovered targets (layers.js sees a narrower view). */
+/** @typedef {import("./decoration-manager.js").ManagedDecoration} Decoration */
+/** @typedef {import("./media.js").DecodedMedia} DecodedMedia */
+/**
+ * Library summary from the host (`list`), plus host capability flags and
+ * other dynamic host fields.
+ * @typedef {import("../core/contracts.ts").LibrarySummary & {
+ *   effects?: import("../core/contracts.ts").CustomEffectDefinition[],
+ *   motionPolicy?: import("../core/motion-policy.ts").MotionPolicy,
+ *   seedVersion?: number,
+ *   runtimeSettingsAvailable?: boolean,
+ *   [key: string]: any,
+ * }} HostSummary
+ */
+/**
+ * @typedef {object} PendingRequest
+ * @property {string} op
+ * @property {(value: any) => void} resolve
+ * @property {(reason?: unknown) => void} reject
+ * @property {ReturnType<typeof setTimeout>} timer
+ * @property {(state: string) => void} [finishTiming]
+ */
+/**
+ * @typedef {object} RequestTiming
+ * @property {string} op
+ * @property {number} startedAt
+ * @property {boolean} preview
+ * @property {string} state
+ * @property {number} clock
+ * @property {number} [elapsedMs]
+ */
+
+const SCROLL_MAX_WAIT_MS = 1000;
+/**
+ * @param {Parameters<typeof decodeMedia>[0]} data
+ * @param {string} mime
+ */
 export async function decodeImage(data, mime) {
   const media = await decodeMedia(data, mime);
   disposeMedia(media);
   return true;
 }
+/** @param {ThemeDocument} doc */
 export async function validateDocument(doc) {
   const m = validateManifest(doc.manifest);
   validateTheme(
@@ -72,10 +119,11 @@ export async function validateDocument(doc) {
   )
     throw Error("테마 형식 또는 기본 프로필 오류");
   const minimum = m.engine.minVersion.split(".").map(Number);
+  const engineVersion =
+    typeof window !== "undefined" ? window.__coskinEngineVersion : undefined;
   const current =
-    typeof window !== "undefined" &&
-    /^\d+\.\d+\.\d+$/.test(window.__coskinEngineVersion)
-      ? window.__coskinEngineVersion.split(".").map(Number)
+    typeof engineVersion === "string" && /^\d+\.\d+\.\d+$/.test(engineVersion)
+      ? engineVersion.split(".").map(Number)
       : [0, 1, 9];
   const difference = minimum.findIndex(
     (part, index) => part !== current[index],
@@ -114,58 +162,104 @@ export async function validateDocument(doc) {
   return true;
 }
 export class Controller {
+  /** @returns {MediaRepository} */
   get mediaRepository() {
     if (!this.mediaStore) {
       this.mediaLoadMetrics ??= [];
+      /** @type {MediaRepository | undefined} */
       this.mediaStore = new MediaRepository({
-        request: (op, data) => this.request(op, data),
+        request: (/** @type {string} */ op, /** @type {Record<string, any> | undefined} */ data) => this.request(op, data),
         activeMedia: () => new Set([...this.decorations.values()].flatMap((decoration) => [...decoration.players.values()].map((player) => player.media))),
         isPreview: () => !!this.preview,
-        onReady: (hash) => this.renderMediaTargets(hash),
+        onReady: (/** @type {string} */ hash) => this.renderMediaTargets(hash),
         cache: this.assetCache, pending: this.assetPending, queue: this.assetQueue, abort: this.assetAbort, metrics: this.mediaLoadMetrics,
       });
       this.assetQueue = this.mediaStore.assetQueue;
+      /** @type {AbortController | undefined} */
       this.assetAbort = this.mediaStore.assetAbort;
     }
     return this.mediaStore;
   }
+  /** @returns {DecorationManager} */
   get themeRenderer() {
     return this.decorationManager ??= new DecorationManager({
       decorations: this.decorations,
-      asset: (path) => this.asset(path),
-      observe: (element) => { this.viewportObserver?.observe(element); this.resizeObserver?.observe(element); },
-      unobserve: (element) => { this.viewportObserver?.unobserve(element); this.resizeObserver?.unobserve(element); },
+      asset: (/** @type {string} */ path) => this.asset(path),
+      observe: (/** @type {Element} */ element) => { this.viewportObserver?.observe(element); this.resizeObserver?.observe(element); },
+      unobserve: (/** @type {Element} */ element) => { this.viewportObserver?.unobserve(element); this.resizeObserver?.unobserve(element); },
     });
   }
+  /** @returns {HostSummary} */
   get summary() {
-    return this._summary;
+    // The constructor assigns it first, through the setter.
+    return /** @type {HostSummary} */ (this._summary);
   }
+  /** @param {HostSummary} value */
   set summary(value) {
     validateCustomEffects(value.effects);
+    /** @type {HostSummary} */
     this._summary = value;
   }
+  /**
+   * @param {string | undefined} appVersion
+   * @param {import("./app-compatibility.js").CompatibilityHotfix | null} [hotfix]
+   */
   constructor(appVersion, hotfix = null) {
     this.adapter = new CodexAdapter(document, appVersion, hotfix);
+    /** @type {Map<Element, Decoration>} */
     this.decorations = new Map();
+    /** @type {Map<string, PendingRequest>} */
     this.pending = new Map();
     this.next = 0;
     this.requestEpoch = window.__coskinRequestEpoch || crypto.randomUUID().replaceAll("-", "");
-    this.lastHeartbeat = Date.now();
+    this.lastHeartbeat = performance.now();
     this.summary = { enabled: false, bindings: {}, documents: {}, themes: {} };
+    /** @type {{ document: ThemeDocument, profile: string } | null} */
     this.preview = null;
+    /** @type {Map<string, DecodedMedia>} decoded media, and posters under "poster:<hash>" */
     this.assetCache = new Map();
+    /** @type {Map<string, Promise<DecodedMedia>>} */
     this.assetPending = new Map();
     this.assetQueue = new ResourceQueue(2);
+    /** @type {AbortController | undefined} */
     this.assetAbort = new AbortController();
     this.reduced = matchMedia("(prefers-reduced-motion: reduce)");
     this.nativeMotionPaused = window.__coskinNativeMotionPaused === true;
     this.nativeSuspended = window.__coskinNativeSuspended === true;
     this.suspended = this.nativeSuspended || document.hidden;
+    // Declared for the checker only (no runtime effect): fields set lazily
+    // here or by panel/background modules.
+    /** @type {Panel} set by start() before any caller uses it */
+    this.panel;
+    /** @type {DiscoveredTarget[] | undefined} */
+    this.targets;
+    /** @type {import("./media-repository.js").MediaLoadMetric[] | undefined} */
+    this.mediaLoadMetrics;
+    /** @type {DecorationManager | undefined} */
+    this.decorationManager;
+    /** @type {Record<string, unknown>[] | undefined} */
+    this.renderTimings;
+    /** @type {RequestTiming[] | undefined} */
+    this.requestTimings;
+    /** @type {{ action: string, totalMs: number } | undefined} */
+    this.lastPreviewAction;
+    /** @type {Map<string, { attempts: number, retryAt: number }> | undefined} */
+    this.assetFailures;
+    /** @type {Set<Node> | undefined} */
+    this.affectedNodes;
+    /** @type {WeakMap<Element, string> | undefined} */
+    this.interactionStates;
+    /** @type {{ dispose(): void } | undefined} set by theme-media-info.js */
+    this.backgroundInfo;
+    /** @type {{ element: Element, flags: Flags } | null | undefined} */
+    this.replay;
   }
+  /** @param {import("./app-compatibility.js").CompatibilityHotfix | null} hotfix */
   receiveCompatibility(hotfix) {
     if (this.disposed) return { applied: false, reason: "disposed" };
     if (this.connectionProtected()) return { applied: false, reason: "busy" };
     const previous = this.adapter.compatibility.hotfix;
+    /** @param {import("./app-compatibility.js").CompatibilityHotfix | null} value */
     const apply = (value) => {
       this.adapter.compatibility.update(value);
       this.adapter.paintDiscovery.invalidate();
@@ -177,13 +271,14 @@ export class Controller {
       return { applied: true, ...this.compatibilityDiagnostics() };
     } catch {
       try {
-        apply(previous);
+        apply(/** @type {import("./app-compatibility.js").CompatibilityHotfix | null} */ (previous));
       } catch {
         /* Host rollback retries the last known policy. */
       }
       return { applied: false, reason: "render" };
     }
   }
+  /** @param {unknown} id */
   receiveMediaBackend(id) {
     if (this.disposed || typeof id !== "string") return false;
     const repository = this.mediaRepository;
@@ -202,15 +297,32 @@ export class Controller {
       discoveryMutationOptions(this.adapter.compatibility.profile),
     );
   }
+  domProbe() {
+    return probeDom(document, this.adapter);
+  }
+  // Which profile target/anchor resolved, by which strategy (see locator.js).
+  /** Page-world helper source for webview scripting while CoSkin runs isolated. */
+  guestBridgeSource() {
+    return guestBridgeSource();
+  }
+  locatorHealth() {
+    return this.adapter.locatorHealth?.() ?? null;
+  }
   compatibilityDiagnostics() {
     return {
       policy: this.adapter.compatibility.diagnostics(),
       discovery: this.adapter.paintDiscovery.lastStats || null,
+      locator: this.locatorHealth(),
       recentRenders: (this.renderTimings || [])
         .slice(-8)
         .map((row) => ({ ...row })),
     };
   }
+  /**
+   * @param {string} op
+   * @param {Record<string, any>} [data]
+   * @returns {Promise<any>} the host's JSON reply
+   */
   request(op, data = {}) {
     const cleanup =
       [
@@ -242,6 +354,7 @@ export class Controller {
       }
     }
     return new Promise((resolve, reject) => {
+      /** @type {RequestTiming} */
       const timing = {
         op,
         startedAt: Date.now(),
@@ -252,6 +365,7 @@ export class Controller {
       this.requestTimings ??= [];
       this.requestTimings.push(timing);
       if (this.requestTimings.length > 40) this.requestTimings.shift();
+      /** @param {string} state */
       const finishTiming = (state) => {
         timing.state = state;
         timing.elapsedMs = Math.round(performance.now() - timing.clock);
@@ -296,6 +410,11 @@ export class Controller {
       }
     });
   }
+  /**
+   * @param {string} id
+   * @param {unknown} value
+   * @param {any} [error] host failure: a message or a localizable `{ code }`
+   */
   response(id, value, error) {
     const p = this.pending.get(id);
     if (!p) return;
@@ -312,10 +431,22 @@ export class Controller {
     else p.resolve(value);
     if (this.decorationRefreshPending) this.schedule();
   }
+  /** Whether this window has the shell the library page attaches to. The host
+   * asks this instead of keeping its own copy of Codex's DOM markers. */
+  canHostLibrary() {
+    return !!this.adapter.pageAnchor();
+  }
   heartbeat() {
-    this.lastHeartbeat = Date.now();
+    this.lastHeartbeat = performance.now();
+    if (this.hostSilent) {
+      this.hostSilent = false;
+      this.pauseMotion(!!this.motionBeforeSilence);
+    }
+    // A hidden window re-syncs its guests when it becomes visible again.
+    if (this.suspended) return;
     return this.mcpAppBackground?.heartbeat();
   }
+  /** @param {string | undefined} sessionId */
   async start(sessionId) {
     this.sessionId = sessionId;
     this.panel = new Panel(this);
@@ -379,7 +510,7 @@ export class Controller {
       "click",
       (e) => {
         for (const [el, dec] of this.decorations)
-          if (el.contains(e.target))
+          if (el.contains(/** @type {Node | null} */ (e.target)))
             dec.play(
               dec.final?.motion,
               dec.final?.motion?.trigger === "click" ? "enter" : "click",
@@ -388,11 +519,11 @@ export class Controller {
       },
       { signal, passive: true },
     );
-    window.addEventListener("resize", () => this.render(), { signal });
+    window.addEventListener("resize", () => this.schedule(), { signal });
     document.addEventListener(
       "wheel",
       (event) => {
-        if (!event.target.closest?.("[data-coskin-ui]")) this.onScroll(event);
+        if (!/** @type {Element} */ (event.target).closest?.("[data-coskin-ui]")) this.onScroll(event);
       },
       { signal, capture: true, passive: true },
     );
@@ -415,10 +546,25 @@ export class Controller {
       }
     });
     this.observeNativeSurfaces();
+    this.lastWatchdogTick = performance.now();
     this.timer = setInterval(() => {
-      if (heartbeatExpired(Date.now(), this.lastHeartbeat)) this.dispose();
-    }, 5000);
+      // Monotonic clock: a wall-clock jump is not a lost host. The monotonic
+      // clock still runs through system sleep, so the time the page was frozen
+      // is taken out of the silence before judging it.
+      const now = performance.now();
+      this.lastHeartbeat = discountSuspension(this.lastHeartbeat, /** @type {number} */ (this.lastWatchdogTick), now);
+      this.lastWatchdogTick = now;
+      const state = heartbeatState(now, this.lastHeartbeat);
+      if (state === "lost") this.dispose();
+      else if (state === "silent" && !this.hostSilent) {
+        this.hostSilent = true;
+        this.motionBeforeSilence = !!this.nativeMotionPaused;
+        this.pauseMotion(true);
+      }
+    }, WATCHDOG_INTERVAL_MS);
     this.viewportObserver = new IntersectionObserver((entries) => {
+      /** @type {Decoration[]} */
+      const shown = [];
       for (const entry of entries) {
         const decoration = this.decorations.get(entry.target);
         if (!decoration || decoration.hidden === !entry.isIntersecting)
@@ -426,16 +572,18 @@ export class Controller {
         decoration.hidden = !entry.isIntersecting;
         decoration.setPlaying(decoration.playRequested);
         if (!entry.isIntersecting) decoration.cancel();
-        else {
-          this.render([decoration.target], true);
-          if (!this.scrolling && decoration.activeMotion?.events?.idle?.length)
-            decoration.play(
-              decoration.activeMotion,
-              "idle",
-              this.motionBlocked,
-            );
-        }
+        else shown.push(decoration);
       }
+      if (!shown.length) return;
+      // Rows scrolled into view arrive together; one pass measures and paints
+      // them all instead of alternating layout reads and writes per row.
+      this.render(
+        shown.map((decoration) => /** @type {DiscoveredTarget} */ (decoration.target)),
+        true,
+      );
+      for (const decoration of shown)
+        if (!this.scrolling && decoration.activeMotion?.events?.idle?.length)
+          decoration.play(decoration.activeMotion, "idle", this.motionBlocked);
     });
     this.resizeObserver = new ResizeObserver((entries) => {
       this.adapter.paintDiscovery.invalidate();
@@ -470,18 +618,20 @@ export class Controller {
       if (!this.disposed) this.render();
     });
   }
+  /** @param {DiscoveredTarget} target */
   profiles(target) {
     if (this.preview)
       return [this.ownedProfile(this.preview.document, this.preview.profile)];
     const context = target.target.startsWith("sidebar.")
       ? target.context
       : this.renderContext || this.adapter.context();
+    /** @type {(ThemeProfile | undefined)[]} */
     const profiles = [];
-    for (const scope of [
+    for (const scope of /** @type {string[]} */ ([
       "global",
       context.project && "project:" + context.project,
       context.thread && "thread:" + context.thread,
-    ].filter(Boolean)) {
+    ].filter(Boolean))) {
       const binding = this.summary.bindings[scope],
         doc = this.summary.documents[scope];
       if (binding && doc)
@@ -489,12 +639,19 @@ export class Controller {
     }
     return profiles;
   }
+  /**
+   * @param {ThemeDocument} doc
+   * @param {string} id
+   * @returns {(ThemeProfile & { autoTextColor?: boolean, fontFamily?: string }) | undefined}
+   */
   ownedProfile(doc, id) {
     let cache = this.renderProfileCache?.get(doc);
     if (cache?.has(id)) return cache.get(id);
     const p = doc.theme.profiles.find((p) => p.id === id);
     if (!p) return undefined;
-    const result = structuredClone(p);
+    const result = /** @type {ThemeProfile & { autoTextColor?: boolean, fontFamily?: string }} */ (
+      structuredClone(p)
+    );
     result.autoTextColor = !!doc.theme.autoTextColor;
     result.fontFamily = doc.theme.fontFamily;
     result.rules.push(...structuredClone(doc.localOverrides?.[id] || []));
@@ -504,8 +661,12 @@ export class Controller {
     for (const rule of result.rules)
       for (const state of Object.values(rule.states))
         if (state.motion?.events)
-          for (const event of Object.keys(state.motion.events))
-            state.motion.events[event] = state.motion.events[event].filter(
+          for (const event of /** @type {import("../core/contracts.ts").EventName[]} */ (
+            Object.keys(state.motion.events)
+          ))
+            state.motion.events[event] = /** @type {import("../core/contracts.ts").Effect[]} */ (
+              state.motion.events[event]
+            ).filter(
               (effect) =>
                 doc.theme.customEffects?.some(
                   (definition) =>
@@ -523,7 +684,8 @@ export class Controller {
             const definition = doc.theme.customEffects?.find(
               (definition) => definition.id === effect.effect,
             );
-            if (definition) effect.customDefinition = definition;
+            if (definition)
+              /** @type {import("../core/custom-effects.ts").RuntimeEffect} */ (effect).customDefinition = definition;
           }
     for (const rule of result.rules)
       for (const state of Object.values(rule.states))
@@ -538,8 +700,11 @@ export class Controller {
     }
     return result;
   }
+  /** @param {Parameters<typeof mediaMemoryBytes>[0]} media */
   mediaBytes(media) { return mediaMemoryBytes(media); }
+  /** @param {string} hash @param {Parameters<MediaRepository["storeMedia"]>[1]} media */
   storeMedia(hash, media) { return this.mediaRepository.storeMedia(hash, media); }
+  /** @param {string} hash */
   loadMedia(hash) { return this.mediaRepository.loadMedia(hash); }
   previewDiagnostics() {
     return {
@@ -573,18 +738,20 @@ export class Controller {
               !source.chromeHeader &&
               !source.summaryHeader &&
               !source.panelBackdrop &&
-              source.element.style.getPropertyValue("background-color") !==
+              /** @type {HTMLElement} */ (source.element).style.getPropertyValue("background-color") !==
                 "transparent",
           ).length,
         })),
     };
   }
+  /** @param {string} hash */
   renderMediaTargets(hash) {
+    /** @type {DiscoveredTarget[]} */
     const targets = [];
     for (const decoration of this.decorations.values())
       if (decoration.serialized?.includes("sha256:" + hash)) {
         decoration.serialized = null;
-        targets.push(decoration.target);
+        targets.push(/** @type {DiscoveredTarget} */ (decoration.target));
       }
     if (targets.length) this.render(targets, true);
     const key = "poster:" + hash;
@@ -601,6 +768,7 @@ export class Controller {
       }
     }
   }
+  /** @param {string} path */
   asset(path) {
     const hash = path.startsWith("sha256:") ? path.slice(7) : null;
     if (!hash) return "";
@@ -610,20 +778,59 @@ export class Controller {
       this.assetCache.set(hash, cached);
       return cached;
     }
-    if (!this.assetPending.has(hash))
+    // A failed load is not retried on every render (pointer/focus/mutation)
+    // until its backoff passes, and its error is announced once per backoff.
+    const failure = this.assetFailures?.get(hash);
+    if (!this.assetPending.has(hash) && !(failure && failure.retryAt > performance.now()))
       this.loadMedia(hash)
         .then(() => {
+          this.assetFailures?.delete(hash);
           this.renderMediaTargets(hash);
         })
-        .catch((error) => this.panel.notify(error.message));
+        .catch((error) => {
+          if (this.disposed || error?.name === "AbortError") return;
+          this.assetFailures ??= new Map();
+          const attempts = (this.assetFailures.get(hash)?.attempts || 0) + 1;
+          this.assetFailures.set(hash, {
+            attempts,
+            retryAt: performance.now() + assetRetryDelay(attempts),
+          });
+          if (attempts === 1 || attempts % 4 === 0) this.panel.notify(error.message);
+        });
     return this.assetCache.get("poster:" + hash) || "";
   }
+  /**
+   * Pointer and focus events arrive several times per element crossed. Queue
+   * them, and in the next frame repaint only targets whose interaction state
+   * actually changed: hovering a row no longer repaints #root, the sidebar
+   * and main surface on every boundary crossing.
+   */
+  /** @param {EventTarget | null} node */
   renderAffected(node) {
-    if (this.suspended || !this.targets) return;
-    const targets = this.targets.filter(
-      (t) => node instanceof Node && (t.el === node || t.el.contains(node)),
-    );
-    if (targets.length) this.render(targets, true);
+    if (this.suspended || !this.targets || !(node instanceof Node)) return;
+    (this.affectedNodes ??= new Set()).add(node);
+    if (this.affectedFrame) return;
+    this.affectedFrame = requestAnimationFrame(() => {
+      this.affectedFrame = 0;
+      const affected = /** @type {Set<Node>} */ (this.affectedNodes);
+      const nodes = [...affected];
+      affected.clear();
+      if (this.disposed || this.suspended || !this.targets) return;
+      const changed = this.targets.filter((target) =>
+        nodes.some((node) => target.el === node || target.el.contains(node)) &&
+        this.interactionChanged(target.el),
+      );
+      if (changed.length) this.render(changed, true);
+    });
+  }
+  /** @param {Element} element */
+  interactionChanged(element) {
+    const flags = this.adapter.state(element);
+    const key = `${+flags.selected}${+flags.hover}${+flags.focusVisible}${+flags.pressed}${+flags.disabled}`;
+    this.interactionStates ??= new WeakMap();
+    if (this.interactionStates.get(element) === key) return false;
+    this.interactionStates.set(element, key);
+    return true;
   }
   get motionBlocked() {
     return isMotionPaused(
@@ -632,6 +839,7 @@ export class Controller {
       !!this.nativeMotionPaused,
     );
   }
+  /** @param {boolean} value */
   pauseMotion(value) {
     if (this.nativeMotionPaused === value) return;
     this.nativeMotionPaused = value;
@@ -648,6 +856,7 @@ export class Controller {
       }
     this.render();
   }
+  /** @param {boolean} value */
   suspend(value) {
     this.nativeSuspended = value;
     this.refreshVisibility();
@@ -672,8 +881,11 @@ export class Controller {
       for (const d of this.decorations.values()) d.setSuspended(false);
       this.needsRender = false;
       this.render();
+      // Guests were not kept alive while hidden; renew them now.
+      Promise.resolve(this.mcpAppBackground?.heartbeat()).catch(() => {});
     }
   }
+  /** @param {HostSummary} summary */
   receiveSummary(summary) {
     this.summary = summary;
     this.render();
@@ -724,6 +936,7 @@ export class Controller {
   trayBusyMessage() {
     return t("control.runtimeTrayBusy");
   }
+  /** @param {import("./runtime-settings.js").RuntimeSettings} settings */
   receiveRuntimeSettings(settings) {
     this.panel.runtimeSettings = { ...this.panel.runtimeSettings, ...settings };
     this.greetingVisibility?.refresh(
@@ -733,8 +946,7 @@ export class Controller {
   }
   openLibrary() {
     this.backgroundView?.toggle(false);
-    if (!document.querySelector('nav[data-app-navigation-rail="true"]'))
-      return false;
+    if (!this.adapter.pageAnchor()) return false;
     if (this.panel.editing || this.panel.dirty || this.panel.session.previewing)
       return false;
     this.panel.settingsOpen = false;
@@ -743,13 +955,12 @@ export class Controller {
   }
   async persistDraftForExit() {
     if (this.panel.dirty && this.panel.doc) this.panel.scheduleDraft();
-    await this.panel.stopDraft();
-    return true;
+    // The host logs a false result: an exit that lost the last edits must be visible.
+    return await this.panel.stopDraft();
   }
   async openSettings() {
     this.backgroundView?.toggle(false);
-    if (!document.querySelector('nav[data-app-navigation-rail="true"]'))
-      return false;
+    if (!this.adapter.pageAnchor()) return false;
     if (this.panel.editing || this.panel.dirty || this.panel.session.previewing)
       return false;
     this.panel.runtimeSettings = await this.request("runtime-settings-read");
@@ -758,6 +969,7 @@ export class Controller {
     this.panel.openPage();
     return true;
   }
+  /** @param {HostSummary} summary */
   async prepare(summary) {
     const verifiedHashes = new Set();
     const verifiedMedia = new Set();
@@ -791,6 +1003,10 @@ export class Controller {
     return true;
   }
   releaseUnusedMedia() { this.mediaRepository.releaseUnusedMedia(); }
+  /**
+   * @param {DiscoveredTarget[] | null} [subset]
+   * @param {boolean} [partial]
+   */
   render(subset = null, partial = false) {
     const finish = this.adapter.paintDiscovery?.beginPass();
     try {
@@ -799,11 +1015,16 @@ export class Controller {
       finish?.();
     }
   }
+  /**
+   * @param {DiscoveredTarget[] | null} [subset]
+   * @param {boolean} [partial]
+   */
   renderPass(subset = null, partial = false) {
-    if (this.scrolling) {
+    if (this.scrolling && !this.scrollMaxWaitDue) {
       this.scrollRenderPending = true;
       return;
     }
+    this.scrollMaxWaitDue = false;
     if (this.disposed) return;
     if (this.suspended) {
       this.needsRender = true;
@@ -825,12 +1046,15 @@ export class Controller {
     const targets = subset || this.adapter.discover();
     const discoveryMs = Math.round(performance.now() - renderStarted);
     if (!partial) this.targets = targets;
+    /** @type {ReturnType<typeof renderPlan<DiscoveredTarget>>[]} */
     const plans = [];
     if (this.summary.enabled || this.preview) {
       for (const target of targets) {
         const profiles = this.profiles(target);
         const replay = this.replay?.element === target.el;
-        const flags = replay ? this.replay.flags : this.adapter.state(target.el);
+        const flags = replay
+          ? /** @type {{ flags: Flags }} */ (this.replay).flags
+          : this.adapter.state(target.el);
         const plan = renderPlan(profiles, target, flags, { replay, svgCount: target.el.querySelectorAll("svg").length });
         applyThemeTypography(plan.final, profiles, (image) => this.asset(image), target.target);
         plans.push(plan);
@@ -854,16 +1078,20 @@ export class Controller {
     const releaseStarted = performance.now();
     this.releaseUnusedMedia();
     const mediaReleaseMs = Math.round(performance.now() - releaseStarted);
+    // Page-wide upkeep (entry button, greeting, titlebar view) only changes with
+    // the DOM, which always arrives as a full pass; interaction-only partial
+    // passes skip it.
     const entryStarted = performance.now();
-    this.panel.ensureEntry();
+    if (!partial) this.panel.ensureEntry();
     const entryMs = Math.round(performance.now() - entryStarted);
     const greetingStarted = performance.now();
-    this.greetingVisibility?.refresh(
-      this.panel.runtimeSettings?.hideStartGreeting !== false,
-    );
+    if (!partial)
+      this.greetingVisibility?.refresh(
+        this.panel.runtimeSettings?.hideStartGreeting !== false,
+      );
     const greetingMs = Math.round(performance.now() - greetingStarted);
     const backgroundStarted = performance.now();
-    this.backgroundView?.refresh();
+    if (!partial) this.backgroundView?.refresh();
     this.renderTimings ??= [];
     this.renderTimings.push({
       startedAt: Date.now(),
@@ -880,23 +1108,18 @@ export class Controller {
     });
     if (this.renderTimings.length > 10) this.renderTimings.shift();
   }
+  /** @param {Element} element */
   removeDecoration(element) {
     this.viewportObserver?.unobserve(element);
     this.resizeObserver?.unobserve(element);
     this.decorations.delete(element);
   }
-  position() {
-    const changed = [];
-    for (const dec of this.decorations.values())
-      if (dec.position()) {
-        dec.serialized = null;
-        changed.push(dec.target);
-      }
-    if (changed.length) this.render(changed, true);
-  }
+  /** @param {Event} event */
   onScroll(event) {
+    const now = performance.now();
     if (!this.scrolling) {
       this.scrolling = true;
+      this.scrollStartedAt = now;
       if (this.replay) {
         clearTimeout(this.replayTimer);
         this.replayRemaining = Math.max(
@@ -912,6 +1135,17 @@ export class Controller {
       for (const decoration of this.decorations.values())
         if (pauseMediaForSidebarScroll(decoration.target, sidebar))
           decoration.setScrollPaused(true, true);
+    // Continuous scrolling (streaming auto-scroll) never settles for 140ms.
+    // Let one deferred render through per second so new messages get painted.
+    if (
+      this.scrollRenderPending &&
+      now - (this.scrollStartedAt ?? now) >= SCROLL_MAX_WAIT_MS
+    ) {
+      this.scrollStartedAt = now;
+      this.scrollRenderPending = false;
+      this.scrollMaxWaitDue = true;
+      this.render();
+    }
     clearTimeout(this.scrollTimer);
     this.scrollTimer = setTimeout(() => {
       this.scrolling = false;
@@ -923,9 +1157,10 @@ export class Controller {
       } else if (this.adapter?.messageViewportActive) {
         this.render();
       }
-      if (this.replay) this.armReplay(this.replayRemaining);
+      if (this.replay) this.armReplay(/** @type {number} */ (this.replayRemaining));
     }, 140);
   }
+  /** @param {string} op @param {Record<string, any>} [data] */
   async update(op, data) {
     const result = await this.request(op, data);
     this.summary = await this.request("list");
@@ -945,6 +1180,11 @@ export class Controller {
       decorations: this.decorations.size,
     };
   }
+  /**
+   * @param {string} target
+   * @param {string | null | undefined} item
+   * @param {string} state "base" or a state flag name
+   */
   replayTarget(target, item, state) {
     this.stopReplay();
     if (this.motionBlocked || this.suspended) return;
@@ -965,6 +1205,7 @@ export class Controller {
     decoration?.play(decoration.final?.motion, "enter", false);
     this.armReplay(playbackBudget(decoration?.final?.motion) + 80);
   }
+  /** @param {number} milliseconds */
   armReplay(milliseconds) {
     this.replayRemaining = milliseconds;
     clearTimeout(this.replayTimer);
@@ -976,7 +1217,8 @@ export class Controller {
     clearTimeout(this.replayTimer);
     this.replayRemaining = 0;
     this.replayDeadline = 0;
-    const element = this.replay?.element;
+    // Without a replay, `element` is undefined and matches nothing below.
+    const element = /** @type {Element} */ (this.replay?.element);
     const decoration = this.decorations.get(element);
     decoration?.cancel();
     this.replay = null;
@@ -1002,6 +1244,7 @@ export class Controller {
     this.request("transfer-cancel-owner").catch(() => {});
     clearInterval(this.timer);
     clearTimeout(this.scrollTimer);
+    if (this.affectedFrame) cancelAnimationFrame(this.affectedFrame);
     this.viewportObserver?.disconnect();
     this.resizeObserver?.disconnect();
     this.events?.abort();

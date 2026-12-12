@@ -1,9 +1,12 @@
+// @ts-check
 /** Limit concurrent resource reads while preserving the order they were queued. */
 export class ResourceQueue {
   #concurrency;
   #active = 0;
+  /** @type {{ task: () => unknown, resolve: (value: any) => void, reject: (reason?: unknown) => void }[]} */
   #waiting = [];
   #disposed = false;
+  /** @type {unknown} */
   #disposeReason;
 
   constructor(concurrency = 2) {
@@ -12,6 +15,11 @@ export class ResourceQueue {
     this.#concurrency = concurrency;
   }
 
+  /**
+   * @template T
+   * @param {() => T | PromiseLike<T>} task
+   * @returns {Promise<T>}
+   */
   run(task) {
     if (typeof task !== "function")
       return Promise.reject(new TypeError("A resource task must be a function."));

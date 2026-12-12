@@ -1,3 +1,4 @@
+// @ts-check
 import { drawPreviewScene } from "./preview-scene.js";
 import { applicationLocale } from "./locale.js";
 import { throwIfAborted } from "./file-transfer.js";
@@ -6,11 +7,35 @@ import { t } from "./messages.js";
 // Completed PNGs and pending work have separate bounds. A gallery page has
 // at most 96 entries; disappearing containers relinquish their pending work.
 export const previewLimits = Object.freeze({ cache: 48, pending: 96 });
+/** @typedef {import("./file-transfer.js").HostRequester} HostRequester */
+/**
+ * One preview render, shared by every caller that wants the same key.
+ * @typedef {object} PreviewJob
+ * @property {string} key
+ * @property {HostRequester} controller
+ * @property {string} id
+ * @property {number} revision
+ * @property {number} width
+ * @property {AbortController} abort
+ * @property {Set<object>} owners
+ * @property {Promise<string>} promise
+ * @property {(url: string) => void} resolve
+ * @property {(reason?: unknown) => void} reject
+ * @property {string} [url]
+ * @property {boolean} [keepAlive]
+ * @property {boolean} [finished]
+ * @property {boolean} [cancelled]
+ */
+/** @type {Map<string, PreviewJob>} */
 const cache = new Map();
+/** @type {Map<string, PreviewJob>} */
 const jobs = new Map();
+/** @type {PreviewJob[]} */
 const queue = [];
+/** @type {PreviewJob | null} */
 let current = null;
 
+/** @param {PreviewJob} job */
 function cancel(job) {
   if (job.finished || job.cancelled) return;
   job.cancelled = true;
@@ -21,6 +46,11 @@ function cancel(job) {
   job.reject(job.abort.signal.reason);
 }
 
+/**
+ * @param {PreviewJob} job
+ * @param {AbortSignal | undefined} signal
+ * @returns {Promise<string>}
+ */
 function subscribe(job, signal) {
   if (!signal) {
     job.keepAlive = true;
@@ -55,9 +85,10 @@ function subscribe(job, signal) {
 
 async function startNext() {
   if (current || !queue.length) return;
-  const job = queue.shift();
+  const job = /** @type {PreviewJob} */ (queue.shift());
   current = job;
   const signal = job.abort.signal;
+  /** @type {string | undefined} */
   let url;
   let retained = false;
   try {
@@ -70,10 +101,11 @@ async function startNext() {
     const canvas = document.createElement("canvas");
     canvas.width = job.width;
     canvas.height = job.width * 0.625;
-    const context = canvas.getContext("2d");
+    const context = /** @type {CanvasRenderingContext2D} */ (canvas.getContext("2d"));
     context.scale(job.width / 640, job.width / 640);
     await drawPreviewScene(context, job.controller, doc, signal);
     throwIfAborted(signal);
+    /** @type {Blob | null} */
     const blob = await new Promise((resolve) =>
       canvas.toBlob(resolve, "image/png"),
     );
@@ -85,8 +117,8 @@ async function startNext() {
     cache.set(job.key, job);
     retained = true;
     while (cache.size > previewLimits.cache) {
-      const oldest = cache.keys().next().value;
-      URL.revokeObjectURL(cache.get(oldest).url);
+      const oldest = /** @type {string} */ (cache.keys().next().value);
+      URL.revokeObjectURL(/** @type {string} */ (/** @type {PreviewJob} */ (cache.get(oldest)).url));
       cache.delete(oldest);
     }
     job.resolve(url);
@@ -101,7 +133,15 @@ async function startNext() {
   }
 }
 
-// Synthetic previews never read or capture the current chat DOM.
+/**
+ * Synthetic previews never read or capture the current chat DOM.
+ * @param {HostRequester} controller
+ * @param {string} id
+ * @param {number} revision
+ * @param {number} [width]
+ * @param {{ signal?: AbortSignal }} [options]
+ * @returns {Promise<string>}
+ */
 export function previewUrl(
   controller,
   id,
@@ -119,13 +159,13 @@ export function previewUrl(
     ":" +
     applicationLocale(document, navigator);
   if (cache.has(key)) {
-    const job = cache.get(key);
+    const job = /** @type {PreviewJob} */ (cache.get(key));
     cache.delete(key);
     cache.set(key, job);
     return subscribe(job, signal);
   }
-  if (jobs.has(key)) return subscribe(jobs.get(key), signal);
-  const job = {
+  if (jobs.has(key)) return subscribe(/** @type {PreviewJob} */ (jobs.get(key)), signal);
+  const job = /** @type {PreviewJob} */ ({
     key,
     controller,
     id,
@@ -133,7 +173,7 @@ export function previewUrl(
     width,
     abort: new AbortController(),
     owners: new Set(),
-  };
+  });
   job.promise = new Promise((resolve, reject) => {
     job.resolve = resolve;
     job.reject = reject;
@@ -149,6 +189,14 @@ export function previewUrl(
   return promise;
 }
 
+/**
+ * @param {{ c: HostRequester, pageResources: (() => void)[] }} panel
+ * @param {HTMLElement} container
+ * @param {string} id
+ * @param {number} revision
+ * @param {number} [width]
+ * @param {{ onVisible?: () => void }} [options]
+ */
 export function mountPreview(
   panel,
   container,
@@ -190,6 +238,6 @@ export function mountPreview(
 }
 export function disposePreviews() {
   for (const job of [...jobs.values()]) cancel(job);
-  for (const job of cache.values()) URL.revokeObjectURL(job.url);
+  for (const job of cache.values()) URL.revokeObjectURL(/** @type {string} */ (job.url));
   cache.clear();
 }

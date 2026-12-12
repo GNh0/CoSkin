@@ -5,6 +5,7 @@ using CoSkin;
 
 var scratch = Path.Combine(Path.GetTempPath(), "coskin-asset-storage-tests-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(scratch);
+DiagnosticLog.Configure(scratch); // never write the real store's log
 var checks = 0;
 void Check(bool value, string message)
 {

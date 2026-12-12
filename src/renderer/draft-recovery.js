@@ -1,3 +1,4 @@
+// @ts-check
 import { applicationLocale } from "./locale.js";
 import { h } from "./components.js";
 
@@ -7,6 +8,7 @@ const labels = {
   ja: ["復元できる編集下書き", "復元", "新しいテーマとして復元"],
   "zh-CN": ["可恢复的编辑草稿", "恢复", "恢复为新主题"],
 };
+/** @param {import("./panel.js").Panel} panel */
 export function draftRecovery(panel) {
   const drafts = (panel.recoverableDrafts || []).filter((draft) => !draft.active);
   if (!drafts.length) return null;

@@ -1,7 +1,10 @@
+// @ts-check
 import { h } from "./components.js";
 import { t } from "./messages.js";
 import { uploadFile } from "./file-transfer.js";
 
+/** @typedef {import("./panel.js").Panel} Panel */
+/** @param {Panel} panel */
 export function customEffectLibrary(panel) {
   const root = h("div", { class: "custom-effect-library" });
   const file = h("input", {
@@ -11,7 +14,7 @@ export function customEffectLibrary(panel) {
     "aria-label": t("control.importEffect"),
   });
   file.onchange = panel.action(async () => {
-    const selected = file.files[0];
+    const selected = file.files?.[0];
     if (!selected) return;
     if (selected.size > 65536) throw Error(t("control.effectFileLimit"));
     const result = await uploadFile(panel.c, selected, "effect-import");

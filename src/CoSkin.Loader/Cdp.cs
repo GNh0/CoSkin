@@ -33,7 +33,7 @@ internal sealed class Cdp : IAsyncDisposable
         try
         {
             var forwarded = JsonNode.Parse(payload)!.AsObject();
-            if (forwarded["id"]?.GetValue<int>() == rendererId && forwarded["method"]?.GetValue<string>() == "Runtime.bindingCalled" && forwarded["params"]?["name"]?.GetValue<string>() == "__coskinRequest") Event?.Invoke(forwarded);
+            if (forwarded["id"]?.GetValue<int>() == rendererId && forwarded["method"]?.GetValue<string>() == "Runtime.bindingCalled" && forwarded["params"]?["name"]?.GetValue<string>() == ProtocolContract.RequestBinding) Event?.Invoke(forwarded);
         }
         catch (Exception error) when (error is System.Text.Json.JsonException or InvalidOperationException or FormatException) { System.Diagnostics.Debug.WriteLine(error); }
     }
@@ -41,6 +41,57 @@ internal sealed class Cdp : IAsyncDisposable
     private readonly CancellationToken cancellation;
     private readonly SemaphoreSlim functionLock = new(1, 1);
     private string? windowObject;
+    // CoSkin's renderer runs in its own isolated world when the debugger allows
+    // it, so page scripts cannot reach window.__coskin or the request binding.
+    // The DOM is shared; only JavaScript globals are separate.
+    internal const string WorldName = "CoSkin";
+    private readonly SemaphoreSlim worldLock = new(1, 1);
+    private int? worldContext;
+    internal bool Isolated { get; private set; }
+    /// <summary>Creates the isolated world. False keeps evaluation in the page's main world.</summary>
+    internal async Task<bool> TryUseIsolatedWorld(TimeSpan timeout)
+    {
+        try
+        {
+            Isolated = true;
+            await WorldContext(timeout);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or TimeoutException or KeyNotFoundException or InvalidOperationException or NullReferenceException)
+        {
+            Isolated = false;
+            worldContext = null;
+            DiagnosticLog.Record("isolated-world-unavailable", error, reason: "id=" + rendererId);
+            return false;
+        }
+    }
+    private async Task<int> WorldContext(TimeSpan timeout)
+    {
+        if (worldContext is int known) return known;
+        if (!await worldLock.WaitAsync(timeout, cancellation)) throw new TimeoutException("CoSkin 실행 공간 준비 시간이 초과되었습니다.");
+        try
+        {
+            if (worldContext is int ready) return ready;
+            var tree = await Send("Page.getFrameTree", null, timeout);
+            var frame = tree["frameTree"]?["frame"]?["id"]?.GetValue<string>() ?? throw new InvalidDataException("Codex 화면 프레임을 찾지 못했습니다.");
+            var world = await Send("Page.createIsolatedWorld", new JsonObject { ["frameId"] = frame, ["worldName"] = WorldName, ["grantUniveralAccess"] = false }, timeout);
+            var id = world["executionContextId"]?.GetValue<int>() ?? throw new InvalidDataException("CoSkin 실행 공간을 만들지 못했습니다.");
+            worldContext = id;
+            return id;
+        }
+        finally { worldLock.Release(); }
+    }
+    private static bool LostContext(IOException error) =>
+        error.Message.Contains("Cannot find context with specified id", StringComparison.Ordinal) ||
+        error.Message.Contains("Execution context was destroyed", StringComparison.Ordinal) ||
+        error.Message.Contains("Could not find object with given id", StringComparison.Ordinal);
+    /// <summary>The binding parameters: scoped to the CoSkin world when it is in use.</summary>
+    internal JsonObject BindingParameters(string name)
+    {
+        var parameters = new JsonObject { ["name"] = name };
+        if (Isolated) parameters["executionContextName"] = WorldName;
+        return parameters;
+    }
     private NamedPipeClientStream? pipe;
     private Task? receiveTask;
     private int disposed;
@@ -69,14 +120,19 @@ internal sealed class Cdp : IAsyncDisposable
         await socket.ConnectAsync(uri, cancellation);
         receiveTask = Receive();
     }
+    // One malformed reply or a throwing event handler must fail only its own
+    // request: this loop carries every Codex window on the pipe.
     private void Deliver(JsonObject obj)
     {
-        if (obj["id"] is JsonNode id && pending.TryRemove(id.GetValue<int>(), out var completion))
+        if (obj["id"] is JsonValue id && id.TryGetValue<int>(out var requestId) && pending.TryRemove(requestId, out var completion))
         {
             if (obj["error"] is not null) completion.TrySetException(new IOException(obj["error"]!.ToJsonString()));
-            else completion.TrySetResult(obj["result"]!.AsObject());
+            else if (obj["result"] is JsonObject result) completion.TrySetResult(result);
+            else completion.TrySetException(new InvalidDataException("Codex 응답 형식 오류"));
+            return;
         }
-        else Event?.Invoke(obj);
+        try { Event?.Invoke(obj); }
+        catch (Exception error) when (error is not OutOfMemoryException) { DiagnosticLog.Record("cdp-event", error); }
     }
     private async Task ReceivePipe()
     {
@@ -90,7 +146,8 @@ internal sealed class Cdp : IAsyncDisposable
                 if (length < 2 || length > 8 * 1024 * 1024) throw new InvalidDataException("파이프 응답 크기 제한");
                 var message = new byte[length];
                 await pipe.ReadExactlyAsync(message, cancellation);
-                Deliver(JsonNode.Parse(message)!.AsObject());
+                if (JsonNode.Parse(message) is JsonObject parsed) Deliver(parsed);
+                else DiagnosticLog.Record("pipe-receive", reason: "non-object message");
             }
         }
         catch (Exception error) { if (!cancellation.IsCancellationRequested) DiagnosticLog.Record("pipe-receive", error); FailPending(error); }
@@ -114,7 +171,8 @@ internal sealed class Cdp : IAsyncDisposable
                     if (message.Length > 8 * 1024 * 1024)
                         throw new InvalidDataException("응답 크기 제한");
                 } while (!result.EndOfMessage);
-                Deliver(JsonNode.Parse(message.ToArray())!.AsObject());
+                if (JsonNode.Parse(message.ToArray()) is JsonObject parsed) Deliver(parsed);
+                else DiagnosticLog.Record("cdp-receive", reason: "non-object message");
             }
         }
         catch (Exception e) { if (!stop.IsCancellationRequested) DiagnosticLog.Record("cdp-receive", e); FailPending(e); }
@@ -167,9 +225,38 @@ internal sealed class Cdp : IAsyncDisposable
     }
     internal async Task<JsonNode?> Evaluate(string expression, TimeSpan? timeout = null)
     {
-        var result = await Send("Runtime.evaluate", new JsonObject { ["expression"] = expression, ["awaitPromise"] = true, ["returnByValue"] = true }, timeout);
+        JsonObject result;
+        if (!Isolated)
+            result = await Send("Runtime.evaluate", new JsonObject { ["expression"] = expression, ["awaitPromise"] = true, ["returnByValue"] = true }, timeout);
+        else
+        {
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            TimeSpan Left() => (timeout ?? TimeSpan.FromSeconds(30)) - started.Elapsed is var left && left > TimeSpan.Zero ? left : throw new TimeoutException("Codex 요청 시간이 초과되었습니다.");
+            for (var attempt = 0; ; attempt++)
+            {
+                var context = await WorldContext(Left());
+                try
+                {
+                    result = await Send("Runtime.evaluate", new JsonObject { ["expression"] = expression, ["contextId"] = context, ["awaitPromise"] = true, ["returnByValue"] = true }, Left());
+                    break;
+                }
+                // A reload destroys the world with the page. Make a new one; the
+                // renderer is then missing there, and the next probe re-injects it.
+                catch (IOException error) when (attempt == 0 && !IsClosed && LostContext(error))
+                {
+                    if (worldContext == context) worldContext = null;
+                }
+            }
+        }
         if (result["exceptionDetails"] is not null)
             throw new InvalidDataException(result["exceptionDetails"]!.ToJsonString());
+        return result["result"]?["value"];
+    }
+    /// <summary>Evaluates in the page's own world, for the small page helper only.</summary>
+    internal async Task<JsonNode?> EvaluateMainWorld(string expression, TimeSpan? timeout = null)
+    {
+        var result = await Send("Runtime.evaluate", new JsonObject { ["expression"] = expression, ["awaitPromise"] = true, ["returnByValue"] = true }, timeout);
+        if (result["exceptionDetails"] is not null) throw new InvalidDataException(result["exceptionDetails"]!.ToJsonString());
         return result["result"]?["value"];
     }
     internal async Task<JsonObject> SetBackgroundView(bool active)
@@ -200,7 +287,9 @@ internal sealed class Cdp : IAsyncDisposable
             {
                 if (windowObject is null)
                 {
-                    var window = await Send("Runtime.evaluate", new JsonObject { ["expression"] = "window", ["returnByValue"] = false }, Remaining());
+                    var windowRequest = new JsonObject { ["expression"] = "window", ["returnByValue"] = false };
+                    if (Isolated) windowRequest["contextId"] = await WorldContext(Remaining());
+                    var window = await Send("Runtime.evaluate", windowRequest, Remaining());
                     windowObject = window["result"]?["objectId"]?.GetValue<string>() ?? throw new IOException("Codex 함수 연결을 준비하지 못했습니다.");
                 }
                 objectId = windowObject;
@@ -216,11 +305,10 @@ internal sealed class Cdp : IAsyncDisposable
                     ["awaitPromise"] = true, ["returnByValue"] = true,
                 }, Remaining());
             }
-            catch (IOException error) when (attempt == 0 && !IsClosed &&
-                (error.Message.Contains("Could not find object with given id", StringComparison.Ordinal) || error.Message.Contains("Cannot find context with specified id", StringComparison.Ordinal)))
+            catch (IOException error) when (attempt == 0 && !IsClosed && LostContext(error))
             {
                 await AcquireFunctionLock();
-                try { if (windowObject == objectId) windowObject = null; }
+                try { if (windowObject == objectId) { windowObject = null; worldContext = null; } }
                 finally { functionLock.Release(); }
                 continue;
             }

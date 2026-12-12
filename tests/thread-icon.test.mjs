@@ -73,7 +73,7 @@ test("RTL theme icon occupies the leading edge without using the trailing status
   const layout = new ThreadIconLayout(element, () => ({ paddingInlineStart: "6px", direction: "rtl" }));
   const box = layout.position({}, { height: 30 });
   assert.equal(box.left, "auto");
-  assert.equal(box.right, "6px");
+  assert.equal(box.right, "7px"); // at least its vertical margin from the edge
   assert.equal(box.width, "16px");
   layout.dispose();
   assert.equal(element.style.getPropertyValue("padding-inline-start"), "");
@@ -108,4 +108,16 @@ test("More menu destinations use observed IDs and ignore mounted hidden duplicat
   }
   assert.equal(targets.length, navigationDestinations.length);
   assert.equal(targets.find((item) => item.target === "navigation.code-review").el.id, "pull-requests");
+});
+
+test("a pinned chat without native start padding keeps its icon in the folder chats' column", () => {
+  const nested = { style: inlineStyle({ "padding-inline-start": "8px" }) };
+  const pinned = { style: inlineStyle({ "padding-inline-start": "0px" }) };
+  const style = { sizePx: 14 };
+  const row = { height: 30 };
+  const inFolder = new ThreadIconLayout(nested, () => ({ paddingInlineStart: "8px", direction: "ltr" })).position(style, row);
+  const topLevel = new ThreadIconLayout(pinned, () => ({ paddingInlineStart: "0px", direction: "ltr" })).position(style, row);
+  assert.equal(inFolder.left, "8px");
+  assert.equal(topLevel.left, "8px");
+  assert.equal(pinned.style.getPropertyValue("padding-inline-start"), "28px");
 });

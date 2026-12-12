@@ -1,4 +1,4 @@
-import { build } from "esbuild";
+import { build, transform } from "esbuild";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -37,6 +37,17 @@ const sourceModules = {
         namespace: "workspace",
       };
     });
+    build.onLoad({ filter: /\.css$/, namespace: "workspace" }, async (args) => ({
+      // Page CSS is injected as text; minify it like the script around it.
+      contents: (
+        await transform(fs.readFileSync(path.resolve(workspace, args.path), "utf8"), {
+          loader: "css",
+          minify: true,
+          target: "chrome140",
+        })
+      ).code,
+      loader: "text",
+    }));
     build.onLoad({ filter: /.*/, namespace: "workspace" }, (args) => ({
       contents: fs.readFileSync(path.resolve(workspace, args.path), "utf8"),
       loader: args.path.endsWith(".css")
@@ -54,7 +65,10 @@ const common = {
   format: "iife",
   platform: "browser",
   target: "chrome140",
-  minify: false,
+  // Sent to every Codex window on each attach and reload; the external source
+  // map keeps diagnostics readable.
+  minify: true,
+  keepNames: true,
   legalComments: "none",
   plugins: [sourceModules],
 };
@@ -75,7 +89,8 @@ await build({
   format: "iife",
   platform: "browser",
   target: "chrome140",
-  minify: false,
+  minify: true,
+  keepNames: true,
   sourcemap: "external",
   legalComments: "none",
   plugins: [sourceModules],

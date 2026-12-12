@@ -1,3 +1,4 @@
+// @ts-check
 import { h, icon } from "./components.js";
 import { t } from "./messages.js";
 import { text } from "./strings.js";
@@ -7,6 +8,8 @@ import {
   updateDetailDraft,
 } from "./detail-navigation.js";
 
+/** @typedef {import("./panel.js").Panel} Panel */
+/** @param {Panel} panel */
 export function themeMetadata(panel, creating = false) {
   const manifest = creating
     ? { name: "", description: "", author: { name: t("panel.user") } }
@@ -77,7 +80,7 @@ export function themeMetadata(panel, creating = false) {
   });
   for (const input of [name, description, author])
     input.disabled = !!panel.busy;
-  save.disabled = panel.busy;
+  save.disabled = !!panel.busy;
   const cancel = panel.button(t("panel.cancel"), () => {
     if (!creating) clearDetailDraft(panel, "metadata");
     panel.metadataMode = null;
@@ -89,10 +92,14 @@ export function themeMetadata(panel, creating = false) {
     description: description.value,
     author: author.value,
   });
+  /** @typedef {{ name: string, description: string, author: string }} MetadataValues */
+  /** @param {MetadataValues} input */
   const saveMetadata = async (input) => {
     if (!root.reportValidity()) return false;
-    const saved = Object.fromEntries(
-      Object.entries(input).map(([key, value]) => [key, value.trim()]),
+    const saved = /** @type {MetadataValues} */ (
+      Object.fromEntries(
+        Object.entries(input).map(([key, value]) => [key, value.trim()]),
+      )
     );
     if (!saved.name || !saved.author) return false;
     if (creating) await panel.create(saved);

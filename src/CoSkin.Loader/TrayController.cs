@@ -63,6 +63,7 @@ internal sealed class TrayController : IDisposable
     }
     // Shell registration may recover later; readiness is the resident message loop.
     internal Task Ready => tray.Ready;
+    internal void SetTip(string? text) => tray.SetTip(text);
     internal bool NotificationIconAvailable => tray.IconAvailable;
     internal void ReportConnectionFailure(Exception error) => tray.ShowNotice(TrayMessages.Error(library.Locale,
         error is TrayActionException action ? action.Code : Failure.Describe(error).Code));
@@ -117,8 +118,7 @@ internal sealed class TrayController : IDisposable
         if (command.Action == TrayAction.Exit)
         {
             DiagnosticLog.Record("stop-requested", reason: "user-tray-exit");
-            foreach (var window in participants)
-                await window.Evaluate("window.__coskin?.persistDraftForExit()");
+            await Program.PersistDraftsForExit(participants);
             stop();
             return;
         }
@@ -146,7 +146,7 @@ internal sealed class TrayController : IDisposable
                 _ => settings with { AutomaticUpdates = !settings.AutomaticUpdates }
             };
             library.Preferences.Write(settings);
-            await RendererNotifications.Broadcast(participants, "window.__coskin?.receiveRuntimeSettings(" + Library.PreferenceDocument(settings).ToJsonString() + ")",
+            await RendererNotifications.Broadcast(participants, RendererMethod.ReceiveRuntimeSettings.With(Library.PreferenceDocument(settings)),
                 (window, error) => DiagnosticLog.Record("runtime-settings-notification-failure", error, reason: "id=" + window.RendererId));
             return;
         }
@@ -168,21 +168,21 @@ internal sealed class TrayController : IDisposable
         await activate(selected);
         if (command.Action == TrayAction.BackgroundView)
         {
-            if ((await selected.Evaluate("window.__coskin?.backgroundView?.toggle()", TimeSpan.FromSeconds(2)))?.GetValue<bool>() != true)
+            if (!RendererCalls.IsTrue(await selected.Call(RendererMethod.BackgroundViewToggle, TimeSpan.FromSeconds(2))))
                 throw new TrayActionException("not-connected");
             return;
         }
         if (command.Action is TrayAction.Library or TrayAction.Settings)
         {
-            if ((await selected.Evaluate(command.Action == TrayAction.Settings ? "window.__coskin?.openSettings()" : "window.__coskin?.openLibrary()"))?.GetValue<bool>() != true)
+            if (!RendererCalls.IsTrue(await selected.Call(command.Action == TrayAction.Settings ? RendererMethod.OpenSettings : RendererMethod.OpenLibrary)))
                 throw new TrayActionException("not-connected");
             return;
         }
         foreach (var window in participants)
-            if ((await window.Evaluate("Boolean(window.__coskin?.panel?.dirty || window.__coskin?.panel?.editing || window.__coskin?.panel?.busy || window.__coskin?.panel?.session?.previewing)"))?.GetValue<bool>() == true)
+            if (RendererCalls.IsTrue(await window.Query(RendererQuery.TrayEditing)))
             {
                 await activate(window);
-                await window.Evaluate("window.__coskin?.panel?.notify(window.__coskin?.trayBusyMessage())");
+                await window.Query(RendererQuery.TrayBusyNotice);
                 return;
             }
         JsonObject operation;
@@ -203,13 +203,13 @@ internal sealed class TrayController : IDisposable
         {
             foreach (var window in participants)
             {
-                if ((await window.Evaluate("window.__coskin?.beginExternalUpdate()"))?.GetValue<bool>() != true)
+                if (!RendererCalls.IsTrue(await window.Call(RendererMethod.BeginExternalUpdate.With(false))))
                     throw new TrayActionException("busy");
                 acquired.Add(window);
             }
             await request(selected, operation);
             var summary = await library.Handle(new JsonObject { ["op"] = "list" }, _ => Task.CompletedTask, (_, _) => Task.CompletedTask);
-            await RendererNotifications.Broadcast(participants, "window.__coskin?.receiveSummary(" + summary.ToJsonString() + ")",
+            await RendererNotifications.Broadcast(participants, RendererMethod.ReceiveSummary.With(summary),
                 (window, error) => DiagnosticLog.Record("summary-notification-failure", error, reason: "id=" + window.RendererId));
         }
         finally
@@ -217,7 +217,7 @@ internal sealed class TrayController : IDisposable
             foreach (var window in acquired)
                 try
                 {
-                    await window.Evaluate("window.__coskin?.endExternalUpdate()");
+                    await window.Call(RendererMethod.EndExternalUpdate);
                 }
                 catch (Exception error) { Console.Error.WriteLine(Failure.Describe(error).Message); }
         }

@@ -129,3 +129,22 @@ test("스크롤 중 GIF 시계는 현재 프레임과 반복 횟수를 보존하
   assert.equal(advanceTimeline(timeline, [100, 200, 300], 0, 1300), true);
   assert.equal(timeline.index, 2);
 });
+
+test("streamed message content (copy buttons, headings) does not trigger rediscovery, a new message does", () => {
+  const inMessage = {
+    nodeType: 1,
+    closest: (selector) => (selector.includes("[data-message-id]") ? {} : null),
+    matches: () => false,
+    querySelector: () => null,
+  };
+  const copyButton = node({ relevant: true });
+  assert.equal(
+    mutationNeedsDiscovery([{ type: "childList", target: inMessage, addedNodes: [copyButton], removedNodes: [] }]),
+    false,
+  );
+  const list = node();
+  assert.equal(
+    mutationNeedsDiscovery([{ type: "childList", target: list, addedNodes: [node({ relevant: true })], removedNodes: [] }]),
+    true,
+  );
+});

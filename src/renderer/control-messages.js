@@ -1,3 +1,4 @@
+// @ts-check
 export const controlMessages = {
   ko: {
     runtimeCompatibilityUpdates: "화면 호환 자동 수정",
@@ -119,6 +120,7 @@ export const controlMessages = {
     contain: "전체 보이기",
     cover: "영역 채우기",
     stretch: "늘이기",
+    tile: "바둑판식",
     animatedImage: "GIF·영상 재생",
     videoPlaybackRate: "동영상 재생 배속",
     play: "재생",
@@ -255,6 +257,7 @@ export const controlMessages = {
     contain: "Show entire image",
     cover: "Fill area",
     stretch: "Stretch",
+    tile: "Tile",
     animatedImage: "GIF / video playback",
     videoPlaybackRate: "Video playback speed",
     play: "Play",
@@ -392,6 +395,7 @@ export const controlMessages = {
     contain: "画像全体を表示",
     cover: "領域を埋める",
     stretch: "引き伸ばす",
+    tile: "並べて表示",
     animatedImage: "GIF・動画の再生",
     videoPlaybackRate: "動画の再生速度",
     play: "再生",
@@ -526,6 +530,7 @@ export const controlMessages = {
     contain: "显示完整图片",
     cover: "填充区域",
     stretch: "拉伸",
+    tile: "平铺",
     animatedImage: "GIF / 视频播放",
     videoPlaybackRate: "视频播放速度",
     play: "播放",
@@ -695,4 +700,49 @@ Object.assign(controlMessages["zh-CN"], {
     "CoSkin {version}已就绪。请结束编辑或预览并保存设置后再安装。",
   runtimeUpdateretrypending: "稍后将重新检查更新服务器。",
   runtimeUpdateupdating: "正在安装更新。CoSkin将重启，主题和Codex会保留。",
+});
+// Theme detail page (2026 redesign).
+Object.assign(controlMessages.ko, {
+  detailApplied: "현재 적용 중",
+  detailOutdated: "적용된 버전보다 새 변경이 있습니다",
+  detailApplyChanges: "변경사항 적용",
+  detailReapply: "다시 적용",
+  detailNoDescription: "설명이 없습니다.",
+  detailMore: "더 보기",
+  detailEditInfo: "이름·설명 수정",
+  folderSummary: "하위 폴더 {folders}개 · 테마 {total}개",
+  folderThemes: "테마 {total}개",
+});
+Object.assign(controlMessages.en, {
+  detailApplied: "Applied now",
+  detailOutdated: "Newer changes than the applied version",
+  detailApplyChanges: "Apply changes",
+  detailReapply: "Apply again",
+  detailNoDescription: "No description.",
+  detailMore: "More",
+  detailEditInfo: "Edit name and description",
+  folderSummary: "{folders} subfolders · {total} themes",
+  folderThemes: "{total} themes",
+});
+Object.assign(controlMessages.ja, {
+  detailApplied: "適用中",
+  detailOutdated: "適用中のバージョンより新しい変更があります",
+  detailApplyChanges: "変更を適用",
+  detailReapply: "再適用",
+  detailNoDescription: "説明はありません。",
+  detailMore: "その他",
+  detailEditInfo: "名前と説明を編集",
+  folderSummary: "サブフォルダー{folders}件 · テーマ{total}件",
+  folderThemes: "テーマ{total}件",
+});
+Object.assign(controlMessages["zh-CN"], {
+  detailApplied: "正在使用",
+  detailOutdated: "有比已应用版本更新的更改",
+  detailApplyChanges: "应用更改",
+  detailReapply: "重新应用",
+  detailNoDescription: "暂无说明。",
+  detailMore: "更多",
+  detailEditInfo: "编辑名称和说明",
+  folderSummary: "{folders}个子文件夹 · {total}个主题",
+  folderThemes: "{total}个主题",
 });

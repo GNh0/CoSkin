@@ -39,6 +39,7 @@ internal static class PipeTransportTests
                 return;
             }
             check((await main.Send("CoSkin.list"))["targets"]!.AsArray().Count == 1, "인증된 실제 Node 파이프에서 .NET 창 목록 조회");
+            await CheckIsolatedWorld(main, check);
             var large = new string('가', 350000);
             check((await renderer.Evaluate(large))!.GetValue<string>() == large && !child.HasExited, ".NET/Electron 릴레이 형식의 1MB 파이프 왕복 검증");
             var typedLarge = large + "\n인자 안의 따옴표\"와 경로\\ 및 ${표현식}도 데이터입니다.";
@@ -224,8 +225,9 @@ internal static class PipeTransportTests
         check((await survivor.Evaluate("survivor-after-timeout"))?.GetValue<string>() == "survivor-after-timeout" && !main.IsClosed,
             "한 창 타임아웃 후 다른 창의 실제 응답과 공유 파이프 유지");
         var notificationFailures = new List<Exception>();
+        await survivor.Evaluate("fixture-refresh-second:stalled");
         var notificationClock = Stopwatch.StartNew();
-        await RendererNotifications.Broadcast([disappearing, survivor], "fixture-stalled-renderer",
+        await RendererNotifications.Broadcast([disappearing, survivor], RendererMethod.RefreshDecorations,
             (_, error) => notificationFailures.Add(error));
         check(notificationFailures.Count == 1 && notificationFailures[0] is TimeoutException && notificationClock.Elapsed < TimeSpan.FromSeconds(5) && !main.IsClosed,
             "응답 없는 창의 사후 알림은 실제 2초 상한에서 끝나고 다음 창·공유 연결을 유지");
@@ -240,7 +242,7 @@ internal static class PipeTransportTests
                 "목록 조회 후 평가 도중 닫힌 주 창의 실제 프로토콜 오류 격리");
         }
         var failures = new List<int>();
-        await RendererNotifications.Broadcast([disappearing, survivor], "window.__coskin?.receiveSummary({})",
+        await RendererNotifications.Broadcast([disappearing, survivor], RendererMethod.ReceiveSummary.With(new JsonObject()),
             (window, _) => failures.Add(window.RendererId));
         check(failures.SequenceEqual([2]) && (await survivor.Evaluate("fixture-summary-count"))?.GetValue<int>() == 1,
             "닫힌 다른 창의 요약 전달 실패 뒤에도 정상 창에 요약을 전달하며 저장 결과를 바꾸지 않음");
@@ -256,6 +258,25 @@ internal static class PipeTransportTests
             "인증·검증 실패와 외부 문서의 기존 연결 차단 경계 보존");
     }
 
+    private static async Task CheckIsolatedWorld(Cdp main, Action<bool, string> check)
+    {
+        await using var isolated = new Cdp(main, 1);
+        check(await isolated.TryUseIsolatedWorld(TimeSpan.FromSeconds(2)) && isolated.Isolated, "렌더러용 isolated world 생성");
+        check(isolated.BindingParameters(ProtocolContract.RequestBinding)["executionContextName"]?.GetValue<string>() == Cdp.WorldName,
+            "요청 바인딩은 CoSkin 실행 공간에만 등록");
+        var first = await isolated.Evaluate("fixture-world-echo");
+        var context = first?["context"]?.GetValue<int>();
+        check(context is > 1000, "평가는 CoSkin 실행 공간의 contextId로 실행");
+        await isolated.Evaluate("fixture-world-reload");
+        var after = await isolated.Evaluate("fixture-world-echo");
+        check(after?["context"]?.GetValue<int>() is int next && next != context && after["worldsCreated"]?.GetValue<int>() == first!["worldsCreated"]!.GetValue<int>() + 1,
+            "새로고침으로 실행 공간이 사라지면 한 번 새로 만들어 같은 평가를 이어감");
+        check((await isolated.EvaluateMainWorld("fixture-world-echo"))?["context"] is null, "페이지 보조 코드 평가는 메인 월드에서 실행");
+        await using var unsupported = new Cdp(main, 2);
+        check(!await unsupported.TryUseIsolatedWorld(TimeSpan.FromSeconds(2)) && !unsupported.Isolated &&
+            unsupported.BindingParameters(ProtocolContract.RequestBinding)["executionContextName"] is null,
+            "실행 공간을 만들 수 없는 연결은 기존 메인 월드 방식으로 동작");
+    }
     private static async Task CheckInvocationRecovery(Cdp renderer, Action<bool, string> check)
     {
         const string echo = "function(value) { return value; }";

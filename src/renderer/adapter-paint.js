@@ -1,3 +1,4 @@
+// @ts-check
 import { featurePagePaintSources } from "./page-surfaces.js";
 import { defaultCompatibility } from "./app-compatibility.js";
 import {
@@ -12,28 +13,42 @@ const shellStrategy = new ShellSurfaceStrategy();
 const pseudoStrategy = new PseudoBackdropStrategy();
 const maskStrategy = new ComposerMaskStrategy();
 
-// Code-owned paint boundaries. External webviews and editor content are excluded.
-const composerBodySelector =
-  "[data-composer-surface-variant][data-composer-layout],[data-composer-body]";
-const composerSelector =
-  composerBodySelector +
-  ',[data-composer-rail-item="present"],[data-composer-rail][data-composer-rail-placement="above"]';
-const commonSelector =
-  '[data-app-shell-main-surface],[data-app-shell-compact-page-gutter],[data-new-tab-scroll-root],[data-app-shell-focus-area="main"] > div,[data-app-shell-focus-area="main"] [class~="electron:bg-surface"],[role="tabpanel"][data-app-shell-tab-panel-controller][data-tab-id^="text-editor:"] nav.h-toolbar-pane.bg-surface,[role="tabpanel"][data-app-shell-tab-panel-controller] div.relative.h-12.w-full.bg-surface,file-tree-container[data-file-tree-virtualized="true"]';
-const footerSelector =
-  '[data-thread-scroll-footer="true"] > div,[data-app-action-timeline-scroll] .pointer-events-none.sticky > .pointer-events-none.absolute.bg-gradient-to-t';
-const threadFooterSelector = '[data-thread-scroll-footer="true"]';
+/**
+ * One element a paint target clears so the theme shows through it.
+ * @typedef {object} PaintSource
+ * @property {Element} element
+ * @property {boolean} clearImage
+ * @property {boolean} [summaryHeader]
+ * @property {boolean} [fileTree]
+ * @property {boolean} [panelBackdrop]
+ * @property {boolean} [chromeText]
+ * @property {boolean} [chromeHeader]
+ * @property {boolean} [preserveBackground]
+ * @property {boolean} [clearBorder]
+ * @property {boolean} [clearShadow]
+ * @property {boolean} [pseudoOnly]
+ * @property {string[]} [pseudoBackdrops]
+ * @property {string} [reason]
+ */
+/** @typedef {typeof defaultCompatibility} CompatibilityProfile */
+/** @typedef {CompatibilityProfile["paint"]} PaintHooks */
+
+// Codex paint hooks come from the app profile's "paint" section; code owns
+// the boundaries. External webviews and editor content are excluded.
+const defaultPaint = defaultCompatibility.paint;
+/** @param {{ paint?: PaintHooks } | null | undefined} profile */
+const paintOf = (profile) => profile?.paint || defaultPaint;
+/** @param {PaintHooks} paint */
+const composerSelector = (paint) => paint.composerBody + "," + paint.composerRail;
+/** @param {PaintHooks} paint */
+const shellAnchorSelector = (paint) => paint.mainShell + "," + paint.paneShell;
 const protectedFooterSelector =
   '[data-coskin-ui],[data-coskin-decoration],[data-coskin-transition],iframe,webview,[role="dialog"],[role="menu"],[role="listbox"],[role="tooltip"],[popover]';
-const paneShellSelector =
-  '[data-app-shell-focus-area="secondary"],[data-app-shell-focus-area="right-panel"],[data-app-shell-focus-area="bottom-panel"],[data-app-shell-right-panel]';
-const shellAnchorSelector =
-  '[data-app-shell-focus-area="main"],[data-app-shell-main-surface],main,[role="main"],' +
-  paneShellSelector;
-const computerSurfaceSelector =
-  "[data-codex-cloud-computer],[data-dot-computer-preview]";
 const contentBoundarySelector = paintBoundarySelector;
+export const surfaceBackingSelector = defaultPaint.surfaceBacking;
+export const surfaceFadeSelector = defaultPaint.surfaceFade;
 
+/** @param {Element} element @param {DOMRect} bounds */
 function coversShell(element, bounds) {
   const rect = element.getBoundingClientRect();
   return (
@@ -44,18 +59,23 @@ function coversShell(element, bounds) {
   );
 }
 
-export function shellPaintMutationNeedsDiscovery(record) {
+/**
+ * @param {MutationRecord} record
+ * @param {PaintHooks} [paint]
+ */
+export function shellPaintMutationNeedsDiscovery(record, paint = defaultPaint) {
+  const target = /** @type {Element} */ (record.target);
   if (
     record.type !== "childList" ||
-    record.target.nodeType !== 1 ||
-    record.target.closest(contentBoundarySelector)
+    target.nodeType !== 1 ||
+    target.closest(contentBoundarySelector)
   )
     return false;
-  const anchor = record.target.closest(shellAnchorSelector);
+  const anchor = target.closest(shellAnchorSelector(paint));
   if (!anchor) return false;
-  const bounds = record.target.getBoundingClientRect();
+  const bounds = target.getBoundingClientRect();
   if (bounds.width < 180 || bounds.height < 180) return false;
-  return [...record.addedNodes].some(
+  return [.../** @type {NodeListOf<Element>} */ (record.addedNodes)].some(
     (element) =>
       element.nodeType === 1 &&
       element.isConnected &&
@@ -68,10 +88,17 @@ export function shellPaintMutationNeedsDiscovery(record) {
 // New pages can add opaque structural wrappers without a page-specific route.
 // Follow bounded full-area shell branches per pane. Message cards, editor content and
 // embedded computer/browser surfaces keep their native paint.
+/**
+ * @param {Element} root
+ * @param {ReturnType<typeof discoveryContext>} [context]
+ * @returns {Element[]}
+ */
 export function structuralShellPaintSources(
   root,
   context = discoveryContext(root),
 ) {
+  const paint = paintOf(context.profile);
+  /** @type {Set<Element>} */
   const result = new Set(
     shellStrategy.discover(context).map((source) => source.element),
   );
@@ -80,9 +107,9 @@ export function structuralShellPaintSources(
   // surface's ancestors instead, never its preview or controls, and stay
   // inside the native pane with the same full-area geometry requirement.
   for (const computer of [
-    ...root.querySelectorAll(computerSurfaceSelector),
+    ...root.querySelectorAll(paint.computer),
   ].slice(0, 32)) {
-    const pane = computer.closest(paneShellSelector);
+    const pane = computer.closest(paint.paneShell);
     if (!pane?.isConnected || pane.closest(contentBoundarySelector)) continue;
     const bounds = pane.getBoundingClientRect();
     if (bounds.width < 180 || bounds.height < 180) continue;
@@ -100,10 +127,14 @@ export function structuralShellPaintSources(
   return [...result];
 }
 
-function nativeComposerFooter(footer) {
+/**
+ * @param {Element | null | undefined} footer
+ * @param {PaintHooks} [paint]
+ */
+function nativeComposerFooter(footer, paint = defaultPaint) {
   if (
-    !footer?.matches(threadFooterSelector) ||
-    !footer.closest("[data-app-action-timeline-scroll]") ||
+    !footer?.matches(paint.threadFooter) ||
+    !footer.closest(paint.timeline) ||
     footer.closest(protectedFooterSelector)
   )
     return false;
@@ -112,16 +143,17 @@ function nativeComposerFooter(footer) {
     style.position === "absolute" &&
     style.pointerEvents === "none" &&
     [...footer.children].some((child) => {
-      if (!child.matches('[data-pip-obstacle="thread-footer"]')) return false;
-      const body = child.querySelector(composerBodySelector);
+      if (!child.matches(paint.footerObstacle)) return false;
+      const body = child.querySelector(paint.composerBody);
       return body && !body.closest(protectedFooterSelector);
     })
   );
 }
 
-function solidComposerBackdrop(element) {
+/** @param {Element} element @param {PaintHooks} paint */
+function solidComposerBackdrop(element, paint) {
   return (
-    nativeComposerFooter(element.parentElement) &&
+    nativeComposerFooter(element.parentElement, paint) &&
     element.tagName === "DIV" &&
     !element.children.length &&
     !element.textContent.trim() &&
@@ -129,6 +161,14 @@ function solidComposerBackdrop(element) {
   );
 }
 
+/**
+ * @param {string} target
+ * @param {Element} root
+ * @param {Map<Element, PaintSource>} [retained] the previous pass's sources
+ * @param {CompatibilityProfile} [profile]
+ * @param {import("./surface-discovery.js").PaintSnapshot} [snapshot]
+ * @returns {PaintSource[]}
+ */
 export function discoverPaintSources(
   target,
   root,
@@ -137,8 +177,9 @@ export function discoverPaintSources(
   snapshot,
 ) {
   const context = discoveryContext(root, retained, profile, snapshot);
+  const paint = paintOf(profile);
   if (target === "summary.surface")
-    return [...root.querySelectorAll("header")]
+    return [...root.querySelectorAll(paint.summaryHeader)]
       .filter(
         (element) =>
           element.isConnected && !element.closest("[data-coskin-ui]"),
@@ -147,13 +188,14 @@ export function discoverPaintSources(
   const composer = target === "composer.surface";
   if (!composer && target !== "app.background" && target !== "main.surface")
     return [];
+  /** @type {PaintSource[]} */
   const sources = [];
   const selector = composer
-    ? composerSelector
-    : commonSelector +
+    ? composerSelector(paint)
+    : paint.shell +
       "," +
-      footerSelector +
-      (target === "app.background" ? "," + threadFooterSelector : "");
+      paint.footer +
+      (target === "app.background" ? "," + paint.threadFooter : "");
   for (const element of context.snapshot.query(root, selector)) {
     if (
       !element.isConnected ||
@@ -169,20 +211,18 @@ export function discoverPaintSources(
       sources.push({
         element,
         clearImage: false,
-        fileTree: element.matches(
-          'file-tree-container[data-file-tree-virtualized="true"]',
-        ),
+        fileTree: element.matches(paint.fileTree),
       });
       continue;
     }
-    if (target === "app.background" && element.matches(threadFooterSelector)) {
+    if (target === "app.background" && element.matches(paint.threadFooter)) {
       // Focus mode can paint the footer itself. Its interactive sibling keeps
       // its own input/button paint; only this structural wrapper is cleared.
-      if (nativeComposerFooter(element))
+      if (nativeComposerFooter(element, paint))
         sources.push({ element, clearImage: false });
       continue;
     }
-    if (element.matches(footerSelector)) {
+    if (element.matches(paint.footer)) {
       const style = getComputedStyle(element);
       const gradient =
         style.backgroundImage.startsWith("linear-gradient(") ||
@@ -191,22 +231,19 @@ export function discoverPaintSources(
         style.pointerEvents === "none" &&
         style.position === "absolute" &&
         (gradient ||
-          (target === "app.background" && solidComposerBackdrop(element))) &&
+          (target === "app.background" && solidComposerBackdrop(element, paint))) &&
         !element.querySelector('button,input,textarea,[contenteditable="true"]')
       )
         sources.push({ element, clearImage: gradient });
       continue;
     }
     if (
-      (element.parentElement?.matches('[data-app-shell-focus-area="main"]') ||
-        element.matches('[class~="electron:bg-surface"]')) &&
-      !element.matches(
-        "[data-app-shell-main-surface],[data-app-shell-compact-page-gutter],[data-new-tab-scroll-root]",
-      )
+      (element.parentElement?.matches(paint.mainFocus) ||
+        element.matches(paint.surfaceClass)) &&
+      !element.matches(paint.shellExempt)
     ) {
       const main =
-        element.closest("[data-app-shell-main-surface]") ||
-        element.closest('[data-app-shell-focus-area="main"]');
+        element.closest(paint.mainMarker) || element.closest(paint.mainFocus);
       const bounds = main?.getBoundingClientRect();
       if (
         !bounds ||
@@ -218,11 +255,9 @@ export function discoverPaintSources(
       element,
       clearImage: false,
       panelBackdrop:
-        !!element.closest(paneShellSelector) &&
-        element.matches("[data-app-shell-compact-page-gutter]"),
-      fileTree: element.matches(
-        'file-tree-container[data-file-tree-virtualized="true"]',
-      ),
+        !!element.closest(paint.paneShell) &&
+        element.matches(paint.pageGutter),
+      fileTree: element.matches(paint.fileTree),
     });
   }
   if (!composer) {
@@ -236,22 +271,85 @@ export function discoverPaintSources(
         sources.push({ element, clearImage: false });
       }
   }
+  // Codex 26.1209 paints an opaque, pointer-events-none backing behind the main
+  // pane. It holds no content, so clearing it reveals the app background.
   if (target === "app.background")
-    for (const element of root.querySelectorAll(
-      'header.h-toolbar.draggable,[data-app-shell-titlebar="true"]',
-    )) {
+    for (const element of root.querySelectorAll(paint.surfaceBacking)) {
+      if (
+        !element.isConnected ||
+        element.closest("[data-coskin-ui],[data-coskin-decoration]") ||
+        element.children.length
+      )
+        continue;
+      const rect = element.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0)
+        sources.push({ element, clearImage: false });
+    }
+  // Its header fade is a light gradient image that reads as a white band over
+  // a wallpaper; clear the image as well as the color.
+  if (target === "app.background")
+    for (const element of root.querySelectorAll(paint.surfaceFade)) {
+      if (
+        !element.isConnected ||
+        element.closest("[data-coskin-ui],[data-coskin-decoration]") ||
+        element.children.length
+      )
+        continue;
+      const rect = element.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0)
+        sources.push({ element, clearImage: true });
+    }
+  // A thread with a profile (pet) header paints the same light fade without the
+  // data-app-shell-fade marker: an unmarked, click-through gradient band
+  // spanning the top of the main surface. Only its image and color are cleared;
+  // the avatar and name inside it keep their own paint.
+  if (target === "app.background")
+    for (const main of root.querySelectorAll(paint.mainMarker)) {
+      const bounds = main.getBoundingClientRect();
+      if (bounds.width < 180 || bounds.height < 180) continue;
+      for (const element of main.querySelectorAll(paint.gradientBand)) {
+        if (
+          !element.isConnected ||
+          element.matches(paint.surfaceFade) ||
+          element.closest(contentBoundarySelector)
+        )
+          continue;
+        const rect = element.getBoundingClientRect();
+        if (
+          rect.width < bounds.width * 0.6 ||
+          rect.height <= 0 ||
+          rect.height > 320 ||
+          rect.top - bounds.top > 120
+        )
+          continue;
+        if (
+          !getComputedStyle(element).backgroundImage.startsWith("linear-gradient(") &&
+          retained.get(element)?.clearImage !== true
+        )
+          continue;
+        sources.push({ element, clearImage: true });
+      }
+    }
+  if (target === "app.background")
+    for (const element of root.querySelectorAll(paint.titlebar)) {
       if (
         !element.isConnected ||
         element.closest("[data-coskin-ui],[data-coskin-decoration]")
       )
         continue;
       const rect = element.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0)
-        sources.push({ element, clearImage: false, chromeHeader: true });
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      // Codex 26.1209 also marks each pane's header as a titlebar. Only the
+      // window's own top bar keeps the readable chrome fill; pane headers sit
+      // over the wallpaper, so they are cleared and only their text is tuned.
+      if (rect.top > 4) sources.push({ element, clearImage: false, chromeText: true });
+      else sources.push({ element, clearImage: false, chromeHeader: true });
     }
   const plans = new Map(sources.map((source) => [source.element, source]));
   if (!composer)
-    for (const source of maskStrategy.discover(context, nativeComposerFooter)) {
+    for (const source of maskStrategy.discover(context, (/** @type {Element} */ footer) =>
+      nativeComposerFooter(footer, paint),
+    )) {
       if (target !== "app.background" && !source.clearImage) continue;
       const old = plans.get(source.element);
       plans.set(source.element, {

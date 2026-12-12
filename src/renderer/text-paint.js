@@ -1,12 +1,21 @@
+// @ts-check
 import { NativePaintScope } from "./native-paint.js";
+/** @type {WeakMap<Document, { style: HTMLStyleElement, count: number }>} */
 const sheets = new WeakMap();
 export class TextPaint {
+  /** @param {Element} element */
   constructor(element) {
     this.element = element;
     this.scope = new NativePaintScope();
     this.weightScope = new NativePaintScope();
     this.fontScope = new NativePaintScope();
   }
+  /**
+   * @param {string | null | undefined} color
+   * @param {number | string | null | undefined} weight
+   * @param {unknown} cascade
+   * @param {string | null | undefined} family
+   */
   set(color, weight, cascade, family) {
     if (color) this.scope.set(this.element, "color", color);
     else this.scope.dispose();
@@ -49,8 +58,10 @@ export class TextPaint {
       );
     }
   }
+  /** @param {boolean} enabled */
   cascade(enabled) {
     if (!enabled && !this.cascading) {
+      /** @type {boolean | undefined} */
       this.cascading = false;
       return;
     }
@@ -79,7 +90,7 @@ export class TextPaint {
       else
         this.element.setAttribute(
           "data-coskin-font-tone",
-          this.previousAttribute,
+          /** @type {string} */ (this.previousAttribute),
         );
       const sheet = sheets.get(document);
       if (sheet && --sheet.count === 0) {

@@ -1,37 +1,41 @@
+// @ts-check
 import { NativePaintScope } from "./native-paint.js";
 import { mcpGuestPaintProgram } from "./mcp-guest-paint.js";
+import { defaultPaint } from "./profile-selectors.js";
+import { GuestScripting } from "./guest-bridge.js";
 
-const hostSelector = '[class~="group/mcp-app"]';
+// The full-page MCP app host comes from the app profile. Which guest URLs count
+// as the original app's sandbox stays code-owned (it gates guest scripting).
+const hostSelector = defaultPaint.mcpHost;
 const protectedSelector =
   '[hidden],[aria-hidden="true"],[data-coskin-ui],[data-coskin-decoration],[data-coskin-transition],[role="dialog"],[role="menu"],[role="tooltip"]';
 
-function nativeMcpView(view) {
-  try {
-    const url = new URL(view.getURL());
-    return (
-      url.protocol === "codex-sandbox:" &&
-      /^mcp-app-[a-f0-9]+\.web-sandbox\.oaiusercontent\.com$/.test(
-        url.hostname,
-      ) &&
-      !url.port &&
-      !url.username &&
-      !url.password
-    );
-  } catch {
-    // Electron's guest is not ready immediately after the portal is mounted.
-    return false;
-  }
-}
+/** @typedef {import("./guest-bridge.js").WebviewElement} WebviewElement */
+/**
+ * @typedef {object} GuestState
+ * @property {boolean | null} active
+ * @property {number} version
+ * @property {Promise<void>} pending
+ * @property {{ paintedDocuments?: number, opaqueSurfaces?: number } | null} result
+ * @property {string | null} error
+ */
+/** @typedef {(event?: Event | MutationRecord[]) => void} WatchUpdate */
 
-function pageView(document, host, view) {
+/**
+ * @param {Document} document
+ * @param {Element} host
+ * @param {WebviewElement} view
+ * @param {GuestScripting} scripting
+ */
+function pageView(document, host, view, scripting) {
   if (
     !host.isConnected ||
     !view.isConnected ||
     view.closest(hostSelector) !== host ||
     host.closest(protectedSelector) ||
     view.closest(protectedSelector) ||
-    document.defaultView.getComputedStyle(host).position !== "fixed" ||
-    !nativeMcpView(view)
+    /** @type {Window} */ (document.defaultView).getComputedStyle(host).position !== "fixed" ||
+    !scripting.sandboxView(view)
   )
     return false;
   const bounds = host.getBoundingClientRect();
@@ -50,24 +54,32 @@ function pageView(document, host, view) {
 // verified original app page shells inherit the skin. External browser pages
 // and app content cards keep their own paint. Guest code is fixed by CoSkin.
 export class McpAppBackground {
+  /** @param {Document} document */
   constructor(document) {
     this.document = document;
+    /** @type {Map<WebviewElement, { host: Element, observer: MutationObserver, update: WatchUpdate }>} */
     this.watching = new Map();
+    /** @type {Map<WebviewElement, NativePaintScope>} */
     this.paint = new Map();
     this.enabled = false;
     this.disposed = false;
     this.guestOwner = crypto.randomUUID();
+    /** @type {Map<WebviewElement, GuestState>} */
     this.guests = new Map();
+    // Guest scripting goes through the page helper when CoSkin runs isolated.
+    this.scripting = new GuestScripting(document.defaultView);
   }
+  /** @param {unknown} enabled */
   refresh(enabled) {
     if (this.disposed) return;
     this.enabled = !!enabled;
+    /** @type {Map<WebviewElement, Element>} */
     const live = new Map();
     if (this.enabled)
       for (const host of [
         ...this.document.querySelectorAll(hostSelector),
       ].slice(0, 32))
-        for (const view of host.querySelectorAll("webview"))
+        for (const view of /** @type {NodeListOf<WebviewElement>} */ (host.querySelectorAll("webview")))
           if (view.closest(hostSelector) === host) live.set(view, host);
     for (const [view, watch] of this.watching)
       if (live.get(view) !== watch.host) {
@@ -79,13 +91,14 @@ export class McpAppBackground {
       }
     for (const [view, host] of live) {
       if (!this.watching.has(view)) {
+        /** @type {WatchUpdate} */
         const update = (event) =>
           this.update(
             view,
             host,
-            event?.type === "dom-ready" || event?.type === "did-navigate",
+            /** @type {Event | undefined} */ (event)?.type === "dom-ready" || /** @type {Event | undefined} */ (event)?.type === "did-navigate",
           );
-        const observer = new this.document.defaultView.MutationObserver(update);
+        const observer = new (/** @type {Window & typeof globalThis} */ (this.document.defaultView).MutationObserver)(update);
         for (const element of [host, view])
           observer.observe(element, {
             attributes: true,
@@ -98,11 +111,15 @@ export class McpAppBackground {
       this.update(view, host);
     }
   }
+  /**
+   * @param {WebviewElement} view
+   * @param {Element} host
+   */
   update(view, host, navigated = false) {
     if (
       this.disposed ||
       !this.enabled ||
-      !pageView(this.document, host, view)
+      !pageView(this.document, host, view, this.scripting)
     ) {
       this.release(view);
       return;
@@ -118,6 +135,11 @@ export class McpAppBackground {
     scope.set(view, "background-color", "transparent");
     this.syncGuest(view, true, navigated);
   }
+  /**
+   * @param {WebviewElement} view
+   * @param {boolean} active
+   * @returns {Promise<void>}
+   */
   syncGuest(view, active, force = false) {
     let state = this.guests.get(view);
     if (!state) {
@@ -138,12 +160,13 @@ export class McpAppBackground {
       .then(async () => {
         if (version !== state.version) return;
         try {
-          state.result = await view.executeJavaScript(
+          state.result = /** @type {GuestState["result"]} */ (await this.scripting.run(
+            view,
             mcpGuestPaintProgram(this.guestOwner, active),
-          );
+          ));
           state.error = null;
         } catch (error) {
-          state.error = error?.name || "Error";
+          state.error = /** @type {{ name?: string } | null | undefined} */ (error)?.name || "Error";
         }
       })
       .then(() => {
@@ -162,6 +185,7 @@ export class McpAppBackground {
       [...this.paint.keys()].map((view) => this.syncGuest(view, true, true)),
     );
   }
+  /** @param {WebviewElement} view */
   release(view) {
     this.paint.get(view)?.dispose();
     this.paint.delete(view);
@@ -170,9 +194,9 @@ export class McpAppBackground {
   diagnostics() {
     let opaqueHostSurfaces = 0;
     for (const view of this.paint.keys())
-      for (const element of [this.watching.get(view).host, view]) {
+      for (const element of [/** @type {{ host: Element }} */ (this.watching.get(view)).host, view]) {
         const color =
-          this.document.defaultView.getComputedStyle(element).backgroundColor;
+          /** @type {Window} */ (this.document.defaultView).getComputedStyle(element).backgroundColor;
         if (
           color !== "transparent" &&
           !/^rgba\([^)]*,\s*0(?:\.0+)?\)$/.test(color)
@@ -197,6 +221,8 @@ export class McpAppBackground {
   dispose() {
     this.refresh(false);
     this.disposed = true;
-    return Promise.all([...this.guests.values()].map((state) => state.pending));
+    return Promise.all([...this.guests.values()].map((state) => state.pending)).finally(() =>
+      this.scripting.dispose(),
+    );
   }
 }

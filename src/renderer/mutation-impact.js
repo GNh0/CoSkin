@@ -1,3 +1,4 @@
+// @ts-check
 import {
   greetingHeadingSelector,
   greetingMutationNeedsDiscovery,
@@ -9,74 +10,105 @@ import { featurePageMutationNeedsDiscovery } from "./page-surfaces.js";
 import { compatibilityMutationNeedsDiscovery } from "./surface-discovery.js";
 import { defaultCompatibility } from "./app-compatibility.js";
 import { paintBoundarySelector } from "./surface-discovery.js";
+import { paintOf } from "./profile-selectors.js";
 
 const ownedSelector =
   "[data-coskin-ui],[data-coskin-decoration],[data-coskin-transition]";
-const discoverySelector = [
+// Generic structure; the Codex markers worth a rediscovery come from the app
+// profile ("paint.discoveryMarkers"), together with the greeting hooks.
+const genericDiscovery = [
   "#root",
-  "[data-embedded-frame-host-root]",
-  "[data-browser-host-root]",
   "webview,iframe",
-  "[data-app-navigation-rail]",
-  "[data-sidebar-destination]",
-  "[data-app-shell-main-surface]",
-  "[data-app-shell-frame]",
-  "[data-app-shell-page-surface]",
-  "[data-app-shell-workspace-row]",
-  "[data-new-slate-layout]",
-  "[data-app-shell-overlay-page-header]",
   'main,[role="main"]',
-  "[data-start-screen-greeting]",
-  "[data-home-empty-state]",
   "h1,h2",
-  nativeGreetingSelector,
-  homeSuggestionSelector,
-  "[data-app-shell-left-panel-appearance]",
-  "[data-app-action-sidebar-thread-row]",
-  "[data-app-action-sidebar-project-row]",
-  "[data-app-action-sidebar-project-list-id]",
-  "[data-codex-composer-root]",
-  "[data-composer-body]",
-  "[data-composer-rail]",
-  "[data-thread-scroll-footer]",
-  "[data-app-shell-compact-page-gutter]",
-  "[data-new-tab-scroll-root]",
-  "[data-app-shell-focus-area]",
-  "[data-composer-rail-item]",
-  "[data-summary-panel-variant]",
-  "[data-app-shell-tab-panel-controller]",
-  "[data-codex-cloud-computer]",
-  "[data-dot-computer-preview]",
-  ".messaging-root.messaging-embedded,.message-bubble",
-  "[data-file-tree-virtualized]",
   "button[aria-label]",
   "button[title]",
   '[role="dialog"]',
-  '[role="tooltip"][data-side="right"]',
   '[role="tooltip"][id]',
-].join(",");
+];
+/** @typedef {import("./app-compatibility.js").CompatibilityProfile} CompatibilityProfile */
+/** @type {WeakMap<import("./app-profiles.js").ProfilePaint, { discovery: string, content: string, self: string }>} */
+const composedSelectors = new WeakMap();
+/** @param {import("./app-profiles.js").ProfilePaint} paint */
+function compose(paint) {
+  let value = composedSelectors.get(paint);
+  if (!value)
+    composedSelectors.set(
+      paint,
+      (value = {
+        discovery: [
+          ...genericDiscovery,
+          ...paint.discoveryMarkers,
+          nativeGreetingSelector,
+          homeSuggestionSelector,
+        ].join(","),
+        // Inside these, added or removed nodes are message or editor content
+        // (streamed markdown, copy buttons, headings); discovery only cares
+        // that the container itself appeared, which is a mutation of its parent.
+        content: [
+          'article,pre,.monaco-editor,.cm-editor,[contenteditable="true"],textarea,canvas,video,iframe,webview',
+          paint.contentMarkers,
+        ].join(","),
+        self: [paint.discoverySelf, 'main,[role="main"]'].join(","),
+      }),
+    );
+  return value;
+}
+/** @type {WeakMap<CompatibilityProfile, string>} */
+const selectors = new WeakMap();
+/** @param {CompatibilityProfile} profile */
+const selectorFor = (profile) => {
+  let selector = selectors.get(profile);
+  if (!selector) {
+    selector = [
+      compose(paintOf(profile)).discovery,
+      ...profile.messageAnchors,
+      ...profile.surfaceFixes.map((fix) => fix.selector),
+      // Hotfix locators for profile targets (markers only, see app-compatibility).
+      ...(profile.targetSelectors || []),
+    ].join(",");
+    selectors.set(profile, selector);
+  }
+  return selector;
+};
+/**
+ * @param {MutationRecord} record
+ * @param {string} content
+ */
+const insideContent = (record, content) => {
+  const element = /** @type {Element | null} */ (
+    record.target.nodeType === 1 ? record.target : record.target.parentElement);
+  return !!element?.closest(content);
+};
 
+/**
+ * @param {readonly MutationRecord[]} records
+ * @param {CompatibilityProfile} [profile]
+ */
 export function mutationNeedsDiscovery(
   records,
   profile = defaultCompatibility,
 ) {
-  const owned = (node) => node.nodeType === 1 && !!node.closest(ownedSelector);
+  /** @param {Node} node */
+  const owned = (node) => node.nodeType === 1 && !!(/** @type {Element} */ (node)).closest(ownedSelector);
+  // The greeting check reads only `target`; a subtree probe passes just that.
+  /** @param {Node} target */
+  const targetRecord = (target) => /** @type {MutationRecord} */ (/** @type {unknown} */ ({ target }));
+  /** @param {Element} node */
   const greetingInSubtree = (node) =>
-    greetingMutationNeedsDiscovery({ target: node }) ||
+    greetingMutationNeedsDiscovery(targetRecord(node)) ||
     [...(node.querySelectorAll?.(greetingHeadingSelector) || [])].some(
-      (element) => greetingMutationNeedsDiscovery({ target: element }),
+      (element) => greetingMutationNeedsDiscovery(targetRecord(element)),
     );
+  /** @param {Node} node */
   const relevant = (node) =>
     node.nodeType === 1 &&
     !owned(node) &&
-    (node.matches(selector) ||
-      !!node.querySelector(selector) ||
-      greetingInSubtree(node));
-  const selector = [
-    discoverySelector,
-    ...profile.messageAnchors,
-    ...profile.surfaceFixes.map((fix) => fix.selector),
-  ].join(",");
+    ((/** @type {Element} */ (node)).matches(selector) ||
+      !!(/** @type {Element} */ (node)).querySelector(selector) ||
+      greetingInSubtree(/** @type {Element} */ (node)));
+  const selector = selectorFor(profile);
+  const composed = compose(paintOf(profile));
   return records.some(
     (record) =>
       !owned(record.target) &&
@@ -84,65 +116,51 @@ export function mutationNeedsDiscovery(
         ? greetingMutationNeedsDiscovery(record)
         : (record.type === "attributes" &&
             (record.attributeName !== "class" ||
-              !record.target.closest(paintBoundarySelector))) ||
+              !(/** @type {Element} */ (record.target)).closest(paintBoundarySelector))) ||
           greetingMutationNeedsDiscovery(record) ||
-          shellPaintMutationNeedsDiscovery(record) ||
+          shellPaintMutationNeedsDiscovery(record, paintOf(profile)) ||
           featurePageMutationNeedsDiscovery(record) ||
           compatibilityMutationNeedsDiscovery(record, profile) ||
+          // A mounted-but-closed dialog opens by filling or resizing itself.
           (record.target.nodeType === 1 &&
-            record.target.matches(
-              '[data-thread-scroll-footer],[data-codex-composer-root],[data-composer-body],[data-app-shell-main-surface],[data-app-shell-focus-area="main"],main,[role="main"]',
-            )) ||
-          [...record.addedNodes, ...record.removedNodes].some(relevant)),
+            (/** @type {Element} */ (record.target)).matches('[role="dialog"]')) ||
+          (record.target.nodeType === 1 &&
+            (/** @type {Element} */ (record.target)).matches(composed.self)) ||
+          (!insideContent(record, composed.content) &&
+            [...record.addedNodes, ...record.removedNodes].some(relevant)) ||
+          // The app dropped a decoration layer from a host it kept (a React
+          // mount clearing #root): render again so the decoration is rebuilt.
+          [...record.removedNodes].some(
+            (node) => node.nodeType === 1 && (/** @type {Element} */ (node)).matches?.("[data-coskin-decoration]:not([data-coskin-disposed])"),
+          )),
   );
 }
 
+// Generic state attributes; Codex data-* names come from the app profile.
 const observedAttributes = [
   "class",
   "hidden",
   "aria-hidden",
-  "data-composer-surface-variant",
-  "data-composer-layout",
-  "data-composer-body",
-  "data-composer-rail",
-  "data-composer-rail-item",
   "aria-selected",
   "aria-current",
   "aria-disabled",
   "disabled",
   "href",
-  "data-project-id",
-  "data-state",
-  "data-app-shell-main-surface",
-  "data-app-shell-frame",
-  "data-app-shell-page-surface",
-  "data-app-shell-workspace-row",
-  "data-new-slate-layout",
-  "data-app-shell-overlay-page-header",
-  "data-app-shell-focus-area",
-  "data-codex-cloud-computer",
-  "data-dot-computer-preview",
-  "data-start-screen-greeting",
-  "data-home-empty-state",
-  "data-feature",
-  "data-home-suggestion-id",
   "aria-describedby",
   "role",
-  "data-app-action-sidebar-thread-id",
-  "data-app-action-sidebar-thread-selected",
-  "data-app-action-sidebar-thread-active",
-  "data-app-action-sidebar-project-id",
-  "data-app-shell-unified-tab-strip",
-  "data-app-shell-header-placement",
-  "data-app-shell-active-page",
 ];
+/** @param {CompatibilityProfile} [profile] */
 export function discoveryMutationOptions(profile = defaultCompatibility) {
-  const attributes = new Set(observedAttributes);
+  const attributes = new Set([
+    ...observedAttributes,
+    ...paintOf(profile).observedAttributes,
+  ]);
   for (const selector of [
     ...profile.anchors,
     ...profile.protect,
     ...profile.messageAnchors,
     ...profile.surfaceFixes.map((fix) => fix.selector),
+    ...(profile.targetSelectors || []),
   ])
     for (const [, attribute] of selector.matchAll(/\[([a-z][a-z0-9-]*)/g))
       attributes.add(attribute);

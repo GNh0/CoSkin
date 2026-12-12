@@ -1,14 +1,59 @@
+// @ts-check
 // One owner for autosave timers, serialized writes, and the server's editing handle.
+/** @typedef {import("../core/contracts.ts").ThemeDocument} ThemeDocument */
+/**
+ * @typedef {object} DraftSnapshot
+ * @property {string} id
+ * @property {number} baseRevision
+ * @property {ThemeDocument} document
+ * @property {{ profile?: string }} [editor]
+ */
+/**
+ * Host draft handle (`draft-open` reply); restored handles also carry the draft.
+ * @typedef {object} DraftHandle
+ * @property {string} draftId
+ * @property {string} [id]
+ * @property {number} [baseRevision]
+ * @property {number} [generation]
+ * @property {ThemeDocument} [document]
+ * @property {{ profile?: string }} [editor]
+ */
+/**
+ * A recoverable draft as listed by `draft-list`.
+ * @typedef {object} DraftRecord
+ * @property {string} id
+ * @property {string} draftId
+ * @property {number} [baseRevision]
+ * @property {string} [name]
+ * @property {boolean} [active]
+ */
+/** @typedef {(op: string, data?: object) => Promise<any>} DraftRequest */
 export class EditorDraftSession {
+  /**
+   * @param {DraftRequest} request
+   * @param {(error: any) => void} [report]
+   * @param {number} [delay]
+   */
   constructor(request, report = () => {}, delay = 400) {
     this.request = request;
     this.report = report;
     this.delay = delay;
     this.generation = 0;
     this.persisted = 0;
+    /** @type {Promise<unknown>} */
     this.queue = Promise.resolve();
+    /** @type {DraftHandle[]} */
     this.obsolete = [];
+    /** @type {DraftSnapshot | null | undefined} */
+    this.latest;
+    /** @type {DraftHandle | null | undefined} */
+    this.handle;
+    /** @type {{ id: string | null, revision: number } | undefined} */
+    this.committedRevision;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    this.timer;
   }
+  /** @param {DraftSnapshot} snapshot */
   changed(snapshot) {
     this.latest = structuredClone(snapshot);
     this.generation++;
@@ -32,8 +77,8 @@ export class EditorDraftSession {
           }
           this.handle = await this.request("draft-open", { id: snapshot.id, baseRevision: snapshot.baseRevision });
         }
-        await this.request("draft", { draftId: this.handle.draftId, generation, document: snapshot.document, editor: snapshot.editor });
-        this.handle.generation = generation;
+        await this.request("draft", { draftId: /** @type {DraftHandle} */ (this.handle).draftId, generation, document: snapshot.document, editor: snapshot.editor });
+        /** @type {DraftHandle} */ (this.handle).generation = generation;
         this.persisted = generation;
         for (const old of this.obsolete.splice(0))
           try { await this.request("draft-clear", { draftId: old.draftId, expectedGeneration: old.generation }); }
@@ -57,11 +102,20 @@ export class EditorDraftSession {
     this.persisted = expected;
     return true;
   }
+  /**
+   * @param {string | null} id
+   * @param {number} revision
+   */
   committed(id, revision) { this.committedRevision = { id, revision }; }
+  /**
+   * @param {DraftRecord} record
+   * @returns {Promise<DraftHandle>}
+   */
   async restore(record) {
     await this.flush();
     const generation = this.generation;
     const operation = this.queue.catch(() => {}).then(async () => {
+      /** @type {DraftHandle} */
       const restored = await this.request("draft-open", { id: record.id, baseRevision: record.baseRevision, restoreDraftId: record.draftId });
       const cancelIfChanged = async () => {
         if (generation === this.generation) return;
@@ -74,7 +128,7 @@ export class EditorDraftSession {
       if (previous) await this.request("draft-detach", { draftId: previous.draftId });
       await cancelIfChanged();
       this.handle = restored;
-      this.generation = Math.max(this.generation + 1, restored.generation);
+      this.generation = Math.max(this.generation + 1, /** @type {number} */ (restored.generation));
       this.persisted = this.generation;
       this.latest = null;
       return restored;

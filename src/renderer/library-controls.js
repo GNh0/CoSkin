@@ -1,15 +1,40 @@
+// @ts-check
 import { h } from "./components.js";
 import { t } from "./messages.js";
 import { pageNumbers, paginationState } from "../core/library-pagination.js";
 
+/** @typedef {import("./panel.js").Panel} Panel */
+/** @typedef {import("./library-types.js").PickerState} PickerState */
+/**
+ * @param {ParentNode} root
+ * @param {string | null | undefined} key
+ */
 export function restoreLibraryFocus(root, key) {
   if (!key) return;
   const target = [...root.querySelectorAll("[data-library-focus]")].find(
     (element) => element.getAttribute("data-library-focus") === key,
   );
-  target?.focus({ preventScroll: true });
+  const field = /** @type {HTMLInputElement | undefined} */ (target);
+  field?.focus({ preventScroll: true });
+  // A rebuilt text field gets focus back with the caret where typing continues.
+  if (field?.tagName === "INPUT" && /^(search|text)$/.test(field.type) && typeof field.setSelectionRange === "function") {
+    const end = field.value.length;
+    field.setSelectionRange(end, end);
+  }
 }
 
+/**
+ * @param {Panel} panel
+ * @param {{
+ *   total: number,
+ *   page: number | undefined,
+ *   pageSize: number,
+ *   onPage: (page: number, focus: string) => void,
+ *   key?: string,
+ *   label?: string,
+ *   compact?: boolean,
+ * }} pagination
+ */
 export function libraryPagination(
   panel,
   {
@@ -24,13 +49,25 @@ export function libraryPagination(
 ) {
   const state = paginationState(total, page, pageSize);
   const root = h("nav", {
-    class: "pagination" + (compact ? " compact-pagination" : ""),
+    class:
+      "pagination" +
+      (compact ? " compact-pagination" : "") +
+      (state.pages <= 1 ? " single-page" : ""),
     "aria-label": label,
   });
+  /**
+   * @param {number} value
+   * @param {string} focus
+   */
   const go = (value, focus) => {
     if (panel.busy || panel.c.externalApplying || !state.total) return;
     onPage(paginationState(state.total, value, state.pageSize).page, focus);
   };
+  /**
+   * @param {string} label
+   * @param {number} value
+   * @param {string} suffix
+   */
   const button = (label, value, suffix, disabled = false) => {
     const focus = key + "-" + suffix;
     const element = h("button", {
@@ -42,6 +79,12 @@ export function libraryPagination(
     element.disabled = !!(disabled || panel.busy || panel.c.externalApplying);
     return element;
   };
+  // A single page needs no navigation, and the list header already states
+  // the count; keep an empty, hidden landmark so callers can still mount it.
+  if (state.pages <= 1) {
+    root.hidden = true;
+    return root;
+  }
   root.append(
     button(t("firstPage"), 0, "first", state.page === 0),
     button(t("previous"), state.page - 1, "previous", state.page === 0),
@@ -75,7 +118,8 @@ export function libraryPagination(
       }),
     }),
   );
-  if (!compact) {
+  // Typing a page number only helps when there are more pages than buttons.
+  if (!compact && state.pages > 5) {
     const jumpKey = key + "-jump";
     const jump = h("input", {
       type: "number",
@@ -105,13 +149,13 @@ export function libraryPagination(
     root.append(h("div", { class: "page-jump" }, [jump, submitButton]));
   }
   root.addEventListener("keydown", (event) => {
-    if (event.target?.tagName === "INPUT") return;
-    const page = {
+    if (/** @type {Element | null} */ (event.target)?.tagName === "INPUT") return;
+    const page = /** @type {Record<string, number>} */ ({
       ArrowLeft: state.page - 1,
       ArrowRight: state.page + 1,
       Home: 0,
       End: state.pages - 1,
-    }[event.key];
+    })[event.key];
     if (page === undefined) return;
     event.preventDefault();
     go(
@@ -123,6 +167,19 @@ export function libraryPagination(
 }
 
 // Only a bounded slice is mounted, including when thousands of labels exist.
+/**
+ * @param {Panel} panel
+ * @param {{
+ *   key: string,
+ *   label: string,
+ *   options: [string, string][],
+ *   value?: string,
+ *   emptyLabel?: string,
+ *   state?: PickerState,
+ *   onChange: (id: string, focus: string) => void,
+ *   inlineLabel?: boolean,
+ * }} picker
+ */
 export function searchablePicker(
   panel,
   {
@@ -133,6 +190,8 @@ export function searchablePicker(
     emptyLabel = t("allTags"),
     state = {},
     onChange,
+    // Beside a visible <label>, repeating "Folder:" inside the box is noise.
+    inlineLabel = true,
   },
 ) {
   let selected = value;
@@ -168,6 +227,7 @@ export function searchablePicker(
     summary.focus();
     event.stopPropagation();
   });
+  /** @param {string} id */
   const choose = (id) => {
     if (panel.busy || panel.c.externalApplying) return;
     selected = id;
@@ -177,10 +237,9 @@ export function searchablePicker(
     summary.focus({ preventScroll: true });
   };
   const paint = () => {
-    summary.textContent =
-      label +
-      ": " +
-      (options.find(([id]) => id === selected)?.[1] || emptyLabel);
+    const current = options.find(([id]) => id === selected)?.[1] || emptyLabel;
+    summary.textContent = inlineLabel ? label + ": " + current : current;
+    summary.setAttribute("aria-label", label + ": " + current);
     const query = (state.query || "")
       .normalize("NFKC")
       .trim()
@@ -191,6 +250,10 @@ export function searchablePicker(
     const page = paginationState(matches.length, state.page, 12);
     state.page = page.page;
     results.replaceChildren();
+    /**
+     * @param {string} id
+     * @param {string} name
+     */
     const option = (id, name) => {
       const button = h("button", {
         type: "button",
@@ -230,7 +293,9 @@ export function searchablePicker(
   search.addEventListener("keydown", (event) => {
     if (event.key !== "Enter") return;
     event.preventDefault();
-    results.querySelector("button:nth-child(2)")?.focus();
+    /** @type {HTMLElement | null} */ (
+      results.querySelector("button:nth-child(2)")
+    )?.focus();
   });
   paint();
   return root;

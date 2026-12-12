@@ -5,7 +5,7 @@ namespace CoSkin;
 
 internal static class RendererReadiness
 {
-    internal const string Expression = "window.__coskinReadyState || 'pending'";
+    internal static string Expression => RendererQuery.ReadyState.Expression;
 
     internal static async Task Wait(Func<string, TimeSpan, Task<JsonNode?>> evaluate, TimeSpan budget)
     {

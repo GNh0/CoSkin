@@ -27,7 +27,7 @@ internal sealed class CompatibilityUpdateCoordinator : IAsyncDisposable
                         await service.Check(() => installed && library.Preferences.Read().AutomaticCompatibilityUpdates, appVersion(), async () =>
                         {
                             foreach (var window in windows())
-                                if ((await window.Evaluate("!window.__coskin || window.__coskin.connectionProtected()", TimeSpan.FromSeconds(2)))?.GetValue<bool>() != false)
+                                if (!RendererCalls.IsFalse(await window.Call(RendererMethod.ConnectionProtected.With().OrElse(true), TimeSpan.FromSeconds(2))))
                                     return true;
                             return false;
                         }, stop.Token);

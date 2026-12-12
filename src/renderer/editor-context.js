@@ -1,3 +1,4 @@
+// @ts-check
 import { uploadFile } from "./file-transfer.js";
 import { assetGuidanceUi } from "./media-guidance.js";
 import { typographyControls } from "./typography-controls.js";
@@ -15,6 +16,12 @@ import { motionPolicyUi } from "./motion-policy-ui.js";
 import { targetScopeUi } from "./target-scope-ui.js";
 import { displayConditionUi } from "./display-condition-ui.js";
 import { editableState } from "../core/edit-state.ts";
+/** @typedef {import("./panel.js").Panel} Panel */
+/** @typedef {import("../core/contracts.ts").LayerName} LayerName */
+/**
+ * @param {Panel} panel
+ * @param {HTMLElement} inspectorRoot
+ */
 export function editorContext(panel, inspectorRoot) {
   editorChrome(panel, inspectorRoot);
   const body = h("div", {
@@ -30,7 +37,7 @@ export function editorContext(panel, inspectorRoot) {
   inspectorRoot.append(body);
   const targetScope = targetScopeUi(panel);
   if (targetScope)
-    inspectorRoot.querySelector(".inspector-header>div").append(targetScope);
+    /** @type {Element} */ (inspectorRoot.querySelector(".inspector-header>div")).append(targetScope);
   const conditionNotice = displayConditionUi(panel);
   const differences = conditionNotice
     ? h("details", { class: "inspector-differences" }, [
@@ -40,15 +47,17 @@ export function editorContext(panel, inspectorRoot) {
     : null;
   const selectors = h("div", { class: "inspector-selectors" });
   body.append(selectors);
-  const target = h("select", { "aria-label": t("control.target") });
+  const target = /** @type {HTMLSelectElement} */ (h("select", { "aria-label": t("control.target") }));
+  const profileRules = () =>
+    /** @type {import("../core/contracts.ts").Profile} */ (panel.doc.theme.profiles.find((p) => p.id === panel.profile)).rules;
   const supported = new Set([
     ...(panel.c.adapter.supportedTargets || Object.keys(targetLabels)),
-    ...panel.doc.theme.profiles.find((p) => p.id === panel.profile).rules.map((r) => r.target),
+    ...profileRules().map((r) => r.target),
     panel.target,
   ]);
   for (const value of supported)
-    target.append(h("option", { value, text: targetLabels[value] || value }));
-  target.value = panel.target;
+    target.append(h("option", { value, text: targetLabels[/** @type {string} */ (value)] || value }));
+  target.value = /** @type {string} */ (panel.target);
   target.disabled = !!(panel.busy || panel.c.externalApplying);
   target.onchange = () => {
     if (panel.busy || panel.c.externalApplying || target.value === panel.target) return;
@@ -58,7 +67,7 @@ export function editorContext(panel, inspectorRoot) {
   selectors.append(h("div", { class: "control-field" }, [
     h("label", { text: t("control.target") }), target,
   ]));
-  const state = h("select", { "aria-label": t("control.displayCondition") });
+  const state = /** @type {HTMLSelectElement} */ (h("select", { "aria-label": t("control.displayCondition") }));
   const labels = [
     t("control.alwaysShow"),
     t("control.selected"),
@@ -73,7 +82,7 @@ export function editorContext(panel, inspectorRoot) {
   );
   state.value = panel.state || "base";
   state.onchange = () => {
-    panel.state = state.value;
+    panel.state = /** @type {import("../core/contracts.ts").StateName} */ (state.value);
     panel.render();
   };
   selectors.append(
@@ -83,7 +92,7 @@ export function editorContext(panel, inspectorRoot) {
     ]),
   );
   if (panel.activeSection !== "animation") {
-    const layers = h("select", { "aria-label": t("control.layerChoose") });
+    const layers = /** @type {HTMLSelectElement} */ (h("select", { "aria-label": t("control.layerChoose") }));
     for (const [value, label] of Object.entries(layerLabels))
       if (panel.activeSection !== "icon" || value === "icon")
         layers.append(h("option", { value, text: label }));
@@ -91,9 +100,9 @@ export function editorContext(panel, inspectorRoot) {
       panel.selectedLayer ||
       (panel.activeSection === "icon"
         ? "icon"
-        : defaultEditorLayer(panel.target));
+        : defaultEditorLayer(/** @type {string} */ (panel.target)));
     layers.onchange = () => {
-      panel.selectedLayer = layers.value;
+      panel.selectedLayer = /** @type {LayerName} */ (layers.value);
       panel.render();
     };
     selectors.append(
@@ -105,23 +114,24 @@ export function editorContext(panel, inspectorRoot) {
   }
   const rules = panel.targetItem
     ? panel.doc.localOverrides?.[panel.profile] || []
-    : panel.doc.theme.profiles.find((p) => p.id === panel.profile).rules;
+    : profileRules();
   const data = rules.find(
     (r) =>
       r.target === (panel.target || "main.surface") &&
       (!panel.targetItem || r.item === panel.targetItem),
   )?.states[panel.state || "base"];
-  for (const [layer, label] of Object.entries(layerLabels)) {
+  for (const [layer, label] of /** @type {[LayerName, string][]} */ (Object.entries(layerLabels))) {
     if (panel.activeSection === "animation") continue;
     const chosen =
       panel.selectedLayer ||
       (panel.activeSection === "icon"
         ? "icon"
-        : defaultEditorLayer(panel.target));
+        : defaultEditorLayer(/** @type {string} */ (panel.target)));
     if (layer !== chosen) continue;
+    /** @type {import("../core/contracts.ts").LayerStyle} */
     const current = editorState(panel).style?.[layer] || {};
     if (layer === "text") {
-      const mode = h("select", { "aria-label": t("textColorMode") });
+      const mode = /** @type {HTMLSelectElement} */ (h("select", { "aria-label": t("textColorMode") }));
       for (const [value, label] of [
         ["theme", t("textColorTheme")],
         ["auto", t("autoTextColor")],
@@ -145,14 +155,14 @@ export function editorContext(panel, inspectorRoot) {
         });
         panel.render();
       };
-      const color = h("input", {
+      const color = /** @type {HTMLInputElement} */ (h("input", {
         type: "color",
         value: current.color || "#f0eef8",
         "aria-label": t("textColorManual"),
-      });
+      }));
       color.disabled =
         mode.value === "auto" ||
-        (mode.value === "theme" && panel.doc.theme.autoTextColor);
+        (mode.value === "theme" && !!panel.doc.theme.autoTextColor);
       color.onchange = () => {
         panel.change(() => {
           const s = panel.rule();
@@ -165,13 +175,13 @@ export function editorContext(panel, inspectorRoot) {
         panel.render();
       };
       body.append(h("label", { text: t("textColorMode") }), mode, color);
-      const family = h("input", {
+      const family = /** @type {HTMLInputElement} */ (h("input", {
         value: current.family || "",
         maxLength: 80,
         "aria-label": t("fontFamily"),
         placeholder: t("textColorTheme"),
-      });
-      const weight = h("input", {
+      }));
+      const weight = /** @type {HTMLInputElement} */ (h("input", {
         type: "number",
         value: current.weight ?? "",
         min: 100,
@@ -179,7 +189,7 @@ export function editorContext(panel, inspectorRoot) {
         step: 100,
         "aria-label": t("fontWeight"),
         placeholder: "400",
-      });
+      }));
       family.onchange = () => {
         panel.change(() => {
           const s = panel.rule();
@@ -214,17 +224,16 @@ export function editorContext(panel, inspectorRoot) {
       layer !== "decoration" &&
       layer !== "icon"
     ) {
-      const color = h("input", {
+      const color = /** @type {HTMLInputElement} */ (h("input", {
         type: "color",
         value: current.color || "#6d9eff",
         "aria-label": label + t("control.colorSuffix"),
-      });
+      }));
       color.onchange = () => {
         panel.change(() => {
           const s = panel.rule();
           s.style ??= {};
-          s.style[layer] ??= {};
-          s.style[layer].color = color.value;
+          /** @type {import("../core/contracts.ts").LayerStyle} */ (s.style[layer] ??= {}).color = color.value;
         });
         panel.render();
       };
@@ -236,20 +245,19 @@ export function editorContext(panel, inspectorRoot) {
         ]),
       );
     }
-    const opacity = h("input", {
+    const opacity = /** @type {HTMLInputElement} */ (h("input", {
       type: "range",
       min: "0",
       max: "100",
       step: "5",
       value: Math.round((current.opacity ?? 1) * 100),
       "aria-label": label + t("control.opacitySuffix"),
-    });
+    }));
     opacity.onchange = () => {
       panel.change(() => {
         const s = panel.rule();
         s.style ??= {};
-        s.style[layer] ??= {};
-        s.style[layer].opacity = Number(opacity.value) / 100;
+        /** @type {import("../core/contracts.ts").LayerStyle} */ (s.style[layer] ??= {}).opacity = Number(opacity.value) / 100;
       });
       panel.render();
     };
@@ -266,19 +274,19 @@ export function editorContext(panel, inspectorRoot) {
       panel.activeSection !== "opacity" &&
       ["background", "decoration", "icon"].includes(layer)
     ) {
-      const file = h("input", {
+      const file = /** @type {HTMLInputElement} */ (h("input", {
         type: "file",
         class: "visually-hidden",
         accept: "image/png,image/jpeg,image/gif,video/mp4,video/webm",
         "aria-label": label + t("control.imageSuffix"),
-      });
+      }));
       file.onchange = panel.action(async () => {
-        const image = file.files[0];
+        const image = /** @type {FileList} */ (file.files)[0];
         if (!image) return;
         const destination = {
           document: panel.doc,
           profile: panel.profile,
-          target: panel.target,
+          target: /** @type {string} */ (panel.target),
           item: panel.targetItem || null,
           state: panel.state || "base",
         };
@@ -302,9 +310,9 @@ export function editorContext(panel, inspectorRoot) {
             destination.state,
           );
           s.style ??= {};
-          s.style[layer] ??= {};
-          s.style[layer].image = path;
-          s.style[layer].fit = "contain";
+          const style = /** @type {import("../core/contracts.ts").LayerStyle} */ (s.style[layer] ??= {});
+          style.image = path;
+          style.fit = "contain";
         }, destination);
       });
       if (current.image && panel.doc.assets[current.image])
@@ -318,11 +326,12 @@ export function editorContext(panel, inspectorRoot) {
       choose.className = "image-picker";
       choose.prepend(icon("image"));
       body.append(choose, file, assetGuidanceUi(panel, layer));
-      const fit = h("select", { "aria-label": t("control.fit") });
+      const fit = /** @type {HTMLSelectElement} */ (h("select", { "aria-label": t("control.fit") }));
       for (const [value, label] of [
         ["contain", t("control.contain")],
         ["cover", t("control.cover")],
         ["stretch", t("control.stretch")],
+        ["tile", t("control.tile")],
       ])
         fit.append(h("option", { value, text: label }));
       fit.value = current.fit || "contain";
@@ -330,15 +339,15 @@ export function editorContext(panel, inspectorRoot) {
         panel.change(() => {
           const state = panel.rule();
           state.style ??= {};
-          state.style[layer] ??= {};
-          state.style[layer].fit = fit.value;
+          /** @type {import("../core/contracts.ts").LayerStyle} */ (state.style[layer] ??= {}).fit =
+            /** @type {import("../core/contracts.ts").Fit} */ (fit.value);
         });
         panel.render();
       };
       body.append(h("label", { text: t("control.fit") }), fit);
-      const playback = h("select", {
+      const playback = /** @type {HTMLSelectElement} */ (h("select", {
         "aria-label": t("control.animatedImage"),
-      });
+      }));
       playback.append(
         h("option", { value: "play", text: t("control.play") }),
         h("option", { value: "poster", text: t("control.poster") }),
@@ -348,14 +357,14 @@ export function editorContext(panel, inspectorRoot) {
         panel.change(() => {
           const state = panel.rule();
           state.style ??= {};
-          state.style[layer] ??= {};
-          state.style[layer].imagePlayback = playback.value;
+          /** @type {import("../core/contracts.ts").LayerStyle} */ (state.style[layer] ??= {}).imagePlayback =
+            /** @type {"play" | "poster"} */ (playback.value);
         });
         panel.render();
       };
       body.append(h("label", { text: t("control.animatedImage") }), playback);
       if (/\.(?:mp4|webm)$/i.test(current.image || "")) {
-        const rate = h("input", {
+        const rate = /** @type {HTMLInputElement} */ (h("input", {
           type: "number",
           min: "0.1",
           max: "4",
@@ -363,7 +372,7 @@ export function editorContext(panel, inspectorRoot) {
           required: "",
           value: current.videoPlaybackRate ?? 1,
           "aria-label": t("control.videoPlaybackRate"),
-        });
+        }));
         rate.onchange = () => {
           if (!rate.checkValidity()) {
             rate.reportValidity();
@@ -373,25 +382,24 @@ export function editorContext(panel, inspectorRoot) {
             requireEngineVersion(panel.doc.manifest, "0.1.17");
             const state = panel.rule();
             state.style ??= {};
-            state.style[layer] ??= {};
-            state.style[layer].videoPlaybackRate = Number(rate.value);
+            /** @type {import("../core/contracts.ts").LayerStyle} */ (state.style[layer] ??= {}).videoPlaybackRate = Number(rate.value);
           });
           panel.render();
         };
         body.append(h("label", { text: t("control.videoPlaybackRate") }), rate);
       }
       if (layer === "icon")
-        for (const [key, label, maximum, defaultValue] of [
+        for (const [key, label, maximum, defaultValue] of /** @type {["sizePx" | "paddingPx", string, number, number][]} */ ([
           ["sizePx", t("control.iconSize"), 256, 20],
           ["paddingPx", t("control.iconPadding"), 64, 0],
-        ]) {
-          const input = h("input", {
+        ])) {
+          const input = /** @type {HTMLInputElement} */ (h("input", {
             type: "number",
             min: "0",
             max: String(maximum),
             value: current[key] ?? defaultValue,
             "aria-label": label,
-          });
+          }));
           input.onchange = () => {
             panel.change(() => {
               const state = panel.rule();
@@ -439,7 +447,7 @@ export function editorContext(panel, inspectorRoot) {
     t("control.undo"),
     () => {
       panel.redo.push(panel.doc);
-      panel.doc = panel.history.pop();
+      panel.doc = /** @type {import("../core/contracts.ts").ThemeDocument} */ (panel.history.pop());
       const scope = panel.scopeUndo.get(panel.doc);
       if (scope) Object.assign(panel, scope);
       panel.dirty = true;
@@ -453,7 +461,7 @@ export function editorContext(panel, inspectorRoot) {
     t("control.redo"),
     () => {
       panel.history.push(panel.doc);
-      panel.doc = panel.redo.pop();
+      panel.doc = /** @type {import("../core/contracts.ts").ThemeDocument} */ (panel.redo.pop());
       const scope = panel.scopeUndo.get(panel.doc);
       if (scope) Object.assign(panel, scope);
       panel.dirty = true;

@@ -1,3 +1,4 @@
+// @ts-check
 import { h } from "./components.js";
 import { applicationLocale } from "./locale.js";
 import {
@@ -188,15 +189,60 @@ export const backgroundExportMessages = {
     close: "关闭",
   },
 };
+/** @typedef {keyof typeof backgroundExportMessages.en} BackgroundExportKey */
+/**
+ * A known key always has text; an arbitrary key (a host job state) may not.
+ * @template {string} K
+ * @param {K} key
+ * @param {Record<string, unknown>} [values]
+ * @returns {K extends BackgroundExportKey ? string : string | undefined}
+ */
 export function backgroundExportText(key, values = {}) {
   const locale = applicationLocale(document, navigator);
-  return (backgroundExportMessages[locale] || backgroundExportMessages.en)[
-    key
-  ]?.replace(/\{(\w+)\}/g, (match, name) =>
-    Object.hasOwn(values, name) ? String(values[name]) : match,
+  /** @type {Record<string, string> | undefined} */
+  const messages =
+    backgroundExportMessages[/** @type {keyof typeof backgroundExportMessages} */ (locale)];
+  return /** @type {K extends BackgroundExportKey ? string : string | undefined} */ (
+    (messages || backgroundExportMessages.en)[key]?.replace(/\{(\w+)\}/g, (match, name) =>
+      Object.hasOwn(values, name) ? String(values[name]) : match,
+    )
   );
 }
 
+/**
+ * Host `background-export-info` reply (plus fields merged from the converter picker).
+ * @typedef {{ kind?: string, durationSeconds?: number, converterAvailable?: boolean, originalFormat?: string }} BackgroundExportInfo
+ */
+/**
+ * Per-theme export form state, kept on the panel across page renders.
+ * @typedef {import("./background-export-options.js").BackgroundExportState & {
+ *   width: number | string, height: number | string, timeSeconds: number | string,
+ *   keepAspect: boolean,
+ *   info?: BackgroundExportInfo,
+ *   listeners?: Set<() => void>,
+ *   starting?: boolean,
+ *   jobId?: string | null,
+ *   duplicate?: boolean,
+ *   lastMessage?: string,
+ * }} BackgroundExportFormState
+ */
+/**
+ * The Panel members the export form and downloads page use.
+ * @typedef {{
+ *   c: import("./file-transfer.js").HostRequester,
+ *   button(label: string, onClick: () => unknown, disabled?: boolean): HTMLButtonElement,
+ *   pageResources: (() => void)[],
+ *   selected?: unknown,
+ *   baseRevision?: unknown,
+ *   profile?: unknown,
+ *   backgroundExports?: Map<string, BackgroundExportFormState>,
+ *   backgroundExportOpen?: boolean,
+ *   downloadsOpen?: boolean,
+ *   downloadsOffset?: number,
+ * }} BackgroundExportPanel
+ */
+
+/** @param {BackgroundExportPanel} panel */
 export function backgroundExportForm(panel) {
   const identity = {
     id: panel.selected,
@@ -215,7 +261,9 @@ export function backgroundExportForm(panel) {
       keepAspect: true,
       timeSeconds: 0,
     });
-  const state = panel.backgroundExports.get(key);
+  const state = /** @type {BackgroundExportFormState & { listeners: Set<() => void> }} */ (
+    panel.backgroundExports.get(key)
+  );
   state.listeners ??= new Set();
   const notify = () => {
     for (const listener of state.listeners) listener();
@@ -271,7 +319,9 @@ export function backgroundExportForm(panel) {
     ]),
   );
   let alive = true;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
+  /** @type {((value?: unknown) => void) | undefined} */
   let wake;
   let polling = false;
   panel.pageResources.push(() => {
@@ -323,6 +373,7 @@ export function backgroundExportForm(panel) {
       polling = false;
     }
   };
+  /** @param {any} error */
   const fail = (error) => {
     if (alive) {
       status.textContent = label("failed") + " " + error.message;
@@ -354,7 +405,7 @@ export function backgroundExportForm(panel) {
       notify();
     } catch (error) {
       state.starting = false;
-      state.lastMessage = label("failed") + " " + error.message;
+      state.lastMessage = label("failed") + " " + /** @type {any} */ (error).message;
       notify();
     }
   };
@@ -365,11 +416,19 @@ export function backgroundExportForm(panel) {
       .request("background-export-cancel", { jobId: state.jobId })
       .catch(fail),
   );
+  /**
+   * @param {string} label
+   * @param {HTMLElement} element
+   */
   const field = (label, element) =>
     h("label", { class: "background-export-field" }, [
       h("span", { text: label }),
       element,
     ]);
+  /**
+   * @param {"format" | "resolution" | "quality"} name
+   * @param {[string, string][]} values
+   */
   const select = (name, values) => {
     const element = h(
       "select",
@@ -396,6 +455,11 @@ export function backgroundExportForm(panel) {
     ["compact", label("compact")],
   ]);
   const qualityField = field(label("quality"), quality);
+  /**
+   * @param {"width" | "height" | "timeSeconds"} name
+   * @param {number} min
+   * @param {number} max
+   */
   const number = (name, min, max, step = 1) => {
     const input = h("input", {
       type: "number",
@@ -442,7 +506,7 @@ export function backgroundExportForm(panel) {
     aspectField.hidden = state.resolution !== "custom";
     timeField.hidden =
       !["jpg", "png"].includes(state.format) || state.info?.kind === "image";
-    converterBox.hidden = !state.info || state.info.converterAvailable;
+    converterBox.hidden = /** @type {boolean} */ (!state.info || state.info.converterAvailable);
     updateButtons();
   };
   const changed = () => {
@@ -467,7 +531,7 @@ export function backgroundExportForm(panel) {
     converter.disabled = true;
     try {
       Object.assign(
-        state.info,
+        /** @type {BackgroundExportInfo} */ (state.info), // The picker is shown only once info has loaded.
         await panel.c.request("background-export-converter-pick"),
       );
       sync();
@@ -481,13 +545,14 @@ export function backgroundExportForm(panel) {
     .then(async () => {
       state.info = await panel.c.request("background-export-info", identity);
       if (!alive) return;
+      const info = /** @type {BackgroundExportInfo} */ (state.info);
       format.replaceChildren(
-        ...backgroundExportFormats(state.info.kind).map((value) =>
+        ...backgroundExportFormats(info.kind).map((value) =>
           h("option", {
             value,
             text:
               value === "original"
-                ? `${label("original")} (.${state.info.originalFormat})`
+                ? `${label("original")} (.${info.originalFormat})`
                 : value.toUpperCase(),
           }),
         ),

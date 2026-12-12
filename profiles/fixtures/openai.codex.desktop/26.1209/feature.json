@@ -1,0 +1,45 @@
+{
+  "app": "openai.codex.desktop",
+  "version": "26.1209.1",
+  "note": "Hand-trimmed Codex 26.1209 feature page (frame + page surface, new-slate layout, overlay header, aria-hidden page backdrop) showing the Home hero: greeting heading, start-screen marker and home suggestions with a linked tooltip. App UI strings only; data-fixture-id is test-only.",
+  "viewport": [1522, 927],
+  "body": [
+    ["div", { "id": "root", "$rect": [0, 0, 1522, 927], "data-fixture-id": "root" },
+      ["header", { "class": "h-toolbar draggable", "data-app-shell-titlebar": "true", "$rect": [0, 0, 1522, 40], "data-fixture-id": "titlebar" },
+        ["div", { "role": "menubar", "$rect": [8, 4, 200, 32] }]
+      ],
+      ["div", { "data-app-shell-frame": "true", "data-app-shell-page-surface": "true", "$rect": [0, 40, 1522, 887], "data-fixture-id": "frame" },
+        ["div", { "data-app-shell-workspace-row": "true", "$rect": [0, 40, 1522, 887], "data-fixture-id": "workspace" },
+          ["aside", { "data-app-shell-left-panel-appearance": "default", "$rect": [0, 40, 260, 887], "data-fixture-id": "sidebar" },
+            ["nav", { "$rect": [0, 40, 260, 887] },
+              ["div", { "data-sidebar-nav-list": "", "$rect": [8, 84, 244, 64] },
+                ["button", { "data-sidebar-destination": "builtin:home", "aria-current": "page", "$rect": [8, 84, 244, 30], "data-fixture-id": "dest-home" }, ["svg"], "Home"]
+              ]
+            ]
+          ],
+          ["div", { "class": "_PageSurface_q7v2k_1 bg-surface", "aria-hidden": "true", "$rect": [260, 40, 1262, 887], "$style": { "backgroundColor": "rgb(24, 24, 24)" }, "data-fixture-id": "page-backdrop" }],
+          ["section", { "$rect": [260, 40, 1262, 887], "data-fixture-id": "feature-content" },
+            ["div", { "data-new-slate-layout": "", "$rect": [260, 40, 1262, 887], "data-fixture-id": "slate" },
+              ["div", { "class": "bg-surface flex", "$rect": [262, 42, 1258, 880], "$style": { "backgroundColor": "rgb(24, 24, 24)" }, "data-fixture-id": "bg-surface" },
+                ["header", { "data-app-shell-overlay-page-header": "", "$rect": [262, 42, 1258, 48], "data-fixture-id": "overlay-header" }, "Home"],
+                ["div", { "data-new-tab-scroll-root": "", "$rect": [262, 90, 1258, 830], "data-fixture-id": "new-tab" },
+                  ["div", { "class": "hero", "$rect": [460, 180, 600, 120] },
+                    ["svg", { "data-start-screen-icon": "", "$rect": [740, 180, 40, 40], "data-fixture-id": "hero-icon" }],
+                    ["h1", { "$rect": [460, 230, 600, 40], "aria-describedby": "tip-1", "data-fixture-id": "greeting" }, "What should we build?"]
+                  ],
+                  ["div", { "data-start-screen-greeting": "", "$rect": [460, 310, 600, 30], "data-fixture-id": "start-greeting" }],
+                  ["div", { "class": "group/home-suggestion-list-item", "$rect": [460, 400, 600, 40], "data-fixture-id": "suggestion-row" },
+                    ["div", { "data-home-suggestion-id": "s1", "$rect": [460, 400, 600, 40] }, "Suggestion"]
+                  ],
+                  ["div", { "data-home-suggestion-id": "s2", "$rect": [460, 450, 600, 40], "data-fixture-id": "suggestion-bare" }, "Suggestion"]
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    ],
+    ["div", { "role": "tooltip", "id": "tip-1", "$rect": [600, 280, 200, 30], "data-fixture-id": "tooltip" }, "Tip"],
+    ["div", { "role": "tooltip", "id": "tip-2", "$rect": [600, 320, 200, 30], "data-fixture-id": "tooltip-unrelated" }, "Other"]
+  ]
+}
