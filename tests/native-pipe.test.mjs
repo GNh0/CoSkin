@@ -10,7 +10,9 @@ import crypto from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 
 async function fixture(t, delayOpen = 0) {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'coskin-pipe-test-'));
+  // Media paths must equal their resolved form (no links), so start from the resolved temp folder:
+  // CI runners name it with an 8.3 short path (RUNNER~1) that resolves differently.
+  const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'coskin-pipe-test-'));
   const nonce = crypto.randomBytes(32).toString('hex');
   const output = path.join(directory, 'response.json');
   const child = spawn(process.execPath, [fileURLToPath(new URL('helpers/native-pipe-child.cjs', import.meta.url)),
