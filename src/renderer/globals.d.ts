@@ -34,6 +34,8 @@ interface Window {
   __coskinEngineVersion?: string;
   __coskinSessionId?: string;
   __coskinRequestEpoch?: string;
+  /** Identifies this document to the host; a reload starts without it. */
+  __coskinDocument?: string;
   __coskinCompatibilityHotfix?: import("./app-compatibility.js").CompatibilityHotfix | null;
   __coskinNativeMotionPaused?: boolean;
   __coskinNativeSuspended?: boolean;
@@ -51,6 +53,10 @@ interface Window {
 
 // Built by scripts/bundle.mjs; typecheck may run before the bundle exists.
 declare module "*/dist/gif-worker.json" {
+  const source: string;
+  export default source;
+}
+declare module "*/dist/mcp-guest-program.js" {
   const source: string;
   export default source;
 }

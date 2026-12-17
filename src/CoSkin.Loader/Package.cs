@@ -46,14 +46,62 @@ internal static partial class Package
     private static ThemePackage ReadFiles(Stream input, string packageHash)
     {
         var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
-        var (manifest, theme) = Inspect(input, files);
+        var (manifest, theme, _) = Inspect(input, files);
         foreach (var p in files.Keys.Where(IsMedia))
-        {
-            if (files[p].LongLength > MediaLimits.Bytes(ImageProbe.Mime(files[p])))
-                throw new InvalidDataException("미디어 파일 크기 제한을 초과했습니다.");
-            ImageProbe.Validate(p, files[p]);
-        }
+            CheckMedia(p, files[p]);
         return new(manifest, theme, files, packageHash);
+    }
+    private static void CheckMedia(string path, byte[] bytes)
+    {
+        if (bytes.LongLength > MediaLimits.Bytes(ImageProbe.Mime(bytes)))
+            throw new InvalidDataException("미디어 파일 크기 제한을 초과했습니다.");
+        ImageProbe.Validate(path, bytes);
+    }
+    /// <summary>Reads a package like <see cref="Read(Stream)"/> without holding its media: each
+    /// media entry is copied to a scratch file from <paramref name="scratch"/> while it is hashed,
+    /// and the entry rules, limits and manifest contract are checked as in Read. Media content
+    /// is not decoded here; <see cref="ReadMedia"/> loads and admits one entry at a time.</summary>
+    internal static StagedPackage ReadStaged(Stream input, Func<FileStream> scratch)
+    {
+        if (!input.CanRead || !input.CanSeek)
+            throw new InvalidDataException("패키지 스트림 오류");
+        if (input.Length > MaxPackage)
+            throw new InvalidDataException("패키지 크기 제한을 초과했습니다.");
+        input.Position = 0;
+        var hash = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
+        input.Position = 0;
+        // In entry order, as Read's dictionary yields them.
+        var spilled = new List<(string Path, FileStream File)>();
+        try
+        {
+            var (manifest, theme, digests) = Inspect(input, null, path =>
+            {
+                if (!IsMedia(path)) return null;
+                var file = scratch();
+                spilled.Add((path, file));
+                return file;
+            });
+            var media = spilled.Select(pair => new StagedEntry(pair.Path, digests[pair.Path].Length, digests[pair.Path].Sha256, pair.File)).ToArray();
+            return new StagedPackage(manifest, theme, media, hash);
+        }
+        catch
+        {
+            foreach (var pair in spilled) pair.File.Dispose();
+            throw;
+        }
+    }
+    /// <summary>Loads one staged media entry and admits it as <see cref="Read(byte[])"/> does
+    /// (size by detected type, then format validation). The bytes are the caller's to decode.
+    /// The scratch file is exclusive to the package, so it still holds the hashed content;
+    /// storing it hashes the copy again.</summary>
+    internal static byte[] ReadMedia(StagedEntry entry)
+    {
+        var bytes = new byte[entry.Length];
+        entry.File.Position = 0;
+        if (entry.File.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false) != bytes.Length || entry.File.ReadByte() != -1)
+            throw new InvalidDataException("압축 해제 길이가 선언과 다릅니다.");
+        CheckMedia(entry.Path, bytes);
+        return bytes;
     }
     /// <summary>Checks a written package like <see cref="Read(byte[])"/> (entry rules, limits,
     /// manifest contract, every declared length and SHA-256) while streaming each entry.
@@ -68,9 +116,10 @@ internal static partial class Package
         input.Position = 0;
         Inspect(input, null);
     }
-    // Shared by Read and Verify. With keep, every entry is returned as bytes; without it,
-    // only manifest.json and theme.json are held and the rest is hashed in passing.
-    private static (JsonObject Manifest, JsonObject Theme) Inspect(Stream input, Dictionary<string, byte[]>? keep)
+    // Shared by Read, ReadStaged and Verify. With keep, every entry is returned as bytes;
+    // without it, only manifest.json and theme.json are held and the rest is hashed in
+    // passing, and copied to the stream spill returns for it, if any.
+    private static (JsonObject Manifest, JsonObject Theme, Dictionary<string, Digest> Digests) Inspect(Stream input, Dictionary<string, byte[]>? keep, Func<string, Stream?>? spill = null)
     {
         using var zip = new ZipArchive(input, ZipArchiveMode.Read, leaveOpen: true);
         var digests = new Dictionary<string, Digest>(StringComparer.OrdinalIgnoreCase);
@@ -111,6 +160,7 @@ internal static partial class Package
             else
             {
                 using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                var target = spill?.Invoke(entry.FullName);
                 long count = 0;
                 int n;
                 while ((n = stream.Read(buffer)) > 0)
@@ -119,7 +169,9 @@ internal static partial class Package
                     if (count > entry.Length)
                         throw new InvalidDataException("압축 해제 제한을 초과했습니다.");
                     hash.AppendData(buffer, 0, n);
+                    target?.Write(buffer, 0, n);
                 }
+                target?.Flush();
                 if (count != entry.Length)
                     throw new InvalidDataException("압축 해제 길이가 선언과 다릅니다.");
                 digest = new(count, Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant());
@@ -131,7 +183,7 @@ internal static partial class Package
         var manifest = JsonContract.Read(mb);
         var theme = JsonContract.Read(tb);
         CheckManifest(manifest, theme, digests);
-        return (manifest, theme);
+        return (manifest, theme, digests);
     }
     private static void CheckManifest(JsonObject manifest, JsonObject theme, Dictionary<string, Digest> digests)
     {
@@ -141,11 +193,10 @@ internal static partial class Package
         var id = JsonContract.String(manifest, "id");
         if (!Regex.IsMatch(id, "^[a-z0-9._-]{1,128}$"))
             throw new InvalidDataException("테마 ID 오류");
-        // New packages only: the renderer merges theme objects into plain JS
-        // objects, where "__proto__" rewrites the prototype instead of a field.
-        // Stored libraries are not re-checked, so an existing library still opens.
-        if (id == "__proto__" || HasProtoKey(theme))
-            throw new InvalidDataException("허용되지 않는 키 __proto__가 있습니다.");
+        // A "__proto__" id or key is ordinary data here, as in every earlier CoSkin package:
+        // the host hands JSON to the renderer through JSON.parse (an own property, never the
+        // prototype) and the engine's merge defines such keys as own properties. Refusing it
+        // would strand themes an older version imported or a stored library still holds.
         foreach (var key in new[] { "version" })
             if (!Regex.IsMatch(JsonContract.String(manifest, key), "^[0-9]+\\.[0-9]+\\.[0-9]+$"))
                 throw new InvalidDataException("버전 형식 오류");
@@ -227,10 +278,18 @@ internal static partial class Package
         }
     }
     private static PackageAsset InMemory(string path, byte[] bytes) => new(path, bytes.LongLength, Hash(bytes), () => new MemoryStream(bytes, writable: false));
-    private static bool HasProtoKey(System.Text.Json.Nodes.JsonNode? node) => node switch
+}
+/// <summary>A media entry extracted to an exclusive scratch file, with its manifest length and SHA-256.</summary>
+internal sealed record StagedEntry(string Path, long Length, string Sha256, FileStream File);
+/// <summary>A checked package whose media wait in scratch files; disposing deletes them.</summary>
+internal sealed class StagedPackage(JsonObject manifest, JsonObject theme, IReadOnlyList<StagedEntry> media, string hash) : IDisposable
+{
+    internal JsonObject Manifest { get; } = manifest;
+    internal JsonObject Theme { get; } = theme;
+    internal IReadOnlyList<StagedEntry> Media { get; } = media;
+    internal string Hash { get; } = hash;
+    public void Dispose()
     {
-        System.Text.Json.Nodes.JsonObject value => value.Any(p => p.Key == "__proto__" || HasProtoKey(p.Value)),
-        System.Text.Json.Nodes.JsonArray items => items.Any(HasProtoKey),
-        _ => false,
-    };
+        foreach (var entry in Media) entry.File.Dispose();
+    }
 }

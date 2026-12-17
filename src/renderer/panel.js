@@ -19,6 +19,7 @@ import { h } from "./components.js";
 import { nativeNavigationTarget } from "./adapter.js";
 import { libraryDialog } from "./library-organization.js";
 import { EditorDraftSession } from "./editor-draft-session.js";
+import { guardTrustedInput } from "./trusted-input.js";
 /** @typedef {import("../core/contracts.ts").ThemeDocument} ThemeDocument */
 /** @typedef {import("../core/contracts.ts").StateName} StateName */
 /** @typedef {import("../core/contracts.ts").ThemeState} ThemeState */
@@ -272,13 +273,18 @@ export class Panel {
       webkitAppRegion: "no-drag",
     });
     this.host = h("div", { "data-coskin-ui": "", hidden: "" });
-    this.shadow = this.host.attachShadow({ mode: "open" });
+    this.contextAbort = new AbortController();
+    // Every host change the panel makes starts from input inside this root
+    // (delete, import, export, settings, unbind). It is closed and drops
+    // untrusted input, so page scripts sharing the DOM cannot drive it.
+    this.shadow = this.host.attachShadow({ mode: "closed" });
+    guardTrustedInput(this.shadow, this.contextAbort.signal);
+    guardTrustedInput(this.entry, this.contextAbort.signal);
     adoptUiStyles(this.shadow);
     this.editToolbar = createModeToolbar(this, "editing");
     this.editBar = this.editToolbar.host;
     this.previewToolbar = createModeToolbar(this, "preview");
     this.previewBar = this.previewToolbar.host;
-    this.contextAbort = new AbortController();
     document.addEventListener(
       "click",
       (event) => {
@@ -352,6 +358,8 @@ export class Panel {
     this.pageCleanup = this.c.adapter.openPage(this.host);
     this.host.hidden = false;
     this.render();
+    // The page layout cannot reach into the closed root to focus the page.
+    queueMicrotask(() => /** @type {HTMLElement | null} */ (this.shadow.querySelector("button"))?.focus());
     this.refreshDrafts();
   }
   closePage() {
@@ -567,6 +575,8 @@ export class Panel {
   async stopDraft() {
     // Autosave is a recovery aid. A host that cannot store a draft must not
     // block save, discard or navigation; the failure is reported instead.
+    // Exit is the exception: false keeps CoSkin running until the user saves
+    // or explicitly discards (Controller.persistDraftForExit).
     try {
       await this.drafts?.flush();
       return true;

@@ -82,6 +82,19 @@ fs.writeFileSync(
   "dist/gif-worker.json",
   JSON.stringify(worker.outputFiles[0].text),
 );
+// The MCP guest program runs in another document, so it is built on its own
+// without keepNames: the renderer bundle's name helper does not exist there.
+const guestProgram = await build({
+  ...common,
+  entryPoints: ["src/renderer/mcp-guest-program.js"],
+  globalName: "__coskinMcpGuestProgram",
+  keepNames: false,
+  write: false,
+});
+fs.writeFileSync(
+  "dist/mcp-guest-program.js",
+  `export default ${JSON.stringify(guestProgram.outputFiles[0].text)};\n`,
+);
 await build({
   entryPoints: ["src/renderer/entry.js"],
   outfile: "dist/renderer.js",

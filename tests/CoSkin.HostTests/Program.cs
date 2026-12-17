@@ -30,6 +30,7 @@ try
     AppCompatibilityTests.Run(Check, Reject, scratch);
     await CompatibilityUpdateTests.Run(Check, Reject, scratch);
     await DraftLifecycleTests.Run(Check, Reject, scratch);
+    await ExitDraftsTests.Run(Check);
     MediaMetadataTests.Run(Check);
     await RendererRepliesTests.Run(Check);
     await RendererReadinessTests.Run(Check);
@@ -1029,6 +1030,7 @@ try
     await LibraryMediaTests.Run(Check, scratch);
     await BackgroundExportTests.Run(Check, scratch);
     await LibraryTransactionTests.Run(Check, scratch);
+    await LibraryResourceTests.Run(Check, scratch);
     TrayIconRecoveryTests.Run(Check);
     Console.WriteLine($"{passed} tests passed");
 }

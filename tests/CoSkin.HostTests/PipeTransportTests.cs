@@ -108,6 +108,8 @@ internal static class PipeTransportTests
             if (!child.HasExited) { child.Kill(); await child.WaitForExitAsync(); }
             await errors;
         }
+        // The partial modes returned above; the full run also drives a whole window lifecycle.
+        await SessionLifecycleTests.Run(check, scratch, repository);
     }
 
     private static async Task CheckCompatibilityDelivery(Cdp main, Cdp renderer, Action<bool, string> check, string scratch, string repository)
@@ -150,6 +152,18 @@ internal static class PipeTransportTests
         check(transportFailure["ok"]?.GetValue<bool>() == false && transportFailure["retryable"]?.GetValue<bool>() == true && JsonNode.DeepEquals(host.Current, previous),
             "창 종료·전송 지연은 불량 규칙 거절과 구별하여 복원 후 재시도 가능");
         check((await host.ApplyDocument(changed, [renderer], true))["ok"]?.GetValue<bool>() == true, "일시 전송 장애가 풀리면 같은 규칙도 정상 적용");
+        // N4: a page without a controller yet answers null; that is not a delivery.
+        var reloading = new AppCompatibilityHost(Path.Combine(scratch, "compatibility-reloading"));
+        await reloading.ApplyDocument(policy, [], false);
+        var sent = (await renderer.Evaluate("fixture-compatibility-count"))!.GetValue<int>();
+        await renderer.Evaluate("fixture-compatibility-mode:missing");
+        check(await reloading.Synchronize(renderer) == "pending", "controller가 없어 응답이 null이면 전달 완료로 기록하지 않음");
+        check(await reloading.Synchronize(renderer) == "applied" && (await renderer.Evaluate("fixture-compatibility-count"))!.GetValue<int>() == sent + 2,
+            "응답 확인이 없던 정책은 다음 동기화에서 다시 전달");
+        check(await reloading.Synchronize(renderer) == "skipped", "정책 ID와 문서가 확인된 뒤에는 같은 정책을 다시 보내지 않음");
+        check(await reloading.Synchronize(renderer, document: "fedcba9876543210fedcba9876543210") == "applied" &&
+            (await renderer.Evaluate("fixture-compatibility-count"))!.GetValue<int>() == sent + 3,
+            "다른 문서(새로고침)에는 같은 정책도 다시 전달");
     }
 
     private static async Task CheckInvocationBudget(Cdp main, Cdp survivor, Action<bool, string> check)
@@ -272,10 +286,33 @@ internal static class PipeTransportTests
         check(after?["context"]?.GetValue<int>() is int next && next != context && after["worldsCreated"]?.GetValue<int>() == first!["worldsCreated"]!.GetValue<int>() + 1,
             "새로고침으로 실행 공간이 사라지면 한 번 새로 만들어 같은 평가를 이어감");
         check((await isolated.EvaluateMainWorld("fixture-world-echo"))?["context"] is null, "페이지 보조 코드 평가는 메인 월드에서 실행");
+        // N1: a transient failure (here the target is briefly unavailable) is no reason to give up isolation.
+        await using (var transient = new Cdp(main, 2))
+        {
+            var clock = Stopwatch.StartNew();
+            try { await transient.TryUseIsolatedWorld(TimeSpan.FromSeconds(2)); check(false, "일시적 격리 실패 전달"); }
+            catch (RendererIsolationException)
+            {
+                var bindingRefused = false;
+                try { transient.BindingParameters(ProtocolContract.RequestBinding); }
+                catch (RendererIsolationException) { bindingRefused = true; }
+                var evaluationRefused = false;
+                try { await transient.Evaluate("1"); }
+                catch (RendererIsolationException) { evaluationRefused = true; }
+                check(transient.Isolation == RendererIsolation.Pending && !transient.ReducedSecurity && bindingRefused && evaluationRefused && clock.Elapsed < TimeSpan.FromSeconds(2),
+                    "일시적 격리 실패는 제한된 재시도 뒤 보류 상태로 남고 메인 월드 바인딩·평가를 거절");
+            }
+        }
+        await main.Send("CoSkin.command", new JsonObject { ["rendererId"] = 1, ["method"] = "Runtime.evaluate", ["parameters"] = new JsonObject { ["expression"] = "fixture-enable-second-window" } });
         await using var unsupported = new Cdp(main, 2);
-        check(!await unsupported.TryUseIsolatedWorld(TimeSpan.FromSeconds(2)) && !unsupported.Isolated &&
+        check(!await unsupported.TryUseIsolatedWorld(TimeSpan.FromSeconds(2)) && !unsupported.Isolated && unsupported.ReducedSecurity &&
             unsupported.BindingParameters(ProtocolContract.RequestBinding)["executionContextName"] is null,
-            "실행 공간을 만들 수 없는 연결은 기존 메인 월드 방식으로 동작");
+            "격리 명령 자체를 지원하지 않는 이전 브리지만 메인 월드로 전환하고 보안 수준 저하를 표시");
+        check(!isolated.AcceptsBinding(new JsonObject { ["params"] = new JsonObject { ["executionContextId"] = 1 } }) &&
+            !isolated.AcceptsBinding(new JsonObject { ["params"] = new JsonObject() }) &&
+            isolated.AcceptsBinding(new JsonObject { ["params"] = new JsonObject { ["executionContextId"] = after!["context"]!.GetValue<int>() } }) &&
+            unsupported.AcceptsBinding(new JsonObject { ["params"] = new JsonObject { ["executionContextId"] = 1 } }),
+            "격리된 연결은 자신이 만든 CoSkin 실행 공간의 바인딩 호출만 수락");
     }
     private static async Task CheckInvocationRecovery(Cdp renderer, Action<bool, string> check)
     {

@@ -10,18 +10,22 @@
  * One step of a profile fallback chain.
  * @typedef {object} LocatorStep
  * @property {string} strategy
+ * @property {string} [id] stable name a signed hotfix can disable or reorder
  * @property {string} [selector]
  * @property {string} [from]
  * @property {string} [closest]
  * @property {string} [ancestorContaining]
  * @property {number} [maxDepth]
  * @property {string} [heuristic]
+ * @property {string[]} [of] commonAncestor: the names whose elements it joins
+ * @property {string} [below] commonAncestor: the result must lie strictly inside this name's element
  * @property {string | string[]} [names]
  * @property {string[]} [nameAttributes]
  * @property {string} [classPrefix]
  * @property {string} [tag]
- * @property {string} [onlyWithout]
+ * @property {string} [onlyWithout] skip a candidate that carries, holds or sits inside these markers
  * @property {string} [requires]
+ * @property {string} [confidence] "high" (default) | "low": low steps stay off on unverified app versions
  * @property {string} [source]
  */
 /** @typedef {{ attribute: string, prefix?: string, maxLength?: number }} ItemSpec */
@@ -31,6 +35,7 @@
  * @typedef {object} TargetSpec
  * @property {string} cardinality "first" | "unique" | "all"
  * @property {string} [expect] "core" | "situational" | "legacy"
+ * @property {string} [unverified] "confident" (default: high-confidence steps only) | "off", on app versions no profile verified
  * @property {string[]} [filter]
  * @property {string} [exclude]
  * @property {string} [root]
@@ -38,6 +43,21 @@
  * @property {Array<LocatorStep | LocatorStep[]>} chain
  * @property {ItemSpec[]} [item]
  * @property {Record<string, ContextSource>} [context]
+ */
+/**
+ * A signed hotfix's bounded change to one target or anchor (compiled by
+ * app-compatibility.js from markers; never selector text from the hotfix).
+ * @typedef {object} TargetOverride
+ * @property {LocatorStep[]} [steps] hotfix candidates, one tier
+ * @property {string} [position] "first" | "afterPrimary" (default) | "last" | "only"
+ * @property {string[]} [disable] profile step ids that no longer run
+ * @property {string[]} [order] profile step ids: their tiers first, in this order
+ * @property {string} [cardinality]
+ * @property {string | null} [within]
+ * @property {string} [exclude] extra exclusion, joined with the profile's
+ * @property {ItemSpec[]} [item]
+ * @property {Record<string, ContextSource>} [context]
+ * @property {boolean} [verified] the hotfix verified this target for its app versions
  */
 /**
  * The part of a resolved app profile the locator reads.
@@ -52,7 +72,8 @@
 /**
  * @typedef {object} LocatorOptions
  * @property {Record<string, LocatorHeuristic>} [heuristics]
- * @property {Record<string, LocatorStep[]>} [extraTiers]
+ * @property {Readonly<Record<string, TargetOverride>>} [overrides] signed hotfix changes per name
+ * @property {boolean} [verified] false on app versions no bundled profile verified
  * @property {() => number} [now]
  */
 /**
@@ -96,29 +117,37 @@
 export const STRATEGIES = Object.freeze(["aria", "data", "structure", "class"]);
 export const CARDINALITIES = Object.freeze(["first", "unique", "all"]);
 export const EXPECTATIONS = Object.freeze(["core", "situational", "legacy"]);
+export const CONFIDENCES = Object.freeze(["high", "low"]);
+export const UNVERIFIED_MODES = Object.freeze(["confident", "off"]);
 export const HEURISTICS = Object.freeze([
   "featurePageContent",
   "messageSurfaces",
   "headerIconButton",
+  "commonAncestor",
 ]);
 export const STEP_FIELDS = Object.freeze([
   "strategy",
+  "id",
   "selector",
   "from",
   "closest",
   "ancestorContaining",
   "maxDepth",
   "heuristic",
+  "of",
+  "below",
   "names",
   "nameAttributes",
   "classPrefix",
   "tag",
   "onlyWithout",
   "requires",
+  "confidence",
 ]);
 export const SPEC_FIELDS = Object.freeze([
   "cardinality",
   "expect",
+  "unverified",
   "filter",
   "exclude",
   "root",
@@ -127,6 +156,7 @@ export const SPEC_FIELDS = Object.freeze([
   "item",
   "context",
 ]);
+export const STEP_ID = /^[a-z][a-z0-9-]{0,31}$/;
 
 /**
  * Rendered dialogs count as open; Codex keeps closed hover cards mounted at 0x0.
@@ -262,6 +292,64 @@ export function stepSelector(step) {
 }
 
 /**
+ * Attribute names a selector reads ([attr], #id, .class).
+ * @param {string | null | undefined} selector
+ * @returns {string[]}
+ */
+export function selectorAttributes(selector) {
+  if (!selector) return [];
+  const names = [...selector.matchAll(/\[\s*([a-zA-Z][\w-]*)/g)].map((match) => match[1].toLowerCase());
+  // Ignore #/. inside quoted attribute values.
+  const bare = selector.replace(/"[^"]*"|'[^']*'/g, "");
+  if (/#[\w-]/.test(bare)) names.push("id");
+  if (/\.[a-zA-Z_-]/.test(bare)) names.push("class");
+  return names;
+}
+/**
+ * Every attribute a target's matching reads: selectors, guards, name
+ * attributes, class prefixes, item ids and context lookups.
+ * @param {Partial<TargetSpec>} spec
+ * @returns {Set<string>}
+ */
+export function specAttributes(spec) {
+  const names = new Set();
+  /** @param {string | null | undefined} selector */
+  const add = (selector) => {
+    for (const name of selectorAttributes(selector)) names.add(name);
+  };
+  add(spec.exclude);
+  add(spec.root);
+  for (const entry of spec.chain || [])
+    for (const step of Array.isArray(entry) ? entry : [entry]) {
+      for (const selector of [step.selector, step.from, step.closest, step.ancestorContaining, step.onlyWithout, step.requires])
+        add(selector);
+      if (step.classPrefix) names.add("class");
+      if (step.names) for (const name of step.nameAttributes || ["aria-label", "title"]) names.add(name);
+    }
+  for (const { attribute } of spec.item || []) names.add(attribute);
+  for (const source of Object.values(spec.context || {}))
+    if (source !== "item") {
+      add(source.closest);
+      names.add(source.attribute);
+    }
+  return names;
+}
+
+/**
+ * A fallback guard holds for a candidate when the marker is on it, inside it
+ * or above it: another part of the page keeping an old marker does not block it.
+ * @param {Element} el
+ * @param {string} selector
+ */
+function carries(el, selector) {
+  return (
+    !!el.matches?.(selector) ||
+    !!el.querySelector?.(selector) ||
+    !!el.parentElement?.closest(selector)
+  );
+}
+
+/**
  * @param {ParentNode} root
  * @param {string} selector
  * @returns {Element[]}
@@ -278,36 +366,113 @@ export class Locator {
     this.document = document;
     this.profile = profile;
     this.heuristics = options.heuristics || {};
-    this.extraTiers = options.extraTiers || {};
+    this.overrides = options.overrides || {};
+    this.verified = options.verified !== false;
     this.now = options.now || (() => Date.now());
     /** @type {Map<string, ResolutionRecord>} */
     this.records = new Map();
     /** @type {Map<string, Element[]> | null} */
     this.queryCache = null;
+    /** @type {Map<string, TargetSpec | null>} */
+    this.specs = new Map();
+    /** @type {Map<string, LocatorStep[][]>} */
+    this.tierCache = new Map();
+    /** Names being resolved (commonAncestor and within resolve other names). */
+    /** @type {Set<string>} */
+    this.resolving = new Set();
   }
   /**
+   * The profile entry with a hotfix's bounded changes (count, scope, exclusion,
+   * item and context rules) applied.
    * @param {string} name
    * @returns {TargetSpec | null}
    */
   spec(name) {
-    return this.profile.targets?.[name] || this.profile.anchors?.[name] || null;
+    let spec = this.specs.get(name);
+    if (spec !== undefined) return spec;
+    const base = this.profile.targets?.[name] || this.profile.anchors?.[name] || null;
+    const override = base && this.overrides[name];
+    spec = base;
+    if (base && override) {
+      /** @type {TargetSpec} */
+      const merged = { ...base };
+      if (override.cardinality) merged.cardinality = override.cardinality;
+      if (override.within === null) delete merged.within;
+      else if (override.within && this.profile.anchors?.[override.within] && override.within !== name)
+        merged.within = override.within;
+      if (override.exclude)
+        merged.exclude = base.exclude ? base.exclude + "," + override.exclude : override.exclude;
+      if (override.item) merged.item = override.item;
+      if (override.context) merged.context = override.context;
+      spec = merged;
+    }
+    this.specs.set(name, spec);
+    return spec;
   }
   /** @param {string} name */
   kind(name) {
     return this.profile.targets?.[name] ? "target" : "anchor";
   }
-  /** Tiers in priority order: the profile's first tier, a hotfix tier, then profile fallbacks. */
   /**
+   * Off on an app version no profile verified (unless a hotfix verified it).
+   * @param {string} name
+   */
+  disabled(name) {
+    return (
+      !this.verified &&
+      this.spec(name)?.unverified === "off" &&
+      !this.overrides[name]?.verified
+    );
+  }
+  /**
+   * Tiers in priority order: the profile's chain (minus disabled steps, minus
+   * low-confidence steps on unverified versions, reordered by the hotfix) with
+   * the hotfix tier right after the first tier unless it asks for another place.
    * @param {string} name
    * @returns {LocatorStep[][]}
    */
   tiers(name) {
+    const cached = this.tierCache.get(name);
+    if (cached) return cached;
     const spec = /** @type {TargetSpec} */ (this.spec(name));
-    const tiers = spec.chain.map((entry) =>
-      Array.isArray(entry) ? entry : [entry],
-    );
-    const extra = this.extraTiers[name];
-    if (extra?.length) tiers.splice(1, 0, extra);
+    const override = this.overrides[name] || {};
+    const trusted = this.verified || !!override.verified;
+    const disabled = new Set(override.disable || []);
+    /** @type {LocatorStep[][]} */
+    let tiers = [];
+    for (const entry of spec.chain) {
+      const steps = (Array.isArray(entry) ? entry : [entry]).filter(
+        (step) =>
+          !(step.id && disabled.has(step.id)) &&
+          (trusted || step.confidence !== "low"),
+      );
+      if (steps.length) tiers.push(steps);
+    }
+    if (override.order?.length) {
+      /** @param {LocatorStep[]} tier */
+      const rank = (tier) => {
+        const ranks = tier
+          .map((step) => (step.id ? /** @type {string[]} */ (override.order).indexOf(step.id) : -1))
+          .filter((index) => index >= 0);
+        return ranks.length ? Math.min(...ranks) : Infinity;
+      };
+      tiers = tiers
+        .map((tier, index) => ({ tier, index, rank: rank(tier) }))
+        .sort((a, b) => a.rank - b.rank || a.index - b.index)
+        .map(({ tier }) => tier);
+    }
+    const extra = override.steps || [];
+    if (override.position === "only") tiers = extra.length ? [extra] : [];
+    else if (extra.length) {
+      const at =
+        override.position === "first"
+          ? 0
+          : override.position === "last"
+            ? tiers.length
+            : Math.min(1, tiers.length);
+      tiers.splice(at, 0, extra);
+    }
+    this.tierCache.set(name, tiers);
     return tiers;
   }
   /** Share document-wide query results within one discovery pass (named controls all scan buttons). */
@@ -341,11 +506,40 @@ export class Locator {
   names(value) {
     return Array.isArray(value) ? value : this.profile.labels?.[value] || [];
   }
-  /** @param {string} selector */
-  present(selector) {
-    return typeof this.document.querySelector === "function"
-      ? !!this.document.querySelector(selector)
-      : all(this.document, selector).length > 0;
+  /**
+   * The nearest element holding every element of the named targets/anchors in
+   * separate branches; nothing unless each name resolves unambiguously.
+   * @param {LocatorStep} step
+   * @param {ResolveOptions} options
+   * @returns {Element[]}
+   */
+  commonAncestor(step, options) {
+    /** @type {Element[]} */
+    const elements = [];
+    for (const name of step.of || []) {
+      if (this.resolving.has(name)) return [];
+      const found = this.resolve(name, { ignore: options.ignore, record: false });
+      if (found.status !== "found" || !found.elements.length) return [];
+      elements.push(...found.elements);
+    }
+    if (elements.length < 2) return [];
+    let ancestor = elements[0].parentElement;
+    while (ancestor && !elements.every((el) => ancestor?.contains(el)))
+      ancestor = ancestor.parentElement;
+    const document = /** @type {Document} */ (/** @type {unknown} */ (this.document));
+    if (
+      !ancestor ||
+      elements.includes(ancestor) ||
+      ancestor === document.body ||
+      ancestor === document.documentElement
+    )
+      return [];
+    if (step.below) {
+      if (this.resolving.has(step.below)) return [];
+      const outer = this.resolve(step.below, { record: false }).elements[0];
+      if (!outer || outer === ancestor || !outer.contains(ancestor)) return [];
+    }
+    return [ancestor];
   }
   /**
    * @param {LocatorStep} step
@@ -355,12 +549,15 @@ export class Locator {
    * @returns {Element[] | null}
    */
   candidates(step, scope, spec, options) {
-    if (step.onlyWithout && this.present(step.onlyWithout)) return null;
     /** @type {Element[]} */
     let found;
     if (step.heuristic) {
       const heuristic = this.heuristics[step.heuristic];
-      if (step.heuristic === "headerIconButton") {
+      if (step.heuristic === "commonAncestor") {
+        found = this.commonAncestor(step, options).filter(
+          (el) => scope === this.document || (/** @type {Node} */ (/** @type {unknown} */ (scope))).contains?.(el),
+        );
+      } else if (step.heuristic === "headerIconButton") {
         const buttons = this.query(scope, step.selector || "button").filter(
           (button) => this.allowed(button, spec, options),
         );
@@ -409,6 +606,8 @@ export class Locator {
     const requires = step.requires;
     if (requires)
       found = found.filter((el) => el.querySelector(requires));
+    const onlyWithout = step.onlyWithout;
+    if (onlyWithout) found = found.filter((el) => !carries(el, onlyWithout));
     return found;
   }
   /**
@@ -450,12 +649,36 @@ export class Locator {
       result.status = "unsupported";
       return result;
     }
+    if (this.disabled(name)) {
+      result.status = "disabled";
+      result.reason = "unverified";
+      return this.record(result, options);
+    }
+    if (this.resolving.has(name)) {
+      result.reason = "cycle";
+      return result;
+    }
+    this.resolving.add(name);
+    try {
+      return this.record(this.search(name, spec, result, options), options);
+    } finally {
+      this.resolving.delete(name);
+    }
+  }
+  /**
+   * @param {string} name
+   * @param {TargetSpec} spec
+   * @param {Resolution} result
+   * @param {ResolveOptions} options
+   * @returns {Resolution}
+   */
+  search(name, spec, result, options) {
     let scope = this.document;
     if (spec.within) {
       const within = this.resolve(spec.within, options).elements[0];
       if (!within) {
         result.reason = "scope";
-        return this.record(result, options);
+        return result;
       }
       scope = within;
     }
@@ -505,7 +728,7 @@ export class Locator {
       );
       break;
     }
-    return this.record(result, options);
+    return result;
   }
   /**
    * First element of a resolution, or null.
@@ -524,7 +747,7 @@ export class Locator {
    */
   closest(el, name) {
     const spec = this.spec(name);
-    if (!spec || !el?.closest) return null;
+    if (!spec || !el?.closest || this.disabled(name)) return null;
     for (const tier of this.tiers(name))
       for (const step of tier) {
         const selector = stepSelector(step);
@@ -575,7 +798,7 @@ export class Locator {
     const targets = {};
     /** @type {Record<string, Omit<ResolutionRecord, "kind">>} */
     const anchors = {};
-    /** @type {{ core: number, coreFound: number, missing: string[], ambiguous: string[], fallback: string[], legacyPresent: string[], unresolved: string[] }} */
+    /** @type {{ core: number, coreFound: number, missing: string[], ambiguous: string[], fallback: string[], legacyPresent: string[], unresolved: string[], disabled: string[], verified: boolean }} */
     const summary = {
       core: 0,
       coreFound: 0,
@@ -584,6 +807,9 @@ export class Locator {
       fallback: [],
       legacyPresent: [],
       unresolved: [],
+      // Off because no profile verified this app version (see "unverified").
+      disabled: [],
+      verified: this.verified,
     };
     for (const name of this.declared()) {
       const spec = /** @type {TargetSpec} */ (this.spec(name));
@@ -602,6 +828,7 @@ export class Locator {
       const { kind, ...entry } = record;
       (kind === "anchor" ? anchors : targets)[name] = entry;
       if (entry.status === "unresolved") summary.unresolved.push(name);
+      if (entry.status === "disabled") summary.disabled.push(name);
       if (entry.expect === "core") {
         summary.core++;
         if (entry.status === "found") summary.coreFound++;

@@ -1,8 +1,23 @@
 // @ts-check
 // Read-only DOM fingerprint used to diagnose target discovery after an app update.
-// It never mutates the page; text is truncated so the report stays small.
+// It never mutates the page. The report is written to a diagnostics file a
+// user may share, so it keeps only an allow-list of structure: attribute values
+// go through the fingerprint's redaction (ids masked, free text reduced to a
+// length), labels stay only when they are the app's own UI strings, page text
+// becomes placeholders and URLs keep scheme, host and marker-like path parts.
 
-import { domFingerprint } from "./dom-fingerprint.js";
+import {
+  domFingerprint,
+  imageKind,
+  maskIds,
+  redactLabel,
+  redactText,
+  redactUrl,
+  redactValue,
+  safeClassTokens,
+  safeId,
+} from "./dom-fingerprint.js";
+import { documentGeneration } from "./document-generation.js";
 
 const MAX_STACK = 24;
 const MAX_MARKED = 4;
@@ -27,21 +42,47 @@ function alpha(color) {
 }
 
 /**
+ * What may leave the page about labels: the profile's UI strings outside
+ * private scopes (chat rows, project lists, message content).
+ * @typedef {{ known: Set<string>, private: string }} ProbePrivacy
+ */
+/** @type {ProbePrivacy} */
+const noKnownText = { known: new Set(), private: "" };
+/**
+ * @param {Element} el
+ * @param {ProbePrivacy} privacy
+ */
+const inPrivate = (el, privacy) => !!privacy.private && !!el.closest(privacy.private);
+/**
+ * Page text as a same-length placeholder unless it is a known UI string outside private scopes.
+ * @param {Element} el
+ * @param {ProbePrivacy} privacy
+ * @param {number} [length]
+ */
+function textOf(el, privacy, length = 12) {
+  const text = redactText(el.textContent || "", inPrivate(el, privacy) ? noKnownText.known : privacy.known);
+  return clip(text, length);
+}
+/**
  * @param {Element} el
  * @param {Window} [view]
+ * @param {ProbePrivacy} [privacy]
  */
-export function describeElement(el, view = /** @type {Window} */ (el.ownerDocument.defaultView)) {
+export function describeElement(el, view = /** @type {Window} */ (el.ownerDocument.defaultView), privacy = noKnownText) {
   const style = view.getComputedStyle(el);
   const rect = el.getBoundingClientRect();
+  const hidden = inPrivate(el, privacy);
   /** @type {Record<string, string>} */
   const data = {};
   for (const attribute of el.attributes)
-    if (attribute.name.startsWith("data-") || attribute.name === "role" || attribute.name === "aria-label")
-      data[attribute.name] = clip(attribute.value, 24);
+    if (attribute.name.startsWith("data-") || attribute.name === "role")
+      data[attribute.name] = clip(redactValue(attribute.value, attribute.name), 24);
+    else if (attribute.name === "aria-label" || attribute.name === "title")
+      data[attribute.name] = redactLabel(attribute.value, privacy.known, hidden);
   return {
     tag: el.tagName.toLowerCase(),
-    id: el.id || undefined,
-    classes: [...el.classList].slice(0, 6),
+    id: safeId(el.id),
+    classes: safeClassTokens(el.getAttribute("class"), 6),
     attributes: data,
     background: style.backgroundColor,
     backgroundImage: style.backgroundImage !== "none",
@@ -69,7 +110,7 @@ function paintOf(view, el, pseudo) {
   return {
     pseudo: pseudo || undefined,
     background: style.backgroundColor,
-    image: image ? clip(style.backgroundImage, 60) : undefined,
+    image: image ? imageKind(style.backgroundImage) : undefined,
     backdrop: blur ? style.backdropFilter : undefined,
     zIndex: style.zIndex,
     pointerEvents: style.pointerEvents,
@@ -82,8 +123,9 @@ function paintOf(view, el, pseudo) {
  * @param {Document} document
  * @param {number} x
  * @param {number} y
+ * @param {ProbePrivacy} privacy
  */
-function paintAt(document, x, y) {
+function paintAt(document, x, y, privacy) {
   const view = /** @type {Window} */ (document.defaultView);
   const out = [];
   for (const el of document.body.querySelectorAll("*")) {
@@ -92,7 +134,7 @@ function paintAt(document, x, y) {
     for (const pseudo of [null, "::before", "::after"]) {
       const paint = paintOf(view, el, pseudo);
       if (!paint) continue;
-      const info = describeElement(el, view);
+      const info = describeElement(el, view, privacy);
       out.push({ tag: info.tag, classes: info.classes.slice(0, 4), attributes: info.attributes, rect: info.rect, coskin: info.coskin, ...paint });
       if (out.length >= 40) return out;
     }
@@ -104,12 +146,14 @@ function paintAt(document, x, y) {
  * @param {Document} document
  * @param {number} x
  * @param {number} y
+ * @param {ProbePrivacy} privacy
  */
-function stackAt(document, x, y) {
+function stackAt(document, x, y, privacy) {
+  const view = /** @type {Window} */ (document.defaultView);
   return document
     .elementsFromPoint(x, y)
     .slice(0, MAX_STACK)
-    .map((el) => describeElement(el));
+    .map((el) => describeElement(el, view, privacy));
 }
 
 // App UI strings that may stay in the fingerprint, and the scopes whose
@@ -135,7 +179,8 @@ export function fingerprintOptions(profile) {
 }
 
 /** @param {unknown} error */
-const errorMessage = (error) => /** @type {{ message?: unknown } | null | undefined} */ (error)?.message;
+const errorMessage = (error) =>
+  maskIds(clip(/** @type {{ message?: unknown } | null | undefined} */ (error)?.message, 120));
 
 /**
  * @param {Document} document
@@ -152,24 +197,29 @@ export function probeDom(document, adapter) {
   try {
     discovered = adapter.discover();
   } catch (error) {
-    targets.error = clip(errorMessage(error), 120);
+    targets.error = errorMessage(error);
   } finally {
     finish();
   }
   for (const entry of discovered) targets[entry.target] = (/** @type {number} */ (targets[entry.target]) || 0) + 1;
   /** @type {import("./dom-fingerprint.js").DomFingerprint | { error: string } | null} */
   let fingerprint = null;
+  const options = fingerprintOptions(adapter.profile);
+  /** @type {ProbePrivacy} */
+  const privacy = { known: options.known || new Set(), private: options.private || "" };
+  /** @param {Element} el */
+  const describe = (el) => describeElement(el, view, privacy);
   try {
-    fingerprint = domFingerprint(document, fingerprintOptions(adapter.profile));
+    fingerprint = domFingerprint(document, options);
   } catch (error) {
-    fingerprint = { error: clip(errorMessage(error), 120) };
+    fingerprint = { error: errorMessage(error) };
   }
   /** @type {unknown} */
   let locator = null;
   try {
     locator = adapter.locatorHealth?.() ?? null;
   } catch (error) {
-    locator = { error: clip(errorMessage(error), 120) };
+    locator = { error: errorMessage(error) };
   }
 
   const mains = discovered.filter((entry) => entry.target === "main.surface").map((entry) => entry.el);
@@ -192,50 +242,71 @@ export function probeDom(document, adapter) {
   const unmarked = rows.filter((el) => !el.closest("[data-app-action-sidebar-thread-row]"));
   /** @param {Element} el */
   const row = (el) => ({
-    ...describeElement(el),
-    text: clip(el.textContent.trim(), 12),
+    ...describe(el),
+    text: textOf(el, privacy),
     svgs: el.querySelectorAll("svg").length,
     decorated: !!el.querySelector("[data-coskin-decoration]") || !!el.closest("[data-coskin-decoration]"),
     ancestors: (() => {
       const chain = [];
       for (let node = el.parentElement; node && node !== aside && chain.length < 5; node = node.parentElement)
-        chain.push(describeElement(node));
+        chain.push(describe(node));
       return chain;
     })(),
   });
+  /** @param {Element} node */
+  const rect = (node) => {
+    const r = node.getBoundingClientRect();
+    return [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)];
+  };
+  /** @param {Element} node */
+  const classes = (node, limit = 6) => safeClassTokens(node.getAttribute("class"), limit).join(" ");
+  // Names of the inline style properties only; their values may carry URLs.
+  /** @param {Element} node */
+  const inlineProperties = (node) =>
+    (node.getAttribute("style") || "")
+      .split(";")
+      .map((declaration) => declaration.split(":")[0].trim())
+      .filter((name) => /^-{0,2}[a-zA-Z][\w-]{0,63}$/.test(name))
+      .slice(0, 16)
+      .join(" ");
+  /** @param {string} name */
+  const firstSelector = (name) =>
+    /** @type {import("./locator.js").LocatorStep | undefined} */ (adapter.profile?.targets?.[name]?.chain?.[0])?.selector;
+  const threadRowSelector = firstSelector("sidebar.thread-row");
+  const projectRowSelector = firstSelector("sidebar.project-row");
 
   return {
-    url: clip(document.location.href, 80),
+    url: redactUrl(document.location?.href),
+    document: documentGeneration,
     viewport: [width, height],
     targets,
     locator,
     fingerprint,
-    mainStacks: points.map(([x, y]) => ({ point: [Math.round(x), Math.round(y)], stack: stackAt(document, x, y), paint: paintAt(document, x, y) })),
+    mainStacks: points.map(([x, y]) => ({ point: [Math.round(x), Math.round(y)], stack: stackAt(document, x, y, privacy), paint: paintAt(document, x, y, privacy) })),
     coskinLayers: [...document.querySelectorAll("[data-coskin-layer]")].slice(0, 30).map((el) => {
       const style = view.getComputedStyle(el);
       const owner = el.closest("[data-coskin-decoration]");
       return {
-        layer: el.getAttribute("data-coskin-layer"),
-        owner: owner ? describeElement(owner).attributes : null,
-        ownerParent: owner?.parentElement ? describeElement(owner.parentElement).attributes : null,
-        rect: describeElement(el).rect,
+        layer: clip(redactValue(el.getAttribute("data-coskin-layer") || "", "data-coskin-layer"), 24),
+        owner: owner ? describe(owner).attributes : null,
+        ownerParent: owner?.parentElement ? describe(owner.parentElement).attributes : null,
+        rect: rect(el),
         background: style.backgroundColor,
-        image: style.backgroundImage !== "none" ? clip(style.backgroundImage, 50) : undefined,
+        image: imageKind(style.backgroundImage),
         opacity: style.opacity,
         display: style.display,
         visibility: style.visibility,
         mixBlend: style.mixBlendMode,
         children: [...el.children].slice(0, 6).map((child) => {
           const cs = view.getComputedStyle(child);
-          const r = child.getBoundingClientRect();
           return {
             tag: child.tagName.toLowerCase(),
-            rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
+            rect: rect(child),
             opacity: cs.opacity,
             display: cs.display,
             visibility: cs.visibility,
             background: cs.backgroundColor,
-            image: cs.backgroundImage !== "none" ? clip(cs.backgroundImage, 40) : undefined,
+            image: imageKind(cs.backgroundImage),
             canvas: child.tagName === "CANVAS" ? [/** @type {HTMLCanvasElement} */ (child).width, /** @type {HTMLCanvasElement} */ (child).height] : undefined,
             video: child.tagName === "VIDEO" ? { ready: /** @type {HTMLVideoElement} */ (child).readyState, paused: /** @type {HTMLVideoElement} */ (child).paused, src: !!(/** @type {HTMLVideoElement} */ (child)).currentSrc } : undefined,
           };
@@ -244,16 +315,16 @@ export function probeDom(document, adapter) {
     }),
     navigation: {
       rails: [...document.querySelectorAll("nav")].slice(0, 6).map((el) => ({
-        ...describeElement(el),
+        ...describe(el),
         buttons: el.querySelectorAll("button").length,
       })),
       destinations: [...document.querySelectorAll("[data-sidebar-destination]")].slice(0, 12).map((el) => ({
-        ...describeElement(el),
-        text: clip((el.textContent || "").trim(), 12),
+        ...describe(el),
+        text: textOf(el, privacy),
         ancestors: (() => {
           const chain = [];
           for (let node = el.parentElement; node && chain.length < 6; node = node.parentElement)
-            chain.push(describeElement(node));
+            chain.push(describe(node));
           return chain;
         })(),
       })),
@@ -265,45 +336,43 @@ export function probeDom(document, adapter) {
         total: all.length,
         visible: shown.length,
         samples: [...shown, ...all.filter((el) => !shown.includes(el))].slice(0, 3).map((el) => ({
-          ...describeElement(el),
+          ...describe(el),
           visible: shown.includes(el),
-          parent: el.parentElement ? describeElement(el.parentElement) : null,
+          parent: el.parentElement ? describe(el.parentElement) : null,
         })),
       };
     })(),
     media: [.../** @type {NodeListOf<HTMLVideoElement>} */ (document.querySelectorAll("[data-coskin-decoration] video,[data-coskin-ui] video"))].map((video) => {
       const r = video.getBoundingClientRect();
       return {
-        layer: video.closest("[data-coskin-layer]")?.getAttribute("data-coskin-layer"),
+        layer: clip(redactValue(video.closest("[data-coskin-layer]")?.getAttribute("data-coskin-layer") || "", "data-coskin-layer"), 24),
         box: [Math.round(r.width), Math.round(r.height)],
         source: [video.videoWidth, video.videoHeight],
         paused: video.paused,
         connected: video.isConnected,
-        src: clip(video.currentSrc, 40),
+        src: clip(redactUrl(video.currentSrc), 60),
       };
     }),
     canvases: document.querySelectorAll("[data-coskin-decoration] canvas").length,
-    csp: [...document.querySelectorAll('meta[http-equiv="Content-Security-Policy" i]')].map((meta) => meta.getAttribute("content")),
+    // The app's own policy text: ids masked, length bounded.
+    csp: [...document.querySelectorAll('meta[http-equiv="Content-Security-Policy" i]')].map((meta) => clip(maskIds(meta.getAttribute("content") || ""), 600)),
     decorations: [...document.querySelectorAll("[data-coskin-decoration]")].slice(0, 60).map((root) => {
       const host = root.parentElement;
-      const r = root.getBoundingClientRect();
       const border = /** @type {HTMLElement | null} */ (root.querySelector('[data-coskin-layer="border"]'));
       const bs = border ? getComputedStyle(border) : null;
       return {
         host: host ? `${host.tagName.toLowerCase()} ${[...host.attributes].map((a) => a.name).filter((n) => n.startsWith("data-app-action") || n.startsWith("data-sidebar")).slice(0, 3).join(" ")}` : null,
-        rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
+        rect: rect(root),
         radius: getComputedStyle(root).borderRadius,
         border: bs && bs.borderTopStyle !== "none" ? `${bs.borderTopWidth} r=${bs.borderRadius} inset=${/** @type {HTMLElement} */ (border).style.inset}` : null,
       };
     }),
     // Leading-icon geometry of the first visible thread rows: where the theme
-    // icon sits against the native glyphs and text.
-    threadRows: [...document.querySelectorAll('[data-sidebar-archive-thread-id],[data-sidebar-archive-chatgpt-id],[data-app-action-sidebar-thread-row]')]
+    // icon sits against the native glyphs and text (geometry only, no text).
+    threadRows: (threadRowSelector ? [...document.querySelectorAll(threadRowSelector)] : [])
       .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.top >= 120 && r.bottom <= innerHeight - 40; })
       .slice(0, 12)
       .map((el) => {
-        /** @param {Element} node */
-        const rect = (node) => { const r = node.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)]; };
         const style = getComputedStyle(el);
         const text = [...el.querySelectorAll("*")].find((node) => !node.closest("[data-coskin-decoration]") && !node.children.length && (node.textContent || "").trim());
         const chain = [];
@@ -323,39 +392,27 @@ export function probeDom(document, adapter) {
           text: text ? { rect: rect(text), chain } : null,
         };
       }),
+    // Project rows by the profile's row marker or project list (never by name).
     projectRows: [
-      ...document.querySelectorAll("[data-app-action-sidebar-project-row]"),
-      // Codex 26.1209 dropped the project-row marker; find folder labels by
-      // walking up from the leaf that holds a project name.
-      ...[...document.querySelectorAll("body *")]
-        .filter((node) => !node.children.length && /^(SApi|CustomCodex|Neuron)$/.test((node.textContent || "").trim()))
-        .slice(0, 2)
-        .map((leaf) => {
-          let node = leaf;
-          for (let depth = 0; depth < 6 && node.parentElement; depth++) {
-            node = node.parentElement;
-            if (node.getBoundingClientRect().width > 200) break;
-          }
-          return node;
-        }),
+      ...(projectRowSelector ? document.querySelectorAll(projectRowSelector) : []),
+      ...(adapter.profile?.context?.projectList ? document.querySelectorAll(adapter.profile.context.projectList) : []),
     ]
       .filter((el) => { const r = el.getBoundingClientRect(); return r.top >= 120 && r.bottom <= innerHeight - 40; })
       .slice(0, 3)
       .map((el) => {
       /** @param {Element} node */
       const box = (node) => {
-        const r = node.getBoundingClientRect();
         const style = getComputedStyle(node);
         return {
           tag: node.tagName.toLowerCase(),
-          cls: clip(node.getAttribute("class") || "", 60),
-          rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
+          cls: classes(node, 12),
+          rect: rect(node),
           radius: style.borderRadius,
           border: style.borderTopWidth !== "0px" || style.borderBottomWidth !== "0px" ? `${style.borderTop} | ${style.borderBottom}` : undefined,
           outline: style.outlineStyle !== "none" ? style.outline : undefined,
           shadow: style.boxShadow !== "none" ? clip(style.boxShadow, 60) : undefined,
           background: style.backgroundColor,
-          inline: clip(node.getAttribute("style") || "", 120),
+          inline: inlineProperties(node),
         };
       };
       const ancestors = [];
@@ -364,16 +421,17 @@ export function probeDom(document, adapter) {
       return {
         row: { attrs: [...el.attributes].map((a) => a.name).filter((n) => n.startsWith("data-") || n === "role").join(" "), ...box(el) },
         ancestors,
-        decoration: decoration ? [box(decoration), ...[...decoration.children].map((layer) => ({ layer: layer.getAttribute("data-coskin-layer"), ...box(layer) }))] : null,
+        decoration: decoration ? [box(decoration), ...[...decoration.children].map((layer) => ({ layer: clip(redactValue(layer.getAttribute("data-coskin-layer") || "", "data-coskin-layer"), 24), ...box(layer) }))] : null,
         anyDecoration: [...el.querySelectorAll("[data-coskin-decoration]")].length,
         atEdge: [-1, 0, 1, 15, 29, 30, 31].map((dy) => {
           const r = el.getBoundingClientRect();
           return [dy, document.elementsFromPoint(r.left + 160, r.top + dy).slice(0, 6).map((/** @type {Element} */ node) => {
             const st = getComputedStyle(node);
-            return `${node.tagName.toLowerCase()}${node.hasAttribute("data-coskin-layer") ? "[layer=" + node.getAttribute("data-coskin-layer") + "]" : ""}${node.hasAttribute("data-coskin-decoration") ? "[deco]" : ""} ${clip(node.getAttribute("class") || "", 30)} bt=${st.borderTopWidth} ${st.borderTopColor} bb=${st.borderBottomWidth} r=${st.borderRadius} bg=${st.backgroundColor} img=${clip(st.backgroundImage, 40)} sh=${clip(st.boxShadow, 40)}`;
+            return `${node.tagName.toLowerCase()}${node.hasAttribute("data-coskin-layer") ? "[layer]" : ""}${node.hasAttribute("data-coskin-decoration") ? "[deco]" : ""} ${clip(classes(node, 4), 30)} bt=${st.borderTopWidth} ${st.borderTopColor} bb=${st.borderBottomWidth} r=${st.borderRadius} bg=${st.backgroundColor} img=${imageKind(st.backgroundImage) || "none"} sh=${clip(st.boxShadow, 40)}`;
           })];
         }),
-        pseudo: ["::before", "::after"].map((p) => { const st = getComputedStyle(el, p); return st.content === "none" ? null : `${p} ${st.content} ${st.borderTop} ${st.borderRadius} ${st.inset}`; }).filter(Boolean),
+        // Generated content is page text: only whether it is empty.
+        pseudo: ["::before", "::after"].map((p) => { const st = getComputedStyle(el, p); return st.content === "none" ? null : `${p} ${['""', "''", "normal"].includes(st.content) ? st.content : '"x"'} ${st.borderTop} ${st.borderRadius} ${st.inset}`; }).filter(Boolean),
         children: [...el.children].filter((child) => !child.hasAttribute("data-coskin-decoration")).slice(0, 4).map(box),
       };
     }),
@@ -381,15 +439,16 @@ export function probeDom(document, adapter) {
       /** @typedef {ReturnType<typeof describeElement> & { text?: string, svg?: true, children?: ProbeTree[] }} ProbeTree */
       /** @type {(node: Element, depth: number) => ProbeTree} */
       const tree = (node, depth) => ({
-        ...describeElement(node),
-        text: node.children.length ? undefined : clip((node.textContent || "").trim(), 10),
+        ...describe(node),
+        // Chat rows are private: placeholders only, even for known strings.
+        text: node.children.length ? undefined : clip(redactText(node.textContent || "", noKnownText.known), 10),
         svg: node.tagName === "svg" || undefined,
         children: depth > 0 ? [...node.children].slice(0, 5).map((child) => tree(child, depth - 1)) : undefined,
       });
       return tree(el, 5);
     }),
     sidebar: {
-      threadRowMarkers: document.querySelectorAll("[data-app-action-sidebar-thread-row]").length,
+      threadRowMarkers: threadRowSelector ? document.querySelectorAll(threadRowSelector).length : 0,
       interactiveRows: rows.length,
       marked: marked.slice(0, MAX_MARKED).map(row),
       unmarked: unmarked.slice(0, MAX_UNMARKED).map(row),

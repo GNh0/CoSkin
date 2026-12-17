@@ -40,6 +40,8 @@ export class MediaRepository {
     this.usedAt = new WeakMap();
     /** @type {Map<string, boolean> | undefined} Whether each known hash is a video. */
     this.assetKinds; // Declaration only: created on first use.
+    /** Set when the host reports that this window's media proxy is off; video then uses the transfer path. */
+    this.proxyUnavailable = false;
   }
   /** @param {DecodedMedia} media */
   mediaBytes(media) {
@@ -257,6 +259,7 @@ export class MediaRepository {
     const changed = this.backendId != null;
     /** @type {unknown} */
     this.backendId = id;
+    this.proxyUnavailable = false;
     if (!changed) return false;
     this.assetAbort?.abort();
     this.assetQueue.dispose(Error("미디어 연결이 갱신되었습니다."));

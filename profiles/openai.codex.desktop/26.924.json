@@ -3,7 +3,7 @@
   "formatVersion": 1,
   "appId": "openai.codex.desktop",
   "minAppVersion": "26.924",
-  "note": "Base Codex mapping: every DOM hook the adapter used up to 26.1209, version-agnostic as before. Each target lists an ordered fallback chain; a chain entry that is an array is one tier whose results are combined. The first tier that finds something decides. Fallback tiers carry onlyWithout guards so they never run while the primary hooks still exist in the page.",
+  "note": "Base Codex mapping: every DOM hook the adapter used up to 26.1209, version-agnostic as before. Each target lists an ordered fallback chain; a chain entry that is an array is one tier whose results are combined. The first tier that finds something decides. Fallback steps carry onlyWithout guards: a candidate that carries, holds or sits inside a primary hook is skipped, while an old marker elsewhere in the page does not block the fallback. Every step has an id a signed hotfix can disable or reorder. On a Codex version no profile verified (newer release line, unparsable or older version) only high-confidence steps run: steps marked \"confidence\": \"low\" (guesses from class hashes, geometry or nearby buttons) stay off, and a target marked \"unverified\": \"off\" is not resolved at all.",
   "labels": {
     "navigation.search": ["Search", "검색", "検索", "搜索"],
     "navigation.new-thread": ["New chat", "New thread", "새 채팅", "新しいチャット", "新聊天"],
@@ -47,21 +47,28 @@
   "anchors": {
     "navigation.rail": {
       "expect": "situational",
+      "unverified": "off",
       "cardinality": "first",
-      "chain": [{ "strategy": "data", "selector": "nav[data-app-navigation-rail=\"true\"]" }]
+      "chain": [{ "id": "rail", "strategy": "data", "selector": "nav[data-app-navigation-rail=\"true\"]" }]
     },
     "sidebar.nav": {
       "expect": "core",
       "cardinality": "first",
       "chain": [
-        { "strategy": "data", "from": "[data-sidebar-nav-list]", "closest": "nav" },
-        { "strategy": "aria", "selector": "aside nav", "onlyWithout": "[data-sidebar-nav-list],[data-app-navigation-rail]" }
+        { "id": "nav-list", "strategy": "data", "from": "[data-sidebar-nav-list]", "closest": "nav" },
+        { "id": "aside-nav", "strategy": "aria", "selector": "aside nav", "onlyWithout": "[data-sidebar-nav-list],[data-app-navigation-rail]" }
       ]
     },
     "workspace.row": {
       "expect": "core",
-      "cardinality": "first",
-      "chain": [{ "strategy": "data", "selector": "[data-app-shell-workspace-row=\"true\"]" }]
+      "cardinality": "unique",
+      "filter": ["visible"],
+      "exclude": "[hidden],[aria-hidden=\"true\"],[data-coskin-ui]",
+      "chain": [
+        { "id": "row", "strategy": "data", "selector": "[data-app-shell-workspace-row=\"true\"]" },
+        { "id": "workspace", "strategy": "data", "selector": "[data-app-shell-workspace=\"true\"]" },
+        { "id": "sidebar-and-main", "strategy": "structure", "heuristic": "commonAncestor", "of": ["sidebar.nav", "main.surface"], "below": "app.background" }
+      ]
     },
     "sidebar.entry-anchor": {
       "expect": "core",
@@ -69,8 +76,8 @@
       "within": "sidebar.nav",
       "exclude": "[data-coskin-ui]",
       "chain": [
-        { "strategy": "aria", "selector": "button[aria-label]", "names": "navigation.search", "nameAttributes": ["aria-label"] },
-        { "strategy": "structure", "selector": "button[aria-label]", "heuristic": "headerIconButton" }
+        { "id": "search-label", "strategy": "aria", "selector": "button[aria-label]", "names": "navigation.search", "nameAttributes": ["aria-label"] },
+        { "id": "header-icons", "strategy": "structure", "selector": "button[aria-label]", "heuristic": "headerIconButton" }
       ]
     }
   },
@@ -102,7 +109,7 @@
     "filter": ["visible"],
     "exclude": "[hidden],[aria-hidden=\"true\"],[data-coskin-ui]",
     "chain": [
-      { "strategy": "data", "selector": "button[data-sidebar-destination=\"builtin:{destination}\"],[role=\"menuitem\"][data-sidebar-destination=\"builtin:{destination}\"]" }
+      { "id": "destination", "strategy": "data", "selector": "button[data-sidebar-destination=\"builtin:{destination}\"],[role=\"menuitem\"][data-sidebar-destination=\"builtin:{destination}\"]" }
     ]
   },
   "targets": {
@@ -110,8 +117,8 @@
       "cardinality": "first",
       "expect": "core",
       "chain": [
-        { "strategy": "data", "selector": "#root" },
-        { "strategy": "structure", "selector": "body > div:not([data-coskin-ui]):not([data-coskin-decoration])", "onlyWithout": "#root" }
+        { "id": "root", "strategy": "data", "selector": "#root" },
+        { "id": "body-child", "strategy": "structure", "selector": "body > div:not([data-coskin-ui]):not([data-coskin-decoration])", "onlyWithout": "#root" }
       ]
     },
     "main.surface": {
@@ -121,66 +128,67 @@
       "exclude": "[hidden],[aria-hidden=\"true\"],[data-coskin-ui],iframe,webview",
       "chain": [
         [
-          { "strategy": "structure", "heuristic": "featurePageContent" },
-          { "strategy": "data", "selector": "main[data-app-shell-main-surface],main[data-app-shell-focus-area=\"main\"],[role=\"main\"][data-app-shell-main-surface]" }
+          { "id": "feature-page", "strategy": "structure", "heuristic": "featurePageContent" },
+          { "id": "main-marker", "strategy": "data", "selector": "main[data-app-shell-main-surface],main[data-app-shell-focus-area=\"main\"],[role=\"main\"][data-app-shell-main-surface]" }
         ],
-        { "strategy": "aria", "selector": "main,[role=\"main\"]", "onlyWithout": "[data-app-shell-main-surface],[data-app-shell-focus-area],[data-app-shell-frame],[data-app-shell-workspace-row]" },
-        { "strategy": "class", "tag": "div", "classPrefix": "_WorkspaceContent_", "onlyWithout": "[data-app-shell-main-surface],[data-app-shell-focus-area],[data-app-shell-frame],[data-app-shell-workspace-row],main,[role=\"main\"]" }
+        { "id": "landmark", "strategy": "aria", "selector": "main,[role=\"main\"]", "onlyWithout": "[data-app-shell-main-surface],[data-app-shell-focus-area],[data-app-shell-frame],[data-app-shell-workspace-row]" },
+        { "id": "workspace-class", "strategy": "class", "confidence": "low", "tag": "div", "classPrefix": "_WorkspaceContent_", "onlyWithout": "[data-app-shell-main-surface],[data-app-shell-focus-area],[data-app-shell-frame],[data-app-shell-workspace-row],main,[role=\"main\"]" }
       ]
     },
     "message.surface": {
       "cardinality": "all",
       "expect": "situational",
-      "chain": [{ "strategy": "structure", "heuristic": "messageSurfaces" }]
+      "chain": [{ "id": "messages", "strategy": "structure", "heuristic": "messageSurfaces" }]
     },
     "summary.surface": {
       "cardinality": "all",
       "expect": "situational",
-      "chain": [{ "strategy": "data", "selector": "[data-summary-panel-variant=\"summary\"]" }]
+      "chain": [{ "id": "summary-marker", "strategy": "data", "selector": "[data-summary-panel-variant=\"summary\"]" }]
     },
     "sidebar.surface": {
       "cardinality": "first",
       "expect": "core",
       "chain": [
-        { "strategy": "data", "selector": "aside[data-app-shell-left-panel-appearance=\"default\"]" },
-        { "strategy": "structure", "from": "[data-sidebar-nav-list]", "closest": "aside", "onlyWithout": "[data-app-shell-left-panel-appearance]" },
-        { "strategy": "aria", "from": "nav", "closest": "aside", "onlyWithout": "[data-app-shell-left-panel-appearance],[data-sidebar-nav-list]" }
+        { "id": "appearance", "strategy": "data", "selector": "aside[data-app-shell-left-panel-appearance=\"default\"]" },
+        { "id": "nav-list-aside", "strategy": "structure", "from": "[data-sidebar-nav-list]", "closest": "aside", "onlyWithout": "[data-app-shell-left-panel-appearance]" },
+        { "id": "nav-aside", "strategy": "aria", "confidence": "low", "from": "nav", "closest": "aside", "onlyWithout": "[data-app-shell-left-panel-appearance],[data-sidebar-nav-list]" }
       ]
     },
     "navigation.bar": {
       "cardinality": "unique",
       "expect": "situational",
+      "unverified": "off",
       "filter": ["railGeometry"],
-      "chain": [{ "strategy": "data", "selector": "nav[data-app-navigation-rail=\"true\"]" }]
+      "chain": [{ "id": "rail", "strategy": "data", "selector": "nav[data-app-navigation-rail=\"true\"]" }]
     },
     "navigation.search": {
       "cardinality": "unique",
       "expect": "situational",
       "filter": ["iconControl"],
-      "chain": [{ "strategy": "aria", "selector": "button", "names": "navigation.search" }]
+      "chain": [{ "id": "label", "strategy": "aria", "selector": "button", "names": "navigation.search" }]
     },
     "navigation.new-thread": {
       "cardinality": "unique",
       "expect": "situational",
       "filter": ["iconControl"],
-      "chain": [{ "strategy": "aria", "selector": "button", "names": "navigation.new-thread" }]
+      "chain": [{ "id": "label", "strategy": "aria", "selector": "button", "names": "navigation.new-thread" }]
     },
     "composer.send": {
       "cardinality": "unique",
       "expect": "situational",
       "filter": ["iconControl"],
-      "chain": [{ "strategy": "aria", "selector": "button", "names": "composer.send" }]
+      "chain": [{ "id": "label", "strategy": "aria", "selector": "button", "names": "composer.send" }]
     },
     "composer.stop": {
       "cardinality": "unique",
       "expect": "situational",
       "filter": ["iconControl"],
-      "chain": [{ "strategy": "aria", "selector": "button", "names": "composer.stop" }]
+      "chain": [{ "id": "label", "strategy": "aria", "selector": "button", "names": "composer.stop" }]
     },
     "sidebar.thread-row": {
       "cardinality": "all",
       "expect": "situational",
-      "chain": [{ "strategy": "data", "selector": "[data-app-action-sidebar-thread-row],[data-sidebar-archive-chatgpt-id][role=\"group\"]" }],
+      "chain": [{ "id": "row-marker", "strategy": "data", "selector": "[data-app-action-sidebar-thread-row],[data-sidebar-archive-chatgpt-id][role=\"group\"]" }],
       "item": [
         { "attribute": "data-app-action-sidebar-thread-id" },
         { "attribute": "data-sidebar-archive-chatgpt-id", "prefix": "chatgpt:", "maxLength": 512 }
@@ -193,7 +201,7 @@
     "sidebar.project-row": {
       "cardinality": "all",
       "expect": "situational",
-      "chain": [{ "strategy": "data", "selector": "[data-app-action-sidebar-project-row]" }],
+      "chain": [{ "id": "row-marker", "strategy": "data", "selector": "[data-app-action-sidebar-project-row]" }],
       "item": [{ "attribute": "data-app-action-sidebar-project-id", "maxLength": 512 }],
       "context": { "project": "item" }
     },
@@ -204,21 +212,21 @@
       "filter": ["visible"],
       "root": "[data-codex-composer-root]",
       "chain": [
-        { "strategy": "data", "selector": "[data-composer-surface-variant][data-composer-layout]", "requires": "[contenteditable=\"true\"][data-codex-composer]" },
-        { "strategy": "aria", "from": "[contenteditable=\"true\"][role=\"textbox\"]", "closest": "form", "onlyWithout": "[data-composer-surface-variant],[data-codex-composer],[data-composer-body]" },
-        { "strategy": "structure", "from": "main [contenteditable=\"true\"],[role=\"main\"] [contenteditable=\"true\"]", "ancestorContaining": "button", "maxDepth": 4, "onlyWithout": "[data-composer-surface-variant],[data-codex-composer],[data-composer-body]" }
+        { "id": "variant", "strategy": "data", "selector": "[data-composer-surface-variant][data-composer-layout]", "requires": "[contenteditable=\"true\"][data-codex-composer]" },
+        { "id": "textbox-form", "strategy": "aria", "from": "[contenteditable=\"true\"][role=\"textbox\"]", "closest": "form", "onlyWithout": "[data-composer-surface-variant],[data-codex-composer],[data-composer-body]" },
+        { "id": "editor-container", "strategy": "structure", "confidence": "low", "from": "main [contenteditable=\"true\"],[role=\"main\"] [contenteditable=\"true\"]", "ancestorContaining": "button", "maxDepth": 4, "onlyWithout": "[data-composer-surface-variant],[data-codex-composer],[data-composer-body]" }
       ]
     },
     "dialog.surface": {
       "cardinality": "all",
       "expect": "situational",
       "filter": ["open"],
-      "chain": [{ "strategy": "aria", "selector": "[role=\"dialog\"]" }]
+      "chain": [{ "id": "dialog-role", "strategy": "aria", "selector": "[role=\"dialog\"]" }]
     },
     "sidebar.thread-preview": {
       "cardinality": "unique",
       "expect": "situational",
-      "chain": [{ "strategy": "aria", "selector": "div[role=\"tooltip\"][data-side=\"right\"]" }]
+      "chain": [{ "id": "tooltip", "strategy": "aria", "selector": "div[role=\"tooltip\"][data-side=\"right\"]" }]
     }
   },
   "paint": {

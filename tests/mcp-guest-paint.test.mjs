@@ -356,3 +356,18 @@ test("호스트 연결이 끊겨 정리 요청을 못 받아도 임대가 만료
   assert.equal(f.intervals.size, 0);
   assert.equal(f.context.window.__coskinMcpGuestPaint, undefined);
 });
+
+test("the shipped renderer sends the standalone guest program, free of bundle helpers", async () => {
+  const fs = await import("node:fs");
+  const { default: guestSource } = await import("../dist/mcp-guest-program.js");
+  const renderer = fs.readFileSync(new URL("../dist/renderer.js", import.meta.url), "utf8");
+  // The renderer embeds the guest bundle as a string, not a toString() of its
+  // own (keepNames-wrapped) code.
+  assert.ok(renderer.includes(JSON.stringify(guestSource).slice(1, 200)));
+  assert.ok(!/__name|"name",\{value/.test(guestSource));
+  // The program defines nothing outside its own call in an otherwise empty world.
+  const context = vm.createContext({ window: { location: { protocol: "https:", hostname: "example.com" } } });
+  const result = vm.runInContext(mcpGuestPaintProgram(owner, true), context);
+  assert.deepEqual({ ...result }, { paintedDocuments: 0, opaqueSurfaces: 0 });
+  assert.deepEqual(Object.keys(context).sort(), ["window"]);
+});

@@ -202,3 +202,38 @@ test("fit: tile repeats the image at its own size instead of scaling it like con
   assert.equal(calls.at(-1)[0], "drawImage", "switching away from tile draws one fitted image");
   centred.dispose();
 });
+
+test("fit: tile keeps the same tile size and anchor for a downscaled poster and the playing video", async () => {
+  const transforms = [];
+  const pattern = { setTransform: (matrix) => transforms.push([...matrix.values]) };
+  const canvas = {
+    width: 0,
+    height: 0,
+    style: {},
+    remove() {},
+    getContext: () => ({ clearRect() {}, drawImage() {}, createPattern: () => pattern, fillRect() {} }),
+  };
+  const { MediaPlayer, sourceSize } = await loadMediaModule({
+    document: { createElement: () => canvas },
+    performance: { now: () => 0 },
+    setTimeout: () => 1,
+    clearTimeout() {},
+    DOMMatrix: class { constructor(values) { this.values = values; } },
+  });
+  // A 4K video whose still frame was decoded at 1920x1080.
+  const poster = { width: 1920, height: 1080 };
+  const media = { width: 3840, height: 2160, frames: [{ image: poster, delay: 0 }], loops: 0 };
+  const parent = { getBoundingClientRect: () => ({ width: 1000, height: 800 }), append() {} };
+  const player = new MediaPlayer(media, parent, "tile", { x: 0.5, y: 0.5 });
+  const video = { videoWidth: 3840, videoHeight: 2160, width: 0, height: 0 };
+  player.paintFitted(player.context, video, canvas.width, canvas.height);
+  const [still, playing] = transforms;
+  // Drawn size on the canvas = source size x scale: identical before and after playback.
+  assert.deepEqual([poster.width * still[0], poster.height * still[3]], [video.videoWidth * playing[0], video.videoHeight * playing[3]]);
+  assert.deepEqual([still[4], still[5]], [playing[4], playing[5]], "same anchor for the still frame and the video");
+  const ratio = canvas.width / 1000;
+  assert.ok(Math.abs(poster.width * still[0] - 3840 * ratio) < 1e-6, "the logical tile is the media size");
+  assert.deepEqual([...sourceSize({}, media)], [3840, 2160]);
+  assert.deepEqual([...sourceSize({ videoWidth: 0, videoHeight: 0, width: 0, height: 0 }, media)], [3840, 2160]);
+  player.dispose();
+});

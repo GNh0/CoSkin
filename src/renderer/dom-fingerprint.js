@@ -126,8 +126,57 @@ export function redactText(text, known) {
   if (known.has(trimmed)) return trimmed;
   return "x".repeat(Math.min(trimmed.length, 64));
 }
+/**
+ * Class tokens that are app vocabulary (no spaces, quotes or free text), ids masked.
+ * @param {string | null | undefined} value
+ * @param {number} [limit]
+ */
+export function safeClassTokens(value, limit = 24) {
+  return (value || "")
+    .split(/\s+/)
+    .filter((token) => SAFE_TOKEN.test(token))
+    .slice(0, limit)
+    .map(maskIds);
+}
+/**
+ * An element id when it is marker-like, ids masked; otherwise undefined.
+ * @param {string | null | undefined} value
+ */
+export function safeId(value) {
+  return value && SAFE_VALUE.test(value) ? maskIds(value) : undefined;
+}
+/**
+ * aria-label/title: a known app UI string outside private scopes, else its length.
+ * @param {string} value
+ * @param {Set<string>} known
+ * @param {boolean} [inPrivate]
+ */
+export function redactLabel(value, known, inPrivate = false) {
+  return !inPrivate && known.has(value.trim()) ? value : "#" + value.length;
+}
+/**
+ * A URL reduced to scheme, host and marker-like path segments; the query and
+ * fragment (routes, ids, tokens) keep only their length.
+ * @param {string | null | undefined} value
+ */
+export function redactUrl(value) {
+  if (!value) return "";
+  const match = /^([a-z][a-z0-9+.-]{0,15}:)(\/\/[^/?#]*)?([^?#]*)(\?[^#]*)?(#.*)?$/i.exec(value);
+  if (!match) return "#" + value.length;
+  const [, scheme, host = "", path = "", query = "", fragment = ""] = match;
+  const segments = path
+    .split("/")
+    .map((segment) => (!segment || SAFE_VALUE.test(segment) ? maskIds(segment) : "#" + segment.length));
+  return (
+    scheme.toLowerCase() +
+    maskIds(host.length > 66 ? host.slice(0, 2) + "#" + (host.length - 2) : host) +
+    segments.join("/") +
+    (query ? "?#" + (query.length - 1) : "") +
+    (fragment ? "#" + (fragment.length - 1) : "")
+  );
+}
 /** @param {string} value */
-function imageKind(value) {
+export function imageKind(value) {
   if (!value || value === "none") return undefined;
   const kind = /^(?:repeating-)?(?:linear|radial|conic)-gradient\(/.exec(value);
   return kind ? kind[0] + "…)" : value.startsWith("url(") ? "url(…)" : "image";
@@ -170,18 +219,13 @@ export function domFingerprint(document, options = {}) {
     for (const { name, value } of el.attributes) {
       if (!name.startsWith("data-") && !KEPT_ATTRIBUTES.has(name)) continue;
       if (name === "class") {
-        const tokens = value
-          .split(/\s+/)
-          .filter((token) => SAFE_TOKEN.test(token))
-          .slice(0, 24);
+        const tokens = safeClassTokens(value);
         if (tokens.length) attributes.class = tokens.join(" ");
       } else if (name === "id") {
-        if (SAFE_VALUE.test(value) && value) attributes.id = maskIds(value);
+        const id = safeId(value);
+        if (id) attributes.id = id;
       } else if (name === "aria-label" || name === "title")
-        attributes[name] =
-          !inPrivate && known.has(value.trim())
-            ? value
-            : "#" + value.length;
+        attributes[name] = redactLabel(value, known, inPrivate);
       else attributes[name] = redactValue(value, name);
     }
     const r = el.getBoundingClientRect();

@@ -74,6 +74,28 @@ test("health replies from old and new hosts map to windows with version, locator
   assert.equal(windows[1].compatibilityError, "Timeout");
   assert.deepEqual(windows[1].probe, { targets: {} });
   assert.deepEqual(windowsFromHealth({ ok: true }), []);
+  // Current hosts: reports in files, windows keyed by CDP target even when renderer ids are 0.
+  const current = windowsFromHealth({
+    ok: true,
+    compatibilityDiagnostics: [
+      { rendererId: 0, window: "tA1", path: "C:\\store\\diagnostics\\compatibility-tA1-d1.json", summary: { appVersion: "26.1209.22210" } },
+      { rendererId: 0, window: "tB2", path: "C:\\store\\diagnostics\\compatibility-tB2-d2.json", summary: { appVersion: "26.1209.22210" } },
+    ],
+    domProbe: [
+      { rendererId: 0, window: "tA1", path: "C:\\store\\diagnostics\\dom-probe-tA1-d1.json" },
+      { rendererId: 0, window: "tB2", path: "C:\\store\\diagnostics\\dom-probe-tB2-d2.json" },
+    ],
+  });
+  assert.equal(current.length, 2);
+  assert.deepEqual(current[1], {
+    rendererId: "tB2",
+    appVersion: "26.1209.22210",
+    locator: null,
+    policy: null,
+    compatibilitySummary: { appVersion: "26.1209.22210" },
+    compatibilityPath: "C:\\store\\diagnostics\\compatibility-tB2-d2.json",
+    probePath: "C:\\store\\diagnostics\\dom-probe-tB2-d2.json",
+  });
 });
 
 test("fingerprint → fixture keeps the structure the adapter needs and none of the text", () => {
@@ -220,4 +242,39 @@ test("conversation and project keys are masked in fingerprint values", () => {
   assert.equal(redactValue("local:019e6948-1937-7aa0-ac33-e6c99a694e03", "data-sidebar-archive-key"), "local:#36");
   assert.equal(redactValue("project:g-p-6a0b1fc03434819180f83473bd945023", "data-sidebar-project-container-id"), "project:g-p-#32");
   assert.equal(redactValue("project-row", "data-sidebar-project-drop-zone"), "project-row");
+});
+
+test("the DOM probe file keeps structure only: labels, ids, text, URLs and media sources are redacted", async () => {
+  const { probeDom } = await import("../src/renderer/dom-probe.js");
+  const { document } = loadDomSnapshot(fixtureFile);
+  const secret = "019e6948-1937-7aa0-ac33-e6c99a694e03";
+  const row = byFixtureId(document, "thread-second");
+  row.setAttribute("data-thread-title", "Quarterly plan for the client");
+  row.setAttribute("aria-label", "Search");
+  row.children[0].append("Trip plan to Lisbon");
+  byFixtureId(document, "sidebar").setAttribute("data-owner-path", "C:/Users/User/Documents/secret-project/notes.md");
+  byFixtureId(document, "sidebar").setAttribute("id", "row-" + secret);
+  const decoration = new FakeElement(document, "div", { "data-coskin-decoration": "", $rect: [0, 0, 10, 10] });
+  const video = new FakeElement(document, "video", { $rect: [0, 0, 10, 10] });
+  Object.assign(video, { currentSrc: "http://127.0.0.1:4100/media/" + secret + "?token=abcdef", videoWidth: 4, videoHeight: 4, paused: true });
+  decoration.append(video);
+  byFixtureId(document, "main").append(decoration);
+  document.location = { href: "app://codex/index.html#/local/" + secret + "?q=Trip" };
+  document.elementsFromPoint = () => [row, byFixtureId(document, "sidebar")];
+  const saved = { getComputedStyle: globalThis.getComputedStyle, innerHeight: globalThis.innerHeight };
+  globalThis.getComputedStyle = (el, pseudo) => document.defaultView.getComputedStyle(el, pseudo);
+  globalThis.innerHeight = document.defaultView.innerHeight;
+  try {
+    const probe = probeDom(document, new CodexAdapter(document, "26.1209.22210"));
+    const json = JSON.stringify(probe);
+    for (const text of ["Quarterly", "Trip plan", "Lisbon", "secret-project", "notes.md", secret, "token=", "abcdef", "SApi", "Neuron"])
+      assert.ok(!json.includes(text), text);
+    assert.match(probe.url, /^app:\/\/codex\/index\.html#\d+$/);
+    assert.equal(typeof probe.document, "string");
+    // A known UI label inside a chat row is still private.
+    assert.ok(!JSON.stringify(probe.mainStacks).includes('"aria-label":"Search"'));
+    assert.equal(probe.media[0].src.includes("127.0.0.1"), true);
+  } finally {
+    Object.assign(globalThis, saved);
+  }
 });

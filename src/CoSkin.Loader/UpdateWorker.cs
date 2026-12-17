@@ -8,6 +8,8 @@ internal static class UpdateWorker
     {
         var key = UpdateTrust.PublisherKey() ?? throw new InvalidDataException("업데이트 게시자 설정이 필요합니다.");
         var ticket = UpdateTickets.Read(store, requestPath, key);
+        // Held for the whole job: the next resident's cleanup never deletes a folder in use.
+        using var claim = UpdateStorage.Claim(ticket.Directory);
         var installation = new InstallationService(store, new WindowsInstallationPlatform());
         var previous = installation.Current();
         using var origin = Process.GetProcessById(ticket.OriginProcess);

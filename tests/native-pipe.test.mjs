@@ -354,3 +354,38 @@ test('Native media closes a request file that finishes opening after its lease w
   assert.equal((await fetch(media.url)).status, 404);
   assert.equal((await fs.stat(parameters.path)).size, parameters.length);
 });
+
+test('Native pipe announces its features and reports each window debugger attachment beside the reply', {skip: process.platform !== 'win32', timeout: 15000}, async t => {
+  const f = await fixture(t);
+  assert.deepEqual((await f.auth()).result.features, ['attach-generation', 'media-owner']);
+  const legacy = await f.send('CoSkin.command', {rendererId: 1, method: 'Runtime.enable', parameters: {}});
+  assert.equal(legacy.attach, undefined, 'a window without attachment state keeps the previous reply shape');
+  const first = await f.send('CoSkin.command', {rendererId: 3, method: 'Runtime.enable', parameters: {}});
+  assert.deepEqual(first.attach, {generation: 1, fetch: true});
+  await f.send('CoSkin.command', {rendererId: 1, method: 'Runtime.evaluate', parameters: {expression: 'fixture-w3:reattach'}});
+  const second = await f.send('CoSkin.command', {rendererId: 3, method: 'Runtime.enable', parameters: {}});
+  assert.equal(second.attach.generation, 2);
+});
+
+test('Native media belongs to the registering window, needs its proxy and ends with its debugger session', {skip: process.platform !== 'win32', timeout: 20000}, async t => {
+  const f = await fixture(t); await f.auth();
+  const evaluate = async expression => (await f.send('CoSkin.command', {rendererId: 1, method: 'Runtime.evaluate', parameters: {expression}})).result.result.value;
+  const {parameters} = await mediaFile(f);
+  assert.match((await f.send('CoSkin.media.register', {...parameters, rendererId: 0})).error.message, /Invalid/);
+  assert.match((await f.send('CoSkin.media.register', {...parameters, rendererId: '4'})).error.message, /Invalid/);
+  const {result: owned} = await f.send('CoSkin.media.register', {...parameters, rendererId: 4});
+  assert.equal(owned.proxyUrl, 'https://coskin-media.invalid/media/' + owned.token);
+  assert.equal(await evaluate(`fixture-proxy-target:${owned.token}:4`), f.ready.url + '/media/' + owned.token);
+  assert.equal(await evaluate(`fixture-proxy-target:${owned.token}:5`), null, 'another window cannot load the token through its proxy');
+  await evaluate('fixture-proxy-disabled:5:on');
+  const {result: blocked} = await f.send('CoSkin.media.register', {...parameters, rendererId: 5});
+  assert.equal(blocked.proxyUrl, undefined);
+  assert.equal(blocked.proxyUnavailable, true);
+  const {result: legacy} = await f.send('CoSkin.media.register', parameters);
+  assert.equal(legacy.proxyUrl, 'https://coskin-media.invalid/media/' + legacy.token, 'an older host without an owner keeps the previous behaviour');
+  assert.equal(await evaluate(`fixture-proxy-target:${legacy.token}:5`), f.ready.url + '/media/' + legacy.token);
+  assert.equal((await fetch(owned.url)).status, 200);
+  await f.send('CoSkin.detach', {rendererId: 4});
+  assert.equal((await fetch(owned.url)).status, 404, 'the owner window detached: its registration ended');
+  assert.equal((await fetch(legacy.url)).status, 200);
+});

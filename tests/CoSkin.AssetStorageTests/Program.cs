@@ -104,6 +104,25 @@ try
     Check(stale.Preferences.Read().AutomaticUpdates && !Directory.Exists(Path.Combine(scratch, "stale-target")), "stale request does not copy or change the path");
     Reject(() => stale.Preferences.CommitAssetStorage(before, before with { AssetStoragePath = Path.Combine(scratch, "stale-target") }), "CAS catches a late preference conflict too");
 
+    // Files an automatic cleanup set aside move with the folder, verified, before the switch.
+    var carry = Fixture("carry"); var liveHash = Asset(carry.Storage, "live media");
+    var backupDirectory = Directory.CreateDirectory(Path.Combine(carry.Storage.CurrentPath, Library.AssetBackupFolder, "20261101-120000")).FullName;
+    var setAside = Encoding.UTF8.GetBytes("set-aside media"); var setAsideHash = Hash(setAside);
+    File.WriteAllBytes(Path.Combine(backupDirectory, setAsideHash + ".bin"), setAside);
+    var damagedHash = Hash(Encoding.UTF8.GetBytes("damaged media"));
+    File.WriteAllText(Path.Combine(backupDirectory, damagedHash + ".bin"), "not the original");
+    File.Copy(carry.Storage.PathForHash(liveHash), Path.Combine(backupDirectory, liveHash + ".bin"));
+    File.WriteAllText(Path.Combine(backupDirectory, Library.BackupManifest), "{\"format\":\"coskin.cleanup-backup\",\"formatVersion\":1,\"files\":[]}");
+    before = carry.Preferences.Read(); var carryTarget = Path.Combine(scratch, "carry-target");
+    carry.Storage.Change(before, before with { AssetStoragePath = carryTarget });
+    var carriedBackup = Path.Combine(carryTarget, Library.AssetBackupFolder, "20261101-120000");
+    Check(Hash(File.ReadAllBytes(Path.Combine(carriedBackup, setAsideHash + ".bin"))) == setAsideHash, "cleanup backups move with the folder, hash-verified");
+    Check(!File.Exists(Path.Combine(carriedBackup, damagedHash + ".bin")) && !File.Exists(Path.Combine(carriedBackup, liveHash + ".bin")), "damaged or already-live backup copies are not carried");
+    var carriedManifest = JsonNode.Parse(File.ReadAllText(Path.Combine(carriedBackup, Library.BackupManifest)))!;
+    Check(carriedManifest["files"]!.AsArray().Count == 1 && carriedManifest["files"]![0]!["name"]!.GetValue<string>() == setAsideHash + ".bin", "the carried backup records what it holds");
+    Check(File.Exists(Path.Combine(backupDirectory, setAsideHash + ".bin")) && File.Exists(Path.Combine(backupDirectory, damagedHash + ".bin")), "the original backup stays untouched");
+    Check(carry.Preferences.Read().AssetStoragePath == carryTarget, "the setting switches after the carried files are verified");
+
     var pathTests = Fixture("paths");
     foreach (var path in new[] { "relative-folder", "C:relative", "C:\\media:stream", "\\\\.\\pipe\\CoSkin", "C:\\bad\npath", new string('x', 2049) })
         Reject(() => pathTests.Storage.Normalize(path), "invalid or unsafe path");

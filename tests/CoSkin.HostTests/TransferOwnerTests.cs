@@ -57,7 +57,7 @@ internal static class TransferOwnerTests
             var budgetB = store.Begin(Package.MaxPackage, owner: OwnerB);
             check(true, "staging 취소 race 후 두 최대 크기 예약으로 전송 예산 전부 재사용");
             store.Cancel(budgetA); store.Cancel(budgetB);
-            check(Directory.GetDirectories(parent, "transfers-*").All(path => !Directory.EnumerateFiles(path).Any()),
+            check(Directory.GetDirectories(Path.Combine(parent, TransferStore.OwnedFolder), "transfers-*").All(path => !Directory.EnumerateFiles(path).Any()),
                 "staging 취소 race 후 파생 임시파일을 남기지 않음");
         }
 

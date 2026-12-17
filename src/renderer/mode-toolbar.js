@@ -3,6 +3,7 @@ import { text } from "./strings.js";
 import { h } from "./components.js";
 import { t } from "./messages.js";
 import { adoptUiStyles } from "./ui-styles.js";
+import { guardTrustedInput } from "./trusted-input.js";
 /** @typedef {import("./panel.js").Panel} Panel */
 /**
  * @param {Panel} panel
@@ -15,7 +16,9 @@ export function createModeToolbar(panel, kind) {
     hidden: "",
     role: "region",
   });
-  const shadow = host.attachShadow({ mode: "open" });
+  // Closed and guarded: Save and Apply must come from the user, not a page script.
+  const shadow = host.attachShadow({ mode: "closed" });
+  guardTrustedInput(shadow);
   adoptUiStyles(shadow);
   const status = h("div", { class: "mode-status" }, [
     h("span", { class: "mode-indicator", "aria-hidden": "true" }),

@@ -81,8 +81,9 @@ internal static class PackageStreamingTests
         var inline = await Request(new JsonObject { ["op"] = "export", ["id"] = "stream.export", ["revision"] = 1 });
         check(Convert.FromBase64String(inline["data"]!.GetValue<string>()).SequenceEqual(reference), "렌더러 base64 내보내기도 같은 패키지");
 
-        // 5. A corrupted stored asset that skips the validation cache (same length and
-        // timestamp) is caught by the streaming hash: no file, no temp, old destination kept.
+        // 5. A corrupted stored asset with the same length and timestamp is caught (the
+        // validation cache compares file identity, and the streaming hash checks again):
+        // no file, no temp, old destination kept.
         var written = File.GetLastWriteTimeUtc(largePath);
         var stored = File.ReadAllBytes(largePath); stored[stored.Length - 100] ^= 0x5a;
         File.WriteAllBytes(largePath, stored);
@@ -95,8 +96,9 @@ internal static class PackageStreamingTests
             try { await Request(new JsonObject { ["op"] = "theme-export-save", ["id"] = "stream.export", ["revision"] = 1 }); throw new Exception("손상 자산 내보내기 승인"); }
             catch (InvalidDataException error)
             {
-                // The validation cache still trusts the file, so only the streaming hash can catch it.
-                check(error.Message.EndsWith(": assets/large.png", StringComparison.Ordinal) &&
+                // The rewrite changed the file's change time, so the validation cache no longer
+                // trusts it and the stored-asset check reports it before any byte is written.
+                check(error.Message == "내부 자산이 손상되었습니다." &&
                     (existed ? File.ReadAllBytes(target).SequenceEqual(before) : !File.Exists(target)) &&
                     Directory.GetFiles(outputRoot, ".coskin-export-*").Length == 0,
                     existed ? "손상 자산 내보내기 실패는 기존 대상 파일을 보존하고 임시 파일을 남기지 않음" : "손상 자산 내보내기 실패는 대상·임시 파일을 만들지 않음");
@@ -121,6 +123,63 @@ internal static class PackageStreamingTests
             catch (InvalidDataException) { check(true, "스트림으로 소비한 가져오기 전송은 재사용 불가"); }
             using (var source = ImportFile.Open(destination)) token = importer.StageTransfer(source);
             check((await Import(token))["duplicate"]?.GetValue<bool>() == true, "같은 패키지를 다시 가져오면 스트림 해시로 중복 인식");
+            check(MediaLimits.HeavyWorkAvailable == MediaLimits.HeavyWorkSlots, "가져오기가 끝나면 대용량 작업 슬롯을 모두 반환");
+            check(TransferFolderFiles(importer).Length == 0, "가져오기 추출 임시 파일은 완료 후 모두 삭제");
+
+            // A package whose entry is corrupted after its manifest was written is refused while
+            // extracting, before any asset reaches the store, and leaves no scratch file.
+            var broken = File.ReadAllBytes(destination);
+            broken[IndexOf(broken, large.AsSpan(2_000_000, 64))] ^= 0xff;
+            var brokenPath = Path.Combine(outputRoot, "broken.coskin");
+            File.WriteAllBytes(brokenPath, broken);
+            using (var brokenRoot = new Library(Path.Combine(scratch, "package-streaming-broken")))
+            {
+                using (var source = ImportFile.Open(brokenPath)) token = brokenRoot.StageTransfer(source);
+                try { await brokenRoot.Handle(new JsonObject { ["op"] = "import", ["token"] = token }, _ => Task.CompletedTask, (_, _) => Task.CompletedTask); throw new Exception("손상 패키지 가져오기 승인"); }
+                catch (InvalidDataException)
+                {
+                    check(!Directory.Exists(Path.Combine(scratch, "package-streaming-broken", "assets")) || Directory.GetFiles(Path.Combine(scratch, "package-streaming-broken", "assets")).Length == 0,
+                        "추출 중 해시가 다른 항목은 자산을 저장하기 전에 거절");
+                }
+                check(TransferFolderFiles(brokenRoot).Length == 0 && MediaLimits.HeavyWorkAvailable == MediaLimits.HeavyWorkSlots,
+                    "거절한 가져오기도 추출 임시 파일과 작업 슬롯을 남기지 않음");
+            }
+        }
+
+        // 7. Transfer budget: a consumed stream keeps its reservation until it is closed, and
+        // written output is reserved ahead of the bytes, failing before it passes the budget.
+        using (var transfers = new TransferStore(scratch))
+        {
+            var token = transfers.Stage(new byte[4096]);
+            var consumed = transfers.ConsumeStream(token);
+            check(transfers.ReservedBytes == 4096, "소비 중인 전송 스트림은 닫힐 때까지 예산을 유지");
+            await consumed.DisposeAsync();
+            check(transfers.ReservedBytes == 0, "소비한 전송 스트림을 닫으면 예산 반환");
+            // Two held uploads leave 32 MiB of the 1536 MiB budget (their files stay empty).
+            const long free = 32L * 1024 * 1024;
+            var heldA = transfers.Begin(ProtocolLimits.TransferBytes);
+            var heldB = transfers.Begin(1536L * 1024 * 1024 - ProtocolLimits.TransferBytes - free);
+            var accepted = 0L;
+            try
+            {
+                transfers.StageWritten(output =>
+                {
+                    var block = new byte[1024 * 1024];
+                    while (true) { output.Write(block); accepted += block.Length; }
+                });
+                throw new Exception("예산 초과 출력 승인");
+            }
+            catch (InvalidDataException)
+            {
+                check(accepted == free && transfers.ReservedBytes == 1536L * 1024 * 1024 - free,
+                    "출력 전송은 기록 전에 예산을 확보하고 한도에서 멈춘 뒤 예약을 되돌림");
+            }
+            transfers.Cancel(heldA);
+            transfers.Cancel(heldB);
+            var exact = transfers.StageWritten(output => output.Write(new byte[12345]));
+            check(transfers.ReservedBytes == 12345 && transfers.Read(exact, 0).Length == 12345, "완료한 출력 전송은 실제 길이만 예약");
+            transfers.Cancel(exact);
+            check(transfers.ReservedBytes == 0, "취소한 출력 전송은 예약을 모두 반환");
         }
         using (var transfers = new TransferStore(scratch))
         {
@@ -170,4 +229,5 @@ internal static class PackageStreamingTests
     }
 
     private static int IndexOf(byte[] haystack, ReadOnlySpan<byte> needle) => haystack.AsSpan().IndexOf(needle);
+    private static string[] TransferFolderFiles(Library library) => Directory.GetFiles(library.TransferFolder);
 }

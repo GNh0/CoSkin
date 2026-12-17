@@ -26,6 +26,7 @@
       { "name": "domProbe", "args": [], "returns": "json", "optionalMember": true },
       { "name": "locatorHealth", "args": [], "returns": "json", "optionalMember": true },
       { "name": "guestBridgeSource", "args": [], "returns": "string", "optionalMember": true },
+      { "name": "confirmHost", "args": [], "returns": "boolean", "optionalMember": true },
       { "name": "dispose", "args": [], "returns": "void" }
     ]
   },
@@ -48,7 +49,8 @@
       { "name": "sessionId", "global": "__coskinSessionId" },
       { "name": "compatibilityHotfix", "global": "__coskinCompatibilityHotfix" },
       { "name": "requestEpoch", "global": "__coskinRequestEpoch" },
-      { "name": "mediaBackend", "global": "__coskinMediaBackend" }
+      { "name": "mediaBackend", "global": "__coskinMediaBackend" },
+      { "name": "document", "global": "__coskinDocument" }
     ]
   },
   "controllerFields": {
@@ -59,17 +61,17 @@
     "$comment": "Fixed, argument-free expressions the host evaluates. They read renderer or page state and never embed host data.",
     "expressions": {
       "present": "Boolean(window.__coskin)",
-      "probe": "(()=>{const c=window.__coskin;if(!c)return false;Promise.resolve(c.heartbeat?.()).catch(()=>{});return c.requestEpoch??null})()",
+      "probe": "(()=>{const c=window.__coskin,r=window.__coskinReadyState??null;if(c)Promise.resolve(c.heartbeat?.()).catch(()=>{});let p=false;try{p=!!(c&&r==='fulfilled'&&c.connectionProtected?.())}catch{}return {document:window.__coskinDocument??null,controller:!!c,epoch:c?.requestEpoch??null,ready:r,protected:p}})()",
       "readyState": "window.__coskinReadyState || 'pending'",
       "appLanguage": "document.documentElement.lang || navigator.language",
       "windowGeometry": "({x:screenX,y:screenY,width:outerWidth,height:outerHeight})",
       "directMediaAvailable": "window.__coskinDirectMediaAvailable === true",
-      "mainShellState": "({ready:Boolean(window.__coskin && (typeof window.__coskin.canHostLibrary === 'function' ? window.__coskin.canHostLibrary() : document.querySelector('nav[data-app-navigation-rail=\"true\"]'))),focused:document.hasFocus()})",
+      "mainShellState": "({ready:Boolean(window.__coskin && window.__coskinReadyState === 'fulfilled' && (typeof window.__coskin.canHostLibrary === 'function' ? window.__coskin.canHostLibrary() : document.querySelector('nav[data-app-navigation-rail=\"true\"]'))),focused:document.hasFocus()})",
       "trayEditing": "Boolean(window.__coskin?.panel?.dirty || window.__coskin?.panel?.editing || window.__coskin?.panel?.busy || window.__coskin?.panel?.session?.previewing)",
       "trayBusyNotice": "window.__coskin?.panel?.notify(window.__coskin?.trayBusyMessage())",
       "updateEditing": "!window.__coskin || Boolean(window.__coskin.panel?.dirty || window.__coskin.panel?.editing || (window.__coskin.panel?.busy && !window.__coskin.panel?.updateRequesting) || window.__coskin.panel?.runtimeSettingsDraft || window.__coskin.panel?.session?.previewing)",
       "integrationReload": "(setTimeout(()=>location.reload(),50),true)",
-      "integrationState": "({injected:!!window.__coskin,hostVersion:window.__coskinHostVersion??null,engine:window.__coskinEngineVersion??null,session:!!window.__coskinSessionId,hotfix:window.__coskinCompatibilityHotfix?.id??null,backend:window.__coskinMediaBackend??null,epoch:window.__coskin?.requestEpoch??null,rootDecoration:!!document.querySelector('#root > [data-coskin-decoration]'),videos:document.querySelectorAll('[data-coskin-decoration] video').length,decorations:window.__coskin?.decorations?.size??null,failures:[...(window.__coskin?.assetFailures?.entries?.()??[])].map(([h,f])=>h.slice(0,8)+':'+String(f?.error?.message??f?.message??'').slice(0,80)),suspended:window.__coskin?.suspended??null,motionPaused:window.__coskin?.nativeMotionPaused??null,hostSilent:window.__coskin?.hostSilent??null})"
+      "integrationState": "({injected:!!window.__coskin,ready:window.__coskinReadyState??null,document:window.__coskinDocument??null,hostVersion:window.__coskinHostVersion??null,engine:window.__coskinEngineVersion??null,session:!!window.__coskinSessionId,hotfix:window.__coskinCompatibilityHotfix?.id??null,backend:window.__coskinMediaBackend??null,epoch:window.__coskin?.requestEpoch??null,rootDecoration:!!document.querySelector('#root > [data-coskin-decoration]'),videos:document.querySelectorAll('[data-coskin-decoration] video').length,decorations:window.__coskin?.decorations?.size??null,failures:[...(window.__coskin?.assetFailures?.entries?.()??[])].map(([h,f])=>h.slice(0,8)+':'+String(f?.error?.message??f?.message??'').slice(0,80)),suspended:window.__coskin?.suspended??null,motionPaused:window.__coskin?.nativeMotionPaused??null,hostSilent:window.__coskin?.hostSilent??null})"
     }
   },
   "requests": {
@@ -77,6 +79,7 @@
     "binding": "__coskinRequest",
     "contractVersion": 1,
     "operations": [
+      { "op": "ping", "kind": "read" },
       { "op": "list", "kind": "read" },
       { "op": "read", "kind": "read" },
       { "op": "read-snapshot", "kind": "read" },

@@ -91,6 +91,18 @@ function request(pipe, message, { attempts = 20, timeoutMs = 60000 } = {}) {
   });
 }
 
+/** Locator report and policy from the compatibility file a current host wrote. */
+function readCompatibility(window) {
+  if (window.locator || !window.compatibilityPath) return;
+  try {
+    const report = JSON.parse(fs.readFileSync(window.compatibilityPath, "utf8"));
+    window.locator = report?.locator ?? null;
+    window.policy = report?.policy ?? null;
+    window.appVersion ??= report?.policy?.appVersion ?? null;
+  } catch {
+    // The summary in the health reply is enough for the report.
+  }
+}
 function readProbe(window) {
   if (window.probe) return window.probe;
   if (!window.probePath) return null;
@@ -122,6 +134,7 @@ async function main() {
   const windows = windowsFromHealth(health);
   if (!windows.length) console.log("no Codex windows attached");
   for (const window of windows) {
+    readCompatibility(window);
     const probe = readProbe(window);
     const appVersion = window.appVersion || "unknown";
     let report;

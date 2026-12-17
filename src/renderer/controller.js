@@ -256,8 +256,11 @@ export class Controller {
   }
   /** @param {import("./app-compatibility.js").CompatibilityHotfix | null} hotfix */
   receiveCompatibility(hotfix) {
-    if (this.disposed) return { applied: false, reason: "disposed" };
-    if (this.connectionProtected()) return { applied: false, reason: "busy" };
+    // The acknowledgement names the policy and the document that received it;
+    // the host records a delivery only for a matching applied reply.
+    const ack = { policy: hotfix?.id ?? null, document: globalThis.window?.__coskinDocument ?? null };
+    if (this.disposed) return { applied: false, reason: "disposed", ...ack };
+    if (this.connectionProtected()) return { applied: false, reason: "busy", ...ack };
     const previous = this.adapter.compatibility.hotfix;
     /** @param {import("./app-compatibility.js").CompatibilityHotfix | null} value */
     const apply = (value) => {
@@ -268,20 +271,23 @@ export class Controller {
     };
     try {
       apply(hotfix);
-      return { applied: true, ...this.compatibilityDiagnostics() };
+      return { applied: true, ...this.compatibilityDiagnostics(), ...ack };
     } catch {
       try {
         apply(/** @type {import("./app-compatibility.js").CompatibilityHotfix | null} */ (previous));
       } catch {
         /* Host rollback retries the last known policy. */
       }
-      return { applied: false, reason: "render" };
+      return { applied: false, reason: "render", ...ack };
     }
   }
   /** @param {unknown} id */
   receiveMediaBackend(id) {
     if (this.disposed || typeof id !== "string") return false;
     const repository = this.mediaRepository;
+    // The host sends the backend again after the window's debugger was attached
+    // anew; its media proxy may work again, so the proxy is tried once more.
+    repository.proxyUnavailable = false;
     if (repository.backendId != null && repository.backendId !== id)
       for (const [element, decoration] of this.decorations)
         if ([...decoration.players.values()].some((player) => !!player.media.releaseSource)) this.themeRenderer.remove(element);
@@ -430,6 +436,29 @@ export class Controller {
       );
     else p.resolve(value);
     if (this.decorationRefreshPending) this.schedule();
+  }
+  /**
+   * One request through the binding and its reply: proves that the host hears
+   * this renderer and can answer it. The host asks after every (re)setup.
+   * @returns {Promise<boolean>}
+   */
+  async confirmHost() {
+    if (this.disposed) return false;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer;
+    try {
+      const reply = await Promise.race([
+        this.request("ping"),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error("연결 확인 시간이 초과되었습니다.")), 2500);
+        }),
+      ]);
+      return reply?.ok === true;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
   }
   /** Whether this window has the shell the library page attaches to. The host
    * asks this instead of keeping its own copy of Codex's DOM markers. */
@@ -955,8 +984,12 @@ export class Controller {
   }
   async persistDraftForExit() {
     if (this.panel.dirty && this.panel.doc) this.panel.scheduleDraft();
-    // The host logs a false result: an exit that lost the last edits must be visible.
-    return await this.panel.stopDraft();
+    // Exit waits on this answer: true only once the edits are stored as a
+    // recoverable draft. On false the host keeps running unless the user
+    // explicitly chooses to discard them.
+    const stored = await this.panel.stopDraft();
+    if (!stored) this.panel.notify(t("control.exitDraftUnsaved"));
+    return stored;
   }
   async openSettings() {
     this.backgroundView?.toggle(false);

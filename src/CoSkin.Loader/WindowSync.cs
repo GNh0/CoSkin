@@ -2,6 +2,15 @@ using System.Text.Json.Nodes;
 
 namespace CoSkin;
 
+/// <summary>
+/// Elapsed time from a monotonic source. Retry back-off and refresh schedules use
+/// it so that a wall-clock change or a resume from sleep cannot expire or freeze them.
+/// </summary>
+internal static class MonotonicClock
+{
+    internal static TimeSpan Now => System.Diagnostics.Stopwatch.GetElapsedTime(0);
+}
+
 /// <summary>What one resident pass decided for every window, captured when the pass starts.</summary>
 internal sealed record WindowPass(int Owner, int Port, NativeRendererSession? Native, string? AppVersion,
     int MaxConnected, int MaxPlaying, WindowCapacityPlan Plan, long Generation)
@@ -12,29 +21,43 @@ internal sealed record WindowPass(int Owner, int Port, NativeRendererSession? Na
 /// <summary>
 /// Which windows hold a playback reservation. Windows sync concurrently, so
 /// checking the budget and reserving a slot is one atomic step.
+/// Two states per window: <em>scheduled</em> is the reservation that counts
+/// against the budget (kept while a pause is unconfirmed); <em>acknowledged</em>
+/// is what the renderer last confirmed, or unknown after a lost reply. Effects
+/// are planned from the acknowledged state, so a pause whose reply was lost is
+/// sent again instead of being assumed.
 /// </summary>
 internal sealed class PlaybackLedger
 {
     private readonly object sync = new();
-    private readonly Dictionary<string, bool> playing = new(StringComparer.Ordinal);
-    internal int PlayingCount { get { lock (sync) return playing.Count(pair => pair.Value); } }
-    internal bool IsPlaying(string id) { lock (sync) return playing.GetValueOrDefault(id); }
-    internal bool? Previous(string id) { lock (sync) return playing.TryGetValue(id, out var value) ? value : null; }
-    internal void Set(string id, bool value) { lock (sync) playing[id] = value; }
+    private readonly Dictionary<string, (bool Scheduled, bool? Acknowledged)> playing = new(StringComparer.Ordinal);
+    internal int PlayingCount { get { lock (sync) return playing.Count(pair => pair.Value.Scheduled); } }
+    internal bool IsPlaying(string id) { lock (sync) return playing.TryGetValue(id, out var value) && value.Scheduled; }
+    /// <summary>The state the renderer last confirmed; null when unknown or never sent.</summary>
+    internal bool? Acknowledged(string id) { lock (sync) return playing.TryGetValue(id, out var value) ? value.Acknowledged : null; }
+    /// <summary>The renderer confirmed <paramref name="value"/>: both states agree.</summary>
+    internal void Set(string id, bool value) { lock (sync) playing[id] = (value, value); }
+    /// <summary>A motion change was sent but not confirmed. Its reservation stays; the next sync sends the state again.</summary>
+    internal void MarkUnknown(string id)
+    {
+        lock (sync)
+            if (playing.TryGetValue(id, out var value)) playing[id] = (value.Scheduled, null);
+    }
     internal void Remove(string id) { lock (sync) playing.Remove(id); }
     internal void Clear() { lock (sync) playing.Clear(); }
     /// <summary>
-    /// A window may play when it wants to and either already plays or a slot is
-    /// free. The slot is reserved before the effect is sent, because its reply may be lost.
+    /// A window may play when it wants to and either already holds a slot or a
+    /// slot is free. The slot is reserved before the effect is sent, because its
+    /// reply may be lost. <c>Previous</c> is the acknowledged state the effect is planned from.
     /// </summary>
     internal (bool Playing, bool? Previous) Reserve(string id, bool wanted, int maxPlaying)
     {
         lock (sync)
         {
-            bool? previous = playing.TryGetValue(id, out var value) ? value : null;
-            var allowed = wanted && (value || playing.Count(pair => pair.Value) < maxPlaying);
-            if (allowed) playing[id] = true;
-            return (allowed, previous);
+            var known = playing.TryGetValue(id, out var value);
+            var allowed = wanted && (value.Scheduled || playing.Count(pair => pair.Value.Scheduled) < maxPlaying);
+            if (allowed) playing[id] = (true, known ? value.Acknowledged : null);
+            return (allowed, known ? value.Acknowledged : null);
         }
     }
 }
@@ -80,13 +103,29 @@ internal readonly record struct WindowEffects(bool SendMotion, bool Paused, bool
     }
 }
 
-/// <summary>The probe answers false without a controller, otherwise the controller's request epoch.</summary>
-internal readonly record struct RendererProbe(bool NeedsInjection, string? Epoch)
+/// <summary>
+/// One round trip per pass: the document token, whether a controller exists,
+/// its request epoch, whether its start finished, and whether it must keep its
+/// connection. Older replies (false, or the epoch string) are still understood.
+/// </summary>
+internal readonly record struct RendererProbe(bool NeedsInjection, string? Epoch, string? Document = null, string? Ready = null, bool Protected = false)
 {
+    /// <summary>A controller whose start has finished (an older reply without a state counts as ready).</summary>
+    internal bool IsReady => !NeedsInjection && Ready is null or "fulfilled";
+    internal bool IsStarting => !NeedsInjection && Ready == "pending";
     internal static RendererProbe Read(JsonNode? value)
     {
-        var needsInjection = value is JsonValue present && present.TryGetValue<bool>(out var flag) && !flag;
-        var epoch = !needsInjection && value is JsonValue text && text.TryGetValue<string>(out var current) ? current : null;
+        if (value is JsonObject state)
+        {
+            static string? Text(JsonNode? node) => node is JsonValue text && text.TryGetValue<string>(out var current) ? current : null;
+            var controller = state["controller"] is JsonValue present && present.TryGetValue<bool>(out var exists) && exists;
+            var document = Text(state["document"]);
+            if (document is not null && !System.Text.RegularExpressions.Regex.IsMatch(document, "^[a-f0-9]{32}$")) document = null;
+            return new(!controller, controller ? Text(state["epoch"]) : null, document, controller ? Text(state["ready"]) : null,
+                controller && state["protected"] is JsonValue guarded && guarded.TryGetValue<bool>(out var flag) && flag);
+        }
+        var needsInjection = value is JsonValue legacy && legacy.TryGetValue<bool>(out var missing) && !missing;
+        var epoch = !needsInjection && value is JsonValue epochText && epochText.TryGetValue<string>(out var current) ? current : null;
         return new(needsInjection, epoch);
     }
 }

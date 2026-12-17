@@ -23,9 +23,11 @@ jobs:
       - run: npm test
 
   host:
-    # The host targets net10.0-windows. The native bridge DLL (assets/native)
-    # is not in the repository and Release refuses to build without it, so CI
-    # builds Debug and runs every host test project against that.
+    # The host targets net10.0-windows. windows-latest carries the Visual Studio
+    # C++ build tools, so the native bridge DLL (not in the repository) is built
+    # from source here and the Release loader is built against it — the same
+    # path a release takes. The JS tests also run here because some of them
+    # (named pipes, the native pipe session) only run on Windows.
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,8 +39,8 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - run: npm ci
-      - run: node scripts/bundle.mjs
-      - run: dotnet build src/CoSkin.Loader -c Debug
-      - run: dotnet run --project tests/CoSkin.HostTests -c Debug
-      - run: dotnet run --project tests/CoSkin.AssetStorageTests -c Debug
-      - run: dotnet run --project tests/CoSkin.PosterCacheTests -c Debug
+      - run: npm test
+      - run: node scripts/build.mjs --native
+      - run: dotnet run --project tests/CoSkin.HostTests -c Release
+      - run: dotnet run --project tests/CoSkin.AssetStorageTests -c Release
+      - run: dotnet run --project tests/CoSkin.PosterCacheTests -c Release

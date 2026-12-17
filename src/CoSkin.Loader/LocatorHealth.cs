@@ -29,6 +29,8 @@ internal sealed record LocatorHealthStatus(string AppVersion, string Profile, in
     /// <summary>What changes when the page changes in a way worth one log line.</summary>
     internal string Key => string.Join(";", Profile, string.Join(",", Missing), string.Join(",", Ambiguous), string.Join(",", Fallback));
     internal bool Degraded => Missing.Length > 0 || Ambiguous.Length > 0;
+    /// <summary>Targets not usable: an ambiguous core target is also listed as missing, so count it once.</summary>
+    internal int Lost => Missing.Union(Ambiguous, StringComparer.Ordinal).Count();
 }
 
 /// <summary>
@@ -59,12 +61,12 @@ internal sealed class LocatorHealthBoard
         if (windows.TryRemove(window, out _)) Publish();
     }
     internal LocatorHealthStatus? Worst() => windows.Values
-        .OrderByDescending(status => status.Missing.Length + status.Ambiguous.Length)
+        .OrderByDescending(status => status.Lost)
         .FirstOrDefault(status => status.Degraded);
     internal string? Tip() => Worst() is { } worst ? Tip(Locale(), worst) : null;
     internal static string Tip(string locale, LocatorHealthStatus status)
     {
-        var lost = status.Missing.Length + status.Ambiguous.Length;
+        var lost = status.Lost;
         var total = Math.Max(status.Core, lost);
         var app = "Codex " + (status.AppVersion.Length > 0 ? status.AppVersion : "?");
         var text = locale.Split('-', '_')[0].ToLowerInvariant() switch

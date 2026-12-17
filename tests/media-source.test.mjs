@@ -529,3 +529,24 @@ test("inside Codex a known image skips the media proxy request, a video still as
   await api.openAssetSource(api.controller, token, undefined, {}, { video: true }).catch(() => null);
   assert.deepEqual(api.requests.map((call) => call.op).slice(0, 1), ["asset-open"]);
 });
+
+test("a window whose media proxy is unavailable releases the source and stops asking until the backend returns", async () => {
+  const api = runtime();
+  api.document.querySelectorAll = () => [{ content: "default-src 'none'; media-src 'self' app: blob: data: https:" }];
+  api.request(async () => ({
+    available: true, url: `http://127.0.0.1:43123/media/${token}`, token,
+    proxyUnavailable: true, mime: "video/mp4", length: 10,
+  }));
+  const diagnostics = {};
+  assert.equal(await api.openAssetSource(api.controller, token, undefined, diagnostics, { video: true }), null);
+  assert.deepEqual(diagnostics, { source: "blob", fallbackReason: "proxy-unavailable" });
+  assert.equal(api.controller.proxyUnavailable, true);
+  assert.deepEqual(api.requests.map((call) => call.op), ["asset-open", "asset-media-release"]);
+  const again = {};
+  assert.equal(await api.openAssetSource(api.controller, token, undefined, again, { video: true }), null);
+  assert.deepEqual(again, { source: "blob", fallbackReason: "proxy-unavailable" });
+  assert.equal(api.requests.length, 2, "the next video uses the transfer path without another open");
+  api.controller.proxyUnavailable = false;
+  await api.openAssetSource(api.controller, token, undefined, {}, { video: true });
+  assert.equal(api.requests[2].op, "asset-open", "once the backend is sent again the proxy is tried again");
+});

@@ -9,6 +9,7 @@ internal sealed class AppCompatibilityStore(string root)
     internal const int MaximumBytes = 64 * 1024;
     private string CurrentPath => Path.Combine(Path.GetFullPath(root), "app-compatibility.json");
     private string PreviousPath => Path.Combine(Path.GetFullPath(root), "app-compatibility.previous.json");
+    internal string QuarantinePath => Path.Combine(Path.GetFullPath(root), "app-compatibility.quarantine.json");
     private static bool Pattern(string value, string pattern) => Regex.IsMatch(value, pattern, RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static Version VersionValue(JsonObject document, string key)
     {
@@ -98,45 +99,112 @@ internal sealed class AppCompatibilityStore(string root)
         "main", "navigation", "complementary", "banner", "region", "dialog", "tooltip", "group",
         "button", "textbox", "form", "menuitem", "list", "listitem", "tab", "tabpanel",
     };
-    // Extra markers for the renderer's app-profile targets (see app-compatibility.js
-    // targetLocators). The host checks shape only; the renderer also rejects
-    // target names its profiles do not define.
+    // Profile target and anchor changes (see app-compatibility.js targetLocators).
+    // Names, step ids and context keys come from the table generated from the
+    // bundled profiles (AppTargets.g.cs), the same one the renderer checks.
+    private static readonly string[] MarkerKinds = ["attribute", "classToken", "classPrefix", "role", "label"];
+    private static readonly string[] SelectorMarkerKinds = ["attribute", "classToken", "role"];
+    private static readonly string[] OverrideFields = ["markers", "position", "disable", "order", "cardinality", "within", "exclude", "item", "context", "verified", "minAppVersion", "maxAppVersion"];
     private static void ValidateTargets(JsonNode? node)
     {
+        var known = AppProfileTargets.Apps["openai.codex.desktop"].Targets;
         var targets = node as JsonObject ?? throw new InvalidDataException("호환 대상 형식 오류");
         if (targets.Count > 16) throw new InvalidDataException("호환 대상 개수 제한");
-        foreach (var entry in targets)
+        foreach (var target in targets)
         {
-            if (!Pattern(entry.Key, @"^[a-z][a-zA-Z0-9.-]{0,63}$")) throw new InvalidDataException("지원하지 않는 호환 대상: " + entry.Key);
-            if (entry.Value is not JsonArray list || list.Count is < 1 or > 8) throw new InvalidDataException("호환 대상 표식 개수 제한");
-            foreach (var item in list)
+            if (!known.TryGetValue(target.Key, out var entry)) throw new InvalidDataException("지원하지 않는 호환 대상: " + target.Key);
+            if (target.Value is JsonArray markers) { ValidateMarkers(markers, MarkerKinds); continue; }
+            var change = target.Value as JsonObject ?? throw new InvalidDataException("호환 대상 형식 오류");
+            JsonContract.Fields(change, OverrideFields);
+            if (change.Count == 0) throw new InvalidDataException("호환 대상 변경 없음: " + target.Key);
+            if (change.ContainsKey("markers")) ValidateMarkers(change["markers"], MarkerKinds);
+            if (change.ContainsKey("position") && (JsonContract.String(change, "position") is not ("first" or "afterPrimary" or "last" or "only") ||
+                (JsonContract.String(change, "position") != "only" && !change.ContainsKey("markers")))) throw new InvalidDataException("호환 대상 순서 오류");
+            foreach (var key in new[] { "disable", "order" })
+                if (change.ContainsKey(key))
+                {
+                    if (change[key] is not JsonArray ids || ids.Count is < 1 or > 16) throw new InvalidDataException("호환 대상 단계 오류");
+                    var seen = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var id in ids)
+                        if (id is not JsonValue value || !value.TryGetValue<string>(out var text) || !entry.Steps.Contains(text) || !seen.Add(text)) throw new InvalidDataException("호환 대상 단계 오류");
+                }
+            if (change.ContainsKey("cardinality") && JsonContract.String(change, "cardinality") is not ("first" or "unique" or "all")) throw new InvalidDataException("호환 대상 개수 조건 오류");
+            if (change.ContainsKey("within") && change["within"] is not null)
             {
-                var locator = item as JsonObject ?? throw new InvalidDataException("호환 대상 표식 형식 오류");
-                JsonContract.Fields(locator, "tag", "attribute", "value", "classToken", "classPrefix", "role", "label");
-                var kinds = new[] { "attribute", "classToken", "classPrefix", "role", "label" }.Count(locator.ContainsKey);
-                if (kinds != 1) throw new InvalidDataException("호환 대상 표식 종류 오류");
-                if (locator.ContainsKey("tag") && !TargetTags.Contains(JsonContract.String(locator, "tag"))) throw new InvalidDataException("호환 표식 요소 오류");
-                if (locator.ContainsKey("value") && !locator.ContainsKey("attribute")) throw new InvalidDataException("호환 표식 값 오류");
-                if (locator.ContainsKey("attribute") || locator.ContainsKey("classToken"))
+                var within = JsonContract.String(change, "within");
+                if (within == target.Key || !known.TryGetValue(within, out var scope) || !scope.Anchor) throw new InvalidDataException("호환 대상 범위 오류");
+            }
+            if (change.ContainsKey("exclude")) ValidateMarkers(change["exclude"], SelectorMarkerKinds);
+            if (change.ContainsKey("item"))
+            {
+                if (change["item"] is not JsonArray rules || rules.Count is < 1 or > 4) throw new InvalidDataException("호환 대상 식별 규칙 오류");
+                foreach (var ruleNode in rules)
                 {
-                    var plain = (JsonObject)locator.DeepClone();
-                    plain.Remove("tag");
-                    ValidateLocator(plain);
-                }
-                else if (locator.ContainsKey("classPrefix"))
-                {
-                    if (!Pattern(JsonContract.String(locator, "classPrefix"), @"^[a-zA-Z_][a-zA-Z0-9_-]{0,95}$")) throw new InvalidDataException("호환 표식 클래스 오류");
-                }
-                else if (locator.ContainsKey("role"))
-                {
-                    if (!TargetRoles.Contains(JsonContract.String(locator, "role"))) throw new InvalidDataException("호환 표식 역할 오류");
-                }
-                else
-                {
-                    var label = JsonContract.String(locator, "label");
-                    if (string.IsNullOrWhiteSpace(label) || label.Length > 64 || label.Any(char.IsControl)) throw new InvalidDataException("호환 표식 이름 오류");
+                    var rule = ruleNode as JsonObject ?? throw new InvalidDataException("호환 대상 식별 규칙 오류");
+                    JsonContract.Fields(rule, "attribute", "prefix", "maxLength");
+                    if (!Pattern(JsonContract.String(rule, "attribute"), DataAttribute) ||
+                        (rule.ContainsKey("prefix") && !Pattern(JsonContract.String(rule, "prefix"), @"^[a-zA-Z0-9_.:-]{1,32}$")) ||
+                        (rule.ContainsKey("maxLength") && !Integer(rule["maxLength"], 1, 512))) throw new InvalidDataException("호환 대상 식별 규칙 오류");
                 }
             }
+            if (change.ContainsKey("context"))
+            {
+                var context = change["context"] as JsonObject ?? throw new InvalidDataException("호환 대상 문맥 규칙 오류");
+                JsonContract.Fields(context, [.. entry.Context]);
+                if (context.Count == 0) throw new InvalidDataException("호환 대상 문맥 규칙 오류");
+                foreach (var source in context)
+                {
+                    if (source.Value is JsonValue item && item.TryGetValue<string>(out var text) && text == "item") continue;
+                    var lookup = source.Value as JsonObject ?? throw new InvalidDataException("호환 대상 문맥 규칙 오류");
+                    JsonContract.Fields(lookup, "closest", "attribute");
+                    ValidateMarker(lookup["closest"] as JsonObject ?? throw new InvalidDataException("호환 대상 문맥 규칙 오류"), SelectorMarkerKinds);
+                    if (!Pattern(JsonContract.String(lookup, "attribute"), DataAttribute)) throw new InvalidDataException("호환 대상 문맥 규칙 오류");
+                }
+            }
+            if (change.ContainsKey("verified") && (change["verified"] is not JsonValue verified || !verified.TryGetValue<bool>(out _))) throw new InvalidDataException("호환 대상 검증 값 오류");
+            if (change.ContainsKey("minAppVersion") || change.ContainsKey("maxAppVersion"))
+            {
+                var min = change.ContainsKey("minAppVersion") ? VersionValue(change, "minAppVersion") : new Version(0, 0, 0, 0);
+                var max = change.ContainsKey("maxAppVersion") ? VersionValue(change, "maxAppVersion") : new Version(65535, 65535, 65535, 65535);
+                if (min > max) throw new InvalidDataException("앱 호환 버전 순서 오류");
+            }
+        }
+    }
+    private const string DataAttribute = @"^data-[a-z][a-z0-9-]{0,63}$";
+    private static bool Integer(JsonNode? node, int min, int max) =>
+        node is JsonValue number && number.GetValueKind() == System.Text.Json.JsonValueKind.Number &&
+        double.TryParse(number.ToJsonString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var value) &&
+        Math.Truncate(value) == value && value >= min && value <= max;
+    private static void ValidateMarkers(JsonNode? node, string[] kinds)
+    {
+        if (node is not JsonArray list || list.Count is < 1 or > 8) throw new InvalidDataException("호환 대상 표식 개수 제한");
+        foreach (var item in list) ValidateMarker(item as JsonObject ?? throw new InvalidDataException("호환 대상 표식 형식 오류"), kinds);
+    }
+    private static void ValidateMarker(JsonObject locator, string[] kinds)
+    {
+        JsonContract.Fields(locator, "tag", "attribute", "value", "classToken", "classPrefix", "role", "label");
+        var present = MarkerKinds.Where(locator.ContainsKey).ToArray();
+        if (present.Length != 1 || !kinds.Contains(present[0])) throw new InvalidDataException("호환 대상 표식 종류 오류");
+        if (locator.ContainsKey("tag") && !TargetTags.Contains(JsonContract.String(locator, "tag"))) throw new InvalidDataException("호환 표식 요소 오류");
+        if (locator.ContainsKey("value") && present[0] != "attribute") throw new InvalidDataException("호환 표식 값 오류");
+        if (present[0] is "attribute" or "classToken")
+        {
+            var plain = (JsonObject)locator.DeepClone();
+            plain.Remove("tag");
+            ValidateLocator(plain);
+        }
+        else if (present[0] == "classPrefix")
+        {
+            if (!Pattern(JsonContract.String(locator, "classPrefix"), @"^[a-zA-Z_][a-zA-Z0-9_-]{0,95}$")) throw new InvalidDataException("호환 표식 클래스 오류");
+        }
+        else if (present[0] == "role")
+        {
+            if (!TargetRoles.Contains(JsonContract.String(locator, "role"))) throw new InvalidDataException("호환 표식 역할 오류");
+        }
+        else
+        {
+            var label = JsonContract.String(locator, "label");
+            if (string.IsNullOrWhiteSpace(label) || label.Length > 64 || label.Any(char.IsControl)) throw new InvalidDataException("호환 표식 이름 오류");
         }
     }
     private static void ValidateLocator(JsonObject locator)
@@ -159,7 +227,31 @@ internal sealed class AppCompatibilityStore(string root)
         var bytes = new byte[stream.Length]; stream.ReadExactly(bytes);
         return Validate(JsonContract.Read(bytes, MaximumBytes));
     }
-    internal JsonObject? Read() => File.Exists(CurrentPath) ? ReadFile(CurrentPath) : null;
+    /// <summary>
+    /// The stored policy, or null. A stored policy that no longer validates (an
+    /// older CoSkin wrote it, or a profile update renamed a target it names) is
+    /// moved aside so every later start uses the built-in profiles; the error
+    /// still reaches this caller once.
+    /// </summary>
+    internal JsonObject? Read()
+    {
+        if (!File.Exists(CurrentPath)) return null;
+        try { return ReadFile(CurrentPath); }
+        catch (Exception error) when (error is InvalidDataException or System.Text.Json.JsonException)
+        {
+            Quarantine(error);
+            throw;
+        }
+    }
+    private void Quarantine(Exception reason)
+    {
+        try
+        {
+            File.Move(CurrentPath, QuarantinePath, overwrite: true);
+            DiagnosticLog.Record("compatibility-quarantine", reason);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { DiagnosticLog.Record("compatibility-quarantine-failure", error); }
+    }
     internal JsonObject? Previous()
     {
         if (!File.Exists(PreviousPath)) throw new InvalidDataException("되돌릴 앱 호환 핫픽스가 없습니다.");
@@ -171,7 +263,9 @@ internal sealed class AppCompatibilityStore(string root)
         if (candidate is not null) Validate(candidate);
         Directory.CreateDirectory(Path.GetFullPath(root));
         using var gate = new FileStream(Path.Combine(Path.GetFullPath(root), "app-compatibility.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        var previous = Read();
+        JsonObject? previous;
+        try { previous = Read(); }
+        catch (Exception error) when (error is InvalidDataException or System.Text.Json.JsonException) { previous = null; }
         Atomic(PreviousPath, previous?.ToJsonString() ?? "null");
         if (candidate is null) { if (File.Exists(CurrentPath)) File.Delete(CurrentPath); }
         else Atomic(CurrentPath, candidate.ToJsonString());

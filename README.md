@@ -23,7 +23,7 @@
 
 CoSkin을 먼저 켜면 트레이에서 Codex를 기다립니다. 바탕화면의 **CoSkin**으로 독립 실행하거나 시작 메뉴의 **Codex + CoSkin**으로 함께 실행할 수 있습니다. 별도 개발 도구 설치는 필요 없습니다.
 
-**Windows x64**에서 Codex와 CoSkin을 같은 Windows 권한으로 실행하세요. 연결 시 원본 서명과 실제 연결 기능을 확인합니다. 현재 소스는 **CoSkin 0.1.20**이며, 예시 캡처의 버전은 [화면 정보](docs/media/current/README.md)에 정리되어 있습니다. 검증 환경과 연결 방식은 [지원 환경](docs/support-matrix.md)을 참고하세요.
+**Windows x64**에서 Codex와 CoSkin을 같은 Windows 권한으로 실행하세요. 연결 시 원본 서명과 실제 연결 기능을 확인합니다. 현재 소스는 **CoSkin 0.1.21**이며, 예시 캡처의 버전은 [화면 정보](docs/media/current/README.md)에 정리되어 있습니다. 검증 환경과 연결 방식은 [지원 환경](docs/support-matrix.md)을 참고하세요.
 
 앱 업데이트로 화면 구조가 바뀌면 기본 탐색이 대응하며, 표식 보완은 코어 재설치 없이 적용·되돌릴 수 있는 [앱 호환 핫픽스](docs/app-compatibility.md)로 분리했습니다.
 

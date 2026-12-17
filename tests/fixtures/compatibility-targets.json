@@ -1,0 +1,56 @@
+{
+  "note": "Hotfix target entries both the host (AppCompatibilityStore) and the renderer (app-compatibility.js) must accept or reject identically. Each case is the document's \"targets\" value.",
+  "valid": [
+    { "main.surface": [{ "role": "main" }, { "tag": "div", "classPrefix": "_WorkspaceContent_" }] },
+    { "navigation.search": [{ "label": "Search chats" }, { "tag": "button", "attribute": "data-search", "value": "true" }] },
+    { "main.surface": { "markers": [{ "tag": "main", "attribute": "data-main-pane" }], "position": "first" } },
+    { "main.surface": { "disable": ["landmark", "workspace-class"] } },
+    { "main.surface": { "order": ["landmark", "main-marker"], "verified": true } },
+    { "main.surface": { "position": "only" } },
+    { "composer.surface": { "cardinality": "first", "exclude": [{ "attribute": "data-composer-draft" }, { "role": "dialog" }] } },
+    { "sidebar.entry-anchor": { "within": null }, "workspace.row": { "disable": ["row"], "minAppVersion": "26.1209.30000" } },
+    { "sidebar.entry-anchor": { "within": "sidebar.nav" } },
+    {
+      "sidebar.thread-row": {
+        "markers": [{ "attribute": "data-thread-row" }],
+        "item": [{ "attribute": "data-thread-key", "prefix": "local:", "maxLength": 512 }],
+        "context": { "thread": "item", "project": { "closest": { "attribute": "data-project-group" }, "attribute": "data-project-key" } }
+      }
+    },
+    { "sidebar.project-row": { "item": [{ "attribute": "data-project-key" }], "maxAppVersion": "26.1209.40000" } }
+  ],
+  "invalid": [
+    { "page.script": [{ "attribute": "data-x" }] },
+    { "Main Surface!": [{ "role": "main" }] },
+    { "toString": [{ "role": "main" }] },
+    { "main.surface": [{ "selector": "main *" }] },
+    { "main.surface": [] },
+    { "main.surface": {} },
+    { "main.surface": "main" },
+    { "main.surface": { "markers": [{ "role": "main" }], "selector": "main" } },
+    { "main.surface": { "disable": ["script"] } },
+    { "main.surface": { "disable": ["landmark", "landmark"] } },
+    { "main.surface": { "order": [] } },
+    { "main.surface": { "position": "first" } },
+    { "main.surface": { "markers": [{ "role": "main" }], "position": "middle" } },
+    { "main.surface": { "cardinality": "many" } },
+    { "main.surface": { "within": "main.surface" } },
+    { "main.surface": { "within": "composer.surface" } },
+    { "main.surface": { "within": "nowhere" } },
+    { "main.surface": { "exclude": [{ "label": "Search" }] } },
+    { "main.surface": { "exclude": [{ "classPrefix": "_Main_" }] } },
+    { "sidebar.thread-row": { "item": [{ "attribute": "onclick" }] } },
+    { "sidebar.thread-row": { "item": [{ "attribute": "data-thread-key", "maxLength": 513 }] } },
+    { "sidebar.thread-row": { "item": [{ "attribute": "data-thread-key", "maxLength": 2.5 }] } },
+    { "sidebar.thread-row": { "item": [{ "attribute": "data-thread-key", "prefix": "a b" }] } },
+    { "sidebar.thread-row": { "context": { "owner": "item" } } },
+    { "sidebar.thread-row": { "context": { "project": { "closest": { "label": "Projects" }, "attribute": "data-project-key" } } } },
+    { "sidebar.thread-row": { "context": { "project": { "closest": { "attribute": "data-project-group" }, "attribute": "id" } } } },
+    { "sidebar.thread-row": { "context": { "project": "thread" } } },
+    { "main.surface": { "verified": "yes" } },
+    { "main.surface": { "disable": ["landmark"], "minAppVersion": "27.1", "maxAppVersion": "26.1" } },
+    { "main.surface": { "disable": ["landmark"], "minAppVersion": "latest" } },
+    { "navigation.search": [{ "label": "bad\u0001" }] },
+    { "navigation.search": [{ "label": "bad\u0085" }] }
+  ]
+}

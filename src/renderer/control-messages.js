@@ -701,6 +701,19 @@ Object.assign(controlMessages["zh-CN"], {
   runtimeUpdateretrypending: "稍后将重新检查更新服务器。",
   runtimeUpdateupdating: "正在安装更新。CoSkin将重启，主题和Codex会保留。",
 });
+// Exit while edits could not be stored as a recoverable draft.
+Object.assign(controlMessages.ko, {
+  exitDraftUnsaved: "편집 내용을 초안으로 저장하지 못했습니다. CoSkin은 종료 전에 폐기 여부를 묻습니다. 저장한 뒤 다시 종료해 주세요.",
+});
+Object.assign(controlMessages.en, {
+  exitDraftUnsaved: "Your edits could not be saved as a draft. CoSkin asks before discarding them on exit. Save, then exit again.",
+});
+Object.assign(controlMessages.ja, {
+  exitDraftUnsaved: "編集内容を下書きとして保存できませんでした。CoSkinは終了前に破棄するか確認します。保存してから再度終了してください。",
+});
+Object.assign(controlMessages["zh-CN"], {
+  exitDraftUnsaved: "无法将编辑内容保存为草稿。CoSkin 会在退出前询问是否放弃。请保存后再退出。",
+});
 // Theme detail page (2026 redesign).
 Object.assign(controlMessages.ko, {
   detailApplied: "현재 적용 중",

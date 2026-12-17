@@ -3,13 +3,16 @@
 //      (same check as `node scripts/gen-protocol.mjs --check`).
 //   2. Native bridge: with --native, rebuild assets/native/CoSkin.Native.dll through
 //      scripts/build-native.ps1 (needs Visual Studio x64 C++ build tools). Without it the
-//      existing DLL is used; a missing DLL fails with how to rebuild it, and a DLL whose
-//      embedded bridge scripts differ from the sources gets a warning.
-//   3. Bundle the renderer (scripts/bundle.mjs -> dist/renderer.js, dist/gif-worker.json).
+//      existing DLL is used; a missing DLL, or one whose embedded bridge scripts differ
+//      from the sources, fails with how to rebuild it (a release must not ship a bridge
+//      that lacks the commands the host and renderer now use). --allow-stale-native
+//      turns the stale case into a warning for local experiments.
+//   3. Bundle the renderer (scripts/bundle.mjs -> dist/renderer.js, dist/gif-worker.json,
+//      dist/mcp-guest-program.js).
 //   4. Build the Windows loader: Release build, or with --portable a self-contained
 //      single-file publish into dist/windows.
 //
-//   node scripts/build.mjs [--portable] [--dotnet <dotnet.exe>] [--native]
+//   node scripts/build.mjs [--portable] [--dotnet <dotnet.exe>] [--native] [--allow-stale-native]
 //
 // scripts/build.ps1 is a thin wrapper around this script.
 import { spawnSync } from "node:child_process";
@@ -19,7 +22,8 @@ import { fileURLToPath } from "node:url";
 import { staleOutputs } from "./gen-protocol.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const USAGE = "Usage: node scripts/build.mjs [--portable] [--dotnet <dotnet.exe>] [--native]";
+const USAGE =
+  "Usage: node scripts/build.mjs [--portable] [--dotnet <dotnet.exe>] [--native] [--allow-stale-native]";
 
 function fail(message) {
   console.error("build: " + message);
@@ -27,11 +31,12 @@ function fail(message) {
 }
 
 function parseArguments(argv) {
-  const options = { portable: false, native: false, dotnet: "dotnet" };
+  const options = { portable: false, native: false, allowStaleNative: false, dotnet: "dotnet" };
   for (let index = 0; index < argv.length; index++) {
     const argument = argv[index];
     if (argument === "--portable") options.portable = true;
     else if (argument === "--native") options.native = true;
+    else if (argument === "--allow-stale-native") options.allowStaleNative = true;
     else if (argument === "--dotnet") {
       const value = argv[++index];
       if (!value || value.startsWith("--"))
@@ -109,12 +114,13 @@ function checkNative(options) {
   const header = existsSync(join(root, NATIVE_HEADER)) ? read(NATIVE_HEADER) : null;
   const dllTime = statSync(join(root, NATIVE_DLL)).mtimeMs;
   const bridgeNewer = statSync(join(root, "src/CoSkin.Native/Bridge.cpp")).mtimeMs > dllTime;
-  if (header !== expected || bridgeNewer)
-    console.warn(
-      `\n[build] 경고: ${NATIVE_DLL}이 현재 소스보다 오래되었을 수 있습니다` +
-        ` (${header !== expected ? "내장된 브리지 스크립트가 다름" : "Bridge.cpp가 더 최신"}).\n` +
-        `기존 DLL로 계속 빌드합니다. ${REBUILD_HINT}\n`,
-    );
+  if (header === expected && !bridgeNewer) return;
+  const reason =
+    `${NATIVE_DLL}이 현재 소스보다 오래되었습니다` +
+    ` (${header !== expected ? "내장된 브리지 스크립트가 다름" : "Bridge.cpp가 더 최신"}).`;
+  if (!options.allowStaleNative)
+    fail(`${reason}\n${REBUILD_HINT}\n실험용으로 기존 DLL을 쓰려면 --allow-stale-native를 붙이세요.`);
+  console.warn(`\n[build] 경고: ${reason}\n--allow-stale-native: 기존 DLL로 계속 빌드합니다.\n`);
 }
 
 const options = parseArguments(process.argv.slice(2));

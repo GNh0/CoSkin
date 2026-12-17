@@ -139,7 +139,15 @@ export function merge<T>(a: T, b: unknown): T {
       a && typeof a === "object" && !Array.isArray(a)
         ? (structuredClone(a) as Record<string, unknown>)
         : {};
-    for (const [k, v] of Object.entries(b)) out[k] = merge(out[k], v);
+    // A "__proto__" key from JSON is an own property. Plain assignment would
+    // run the prototype setter instead, so every key is defined directly.
+    for (const [k, v] of Object.entries(b))
+      Object.defineProperty(out, k, {
+        value: merge(Object.hasOwn(out, k) ? out[k] : undefined, v),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     return out as T;
   }
   return b as T;

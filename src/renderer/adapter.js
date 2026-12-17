@@ -161,7 +161,8 @@ export class CodexAdapter {
               this.paintDiscovery.snapshot || undefined,
             ),
         },
-        extraTiers: this.compatibility.profile.targets,
+        overrides: this.compatibility.profile.targets,
+        verified: this.compatibility.verified,
       });
       this.currentLocator.generation = generation;
     }
@@ -328,8 +329,9 @@ export class CodexAdapter {
         ? this.locator.closest(node, "sidebar.thread-row")
         : null;
     if (row) {
+      // The hotfix may replace the id and context rules (see locator.spec).
       const spec = /** @type {import("./locator.js").TargetSpec} */ (
-        this.profile.targets["sidebar.thread-row"]
+        this.locator.spec("sidebar.thread-row")
       );
       const item = itemOf(row, /** @type {import("./locator.js").ItemSpec[]} */ (spec.item));
       const project = /** @type {{ closest: string, attribute: string } | undefined} */ (
@@ -418,13 +420,22 @@ export class CodexAdapter {
   contentTop() {
     return contentTopOf(this.document, this.locator);
   }
+  /**
+   * The one workspace row holding the navigation column, found by its marker
+   * or, when the marker changed, structurally (see the workspace.row anchor).
+   * @param {Element} rail
+   */
+  workspaceOf(rail) {
+    const workspace = this.locator.first("workspace.row");
+    return workspace && workspace !== rail && workspace.contains(rail) ? workspace : null;
+  }
   pageAnchor() {
     const locator = this.locator;
     let rail = locator.first("navigation.rail");
-    let workspace = rail && locator.closest(rail, "workspace.row");
+    let workspace = rail && this.workspaceOf(rail);
     if (rail && workspace) return { rail, workspace };
     rail = locator.first("sidebar.nav");
-    workspace = rail && locator.closest(rail, "workspace.row");
+    workspace = rail && this.workspaceOf(rail);
     if (!rail || !workspace) return null;
     const width = rail.getBoundingClientRect().width;
     while (

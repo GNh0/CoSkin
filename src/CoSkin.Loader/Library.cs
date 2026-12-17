@@ -2,6 +2,12 @@ using System.Text.Json.Nodes;
 using System.Collections.Concurrent;
 namespace CoSkin;
 
+/// <summary>The window side of an apply. <see cref="Prepare"/> readies every window for a summary
+/// without showing it and throws when the apply must not happen; it runs without the library
+/// lock. <see cref="Publish"/> shows the committed summary and handles each window's failure
+/// itself (a window that misses it is brought up to date later); the commit stands either way.</summary>
+internal sealed record WindowApply(Func<JsonObject, Task> Prepare, Func<JsonObject, Task> Publish);
+
 internal sealed partial class Library : IDisposable
 {
     private const int LibraryJsonLimit = 16 * 1024 * 1024;
@@ -45,6 +51,7 @@ internal sealed partial class Library : IDisposable
     internal string StageTransfer(byte[] bytes, int chunkBytes = TransferStore.ChunkBytes) => transfers.Stage(bytes, chunkBytes);
     internal string StageTransfer(Stream source, int chunkBytes = TransferStore.ChunkBytes) => transfers.StageStream(source, chunkBytes);
     internal void CancelTransfer(string token) => transfers.Cancel(token);
+    internal string TransferFolder => transfers.Folder;
     public void Dispose()
     {
         BackgroundExports.Dispose();
@@ -89,7 +96,11 @@ internal sealed partial class Library : IDisposable
             throw;
         }
     }
-    internal async Task<JsonNode> Handle(JsonObject request, Func<JsonObject, Task> validate, Func<byte[], string, Task> decode, Func<JsonObject, JsonObject, Task>? applyPlan = null)
+    /// <param name="applyPlan">Shows <c>next</c> in every window before a delete (or a legacy
+    /// apply) is written; called again with the arguments swapped to undo it.</param>
+    /// <param name="windowApply">The two window phases of an apply: when given, an apply prepares
+    /// the windows outside the library lock and publishes only what was committed.</param>
+    internal async Task<JsonNode> Handle(JsonObject request, Func<JsonObject, Task> validate, Func<byte[], string, Task> decode, Func<JsonObject, JsonObject, Task>? applyPlan = null, WindowApply? windowApply = null)
     {
         // A verified file copy must not block liveness requests from other windows.
         if (request["op"]?.GetValue<string>() == "list") return Summary(State());
@@ -146,7 +157,7 @@ internal sealed partial class Library : IDisposable
                 await ReleaseOwner(transferOwner);
                 return new JsonObject { ["ok"] = true };
         }
-        byte[] InputBytes() => request["token"] is not null ? transfers.Consume(JsonContract.String(request, "token")) : Convert.FromBase64String(JsonContract.String(request, "data"));
+        byte[] InputBytes(long maxBytes = Package.MaxPackage) => request["token"] is not null ? transfers.Consume(JsonContract.String(request, "token"), maxBytes) : Convert.FromBase64String(JsonContract.String(request, "data"));
         // A package is parsed straight from the transfer file: only its entries are held, not a second whole-package copy.
         Stream InputStream() => request["token"] is not null ? transfers.ConsumeStream(JsonContract.String(request, "token")) : new MemoryStream(Convert.FromBase64String(JsonContract.String(request, "data")), writable: false);
         if (request["op"]?.GetValue<string>() == "asset-media-release")
@@ -226,26 +237,38 @@ internal sealed partial class Library : IDisposable
         }
         if (request["op"]?.GetValue<string>() == "export")
             return await HandleExport(request, validate, transferOwner);
+        if (request["op"]?.GetValue<string>() == "apply")
+            return await HandleApply(request, validate, applyPlan, windowApply);
         // Work that needs no library state runs before the lock. Decoding and
         // validating a large import or asset takes a renderer round trip per
         // file, and every other window's request would queue behind it. Only
         // the content-addressed store and the library record are written inside.
-        ThemePackage? importPackage = null;
+        // An import or asset upload holds a whole media file in memory while a
+        // renderer decodes it, and an import keeps its extracted media on disk
+        // until stored: both take a shared heavy-work slot for their duration.
+        using var heavyWork = request["op"]?.GetValue<string>() is "import" or "asset-write" ? await MediaLimits.EnterHeavyWork() : null;
+        StagedPackage? importPackage = null;
+        if (request["op"]?.GetValue<string>() == "import")
+            using (var input = InputStream())
+                importPackage = Package.ReadStaged(input, transfers.CreateScratch);
+        using var importFiles = importPackage;
         JsonObject? importDocument = null;
         byte[]? assetBytes = null;
         string? assetMime = null;
         switch (request["op"]?.GetValue<string>())
         {
             case "import":
-                using (var input = InputStream())
-                    importPackage = Package.Read(input);
-                foreach (var asset in importPackage.Files.Where(p => p.Key.StartsWith("assets/", StringComparison.Ordinal) || p.Key.StartsWith("preview/", StringComparison.Ordinal)))
-                    await decode(asset.Value, ImageProbe.Mime(asset.Value));
+                // One media entry is in memory at a time; the package waits in scratch files.
+                foreach (var entry in importPackage!.Media)
+                {
+                    var bytes = Package.ReadMedia(entry);
+                    await decode(bytes, ImageProbe.Mime(bytes));
+                }
                 importDocument = Document(importPackage);
                 await validate(importDocument);
                 break;
             case "asset-write":
-                assetBytes = InputBytes();
+                assetBytes = InputBytes(MediaLimits.VideoBytes);
                 assetMime = ImageProbe.Mime(assetBytes);
                 if (assetBytes.LongLength > MediaLimits.Bytes(assetMime))
                     throw new InvalidDataException("미디어 파일 크기 제한을 초과했습니다.");
@@ -301,7 +324,8 @@ internal sealed partial class Library : IDisposable
                 case "effect-import":
                 case "effect-register":
                     {
-                        var definition = op == "effect-import" ? EffectLibrary.Parse(InputBytes()) : request["definition"]?.DeepClone() as JsonObject ?? throw new InvalidDataException("사용자 효과 정의가 필요합니다.");
+                        // An effect file is at most 64 KiB of JSON; a larger transfer is refused before it is read.
+                        var definition = op == "effect-import" ? EffectLibrary.Parse(InputBytes(64 * 1024)) : request["definition"]?.DeepClone() as JsonObject ?? throw new InvalidDataException("사용자 효과 정의가 필요합니다.");
                         var result = await EffectLibrary.Register(state, definition, request["replace"]?.GetValue<bool>() == true,
                             request["rename"]?.GetValue<string>(), validate);
                         if (result["ok"]?.GetValue<bool>() == true)
@@ -346,6 +370,8 @@ internal sealed partial class Library : IDisposable
                     AssetStorageStatus storageStatus;
                     try { storageStatus = await Task.Run(() => assetStorage.Change(before, preferences)); }
                     catch { if (startupChanged) SetStartup!(before.StartAtSignIn); throw; }
+                    // Entries are keyed by path, so a moved store already misses; drop them anyway.
+                    if (before.AssetStoragePath != preferences.AssetStoragePath) validatedAssets.Clear();
                     var settingsResult = PreferenceDocument(preferences);
                     settingsResult["assetStorage"] = storageStatus.Document();
                     return settingsResult;
@@ -378,8 +404,8 @@ internal sealed partial class Library : IDisposable
                                 return new JsonObject { ["duplicate"] = true, ["id"] = id };
                             throw new InvalidDataException("같은 테마 ID의 다른 내용입니다. 복제본으로 가져와 주세요.");
                         }
-                        foreach (var asset in package.Files.Where(p => p.Key.StartsWith("assets/", StringComparison.Ordinal) || p.Key.StartsWith("preview/", StringComparison.Ordinal)))
-                            StoreAsset(asset.Value);
+                        foreach (var entry in package.Media)
+                            StoreAsset(entry.File, entry.Length, entry.Sha256);
                         var key = Guid.NewGuid().ToString("N");
                         var e = new JsonObject { ["key"] = key, ["name"] = package.Manifest["name"]!.DeepClone(), ["revision"] = 1, ["packageHash"] = package.Hash };
                         Write($"revision-{key}-1.json", doc);
@@ -436,6 +462,10 @@ internal sealed partial class Library : IDisposable
                         {
                             if (themes.ContainsKey(id))
                                 throw new InvalidDataException("이미 존재하는 테마 ID입니다.");
+                            // New themes only: renderer code may key plain objects by theme ID.
+                            // Imported and stored "__proto__" themes keep working (see Package).
+                            if (id == "__proto__")
+                                throw new InvalidDataException("새 테마에는 __proto__ ID를 사용할 수 없습니다.");
                             e = new JsonObject { ["key"] = Guid.NewGuid().ToString("N"), ["name"] = doc["manifest"]!["name"]!.DeepClone(), ["revision"] = 0 };
                             rev = 1;
                         }
@@ -476,23 +506,6 @@ internal sealed partial class Library : IDisposable
                     return File.Exists(FilePath("draft.json")) ? JsonContract.Read(File.ReadAllBytes(FilePath("draft.json"))) : new JsonObject();
                 case "draft-clear":
                     return drafts.Clear(transferOwner, JsonContract.String(request, "draftId"), request["expectedGeneration"]!.GetValue<long>());
-                case "apply":
-                    {
-                        var previous = Summary(state);
-                        var e = Entry();
-                        var rev = request["revision"]?.GetValue<int>() ?? e["revision"]!.GetValue<int>();
-                        var doc = Revision(e, rev);
-                        await validate(doc);
-                        ValidateStoredAssets(doc);
-                        var profile = request["profile"]?.GetValue<string>() ?? JsonContract.String(doc["manifest"], "defaultProfile");
-                        if (!doc["theme"]!["profiles"]!.AsArray().Any(p => p?["id"]?.GetValue<string>() == profile))
-                            throw new InvalidDataException("선택한 테마 구성을 찾지 못했습니다.");
-                        var scope = Scope(request);
-                        state["bindings"]![scope] = new JsonObject { ["id"] = Id(), ["revision"] = rev, ["profile"] = profile };
-                        state["enabled"] = true;
-                        await CommitPlan(state, previous, applyPlan);
-                        return Summary(state);
-                    }
                 case "inherit":
                     state["bindings"]!.AsObject().Remove(Scope(request));
                     Write("library.json", state);
@@ -544,19 +557,131 @@ internal sealed partial class Library : IDisposable
             return await Task.Run(() =>
             {
                 long length = 0;
-                var token = transfers.StageWritten(output => length = WritePackage(doc, output), exportChunkBytes, transferOwner);
+                var token = transfers.StageWritten(output => length = WritePackage(doc, output, limited: true), exportChunkBytes, transferOwner);
                 return new JsonObject { ["token"] = token, ["length"] = length, ["chunkBytes"] = exportChunkBytes };
             });
         }
-        // The inline reply needs the whole package as base64 anyway; only that one copy is held.
+        // The inline reply needs the whole package as base64 anyway; only that one copy is held,
+        // in a heavy-work slot (which also covers the validation inside, so none is nested).
+        using var slot = await MediaLimits.EnterHeavyWork();
         return await Task.Run(() =>
         {
             using var scratch = transfers.CreateScratch();
-            var bytes = new byte[WritePackage(doc, scratch)];
+            var bytes = new byte[WritePackage(doc, scratch, limited: false)];
             scratch.Position = 0;
             scratch.ReadExactly(bytes);
             return new JsonObject { ["data"] = Convert.ToBase64String(bytes) };
         });
+    }
+    // An apply validates the revision, its stored assets and every window's preparation
+    // (media decoding, up to minutes per window) without the library lock, so other
+    // windows can save drafts, change settings and read the library meanwhile:
+    //   1. under the lock, take the theme entry and the revision document;
+    //   2. outside it, validate them and build the binding;
+    //   3. under the lock, compute the next summary from the current library;
+    //   4. outside it, prepare the windows for that summary;
+    //   5. under the lock, check that what was prepared (every binding and the stored
+    //      key of each bound theme) is still what the library would bind, then write.
+    // If another request changed that in between, the apply starts over (a few times).
+    // With windowApply, step 4 only prepares and the committed summary is published after
+    // the lock is released. Without it, applyPlan shows the next summary in step 4 and is
+    // undone if the commit does not happen.
+    private const int ApplyAttempts = 3;
+    private async Task<JsonNode> HandleApply(JsonObject request, Func<JsonObject, Task> validate, Func<JsonObject, JsonObject, Task>? applyPlan, WindowApply? windowApply)
+    {
+        var id = JsonContract.String(request, "id");
+        for (var attempt = 1; ; attempt++)
+        {
+            string key;
+            int rev;
+            JsonObject doc;
+            await gate.WaitAsync();
+            try
+            {
+                var e = State()["themes"]![id]?.AsObject() ?? throw new InvalidDataException("테마를 찾지 못했습니다.");
+                key = e["key"]!.GetValue<string>();
+                rev = request["revision"]?.GetValue<int>() ?? e["revision"]!.GetValue<int>();
+                doc = JsonContract.Read(File.ReadAllBytes(RevisionPath($"revision-{key}-{rev}.json")));
+            }
+            finally { gate.Release(); }
+            await validate(doc);
+            await Task.Run(() => ValidateStoredAssets(doc, limited: true));
+            var profile = request["profile"]?.GetValue<string>() ?? JsonContract.String(doc["manifest"], "defaultProfile");
+            if (!doc["theme"]!["profiles"]!.AsArray().Any(p => p?["id"]?.GetValue<string>() == profile))
+                throw new InvalidDataException("선택한 테마 구성을 찾지 못했습니다.");
+            var scope = Scope(request);
+            JsonObject Bind(JsonObject state)
+            {
+                state["bindings"]![scope] = new JsonObject { ["id"] = id, ["revision"] = rev, ["profile"] = profile };
+                state["enabled"] = true;
+                return state;
+            }
+            bool SameTheme(JsonObject state) => state["themes"]?[id]?["key"]?.GetValue<string>() == key;
+
+            JsonObject next, previous, prepared;
+            await gate.WaitAsync();
+            try
+            {
+                var state = State();
+                if (!SameTheme(state)) { if (attempt < ApplyAttempts) continue; throw ApplyConflict(); }
+                previous = Summary(state);
+                prepared = Bind(state);
+                next = Summary(prepared);
+            }
+            finally { gate.Release(); }
+
+            if (windowApply is not null) await windowApply.Prepare(next);
+            else if (applyPlan is not null) await applyPlan(next, previous);
+
+            JsonObject? committed = null, undo = null;
+            await gate.WaitAsync();
+            try
+            {
+                var current = State();
+                var candidate = Bind((JsonObject)current.DeepClone());
+                if (SameTheme(current) && JsonNode.DeepEquals(Bound(candidate), Bound(prepared)))
+                {
+                    try { Write("library.json", candidate); }
+                    catch
+                    {
+                        if (windowApply is null && applyPlan is not null)
+                            try { await applyPlan(Summary(current), next); }
+                            catch (Exception error) { Console.Error.WriteLine("CoSkin 화면 복구 실패: " + error.Message); }
+                        throw;
+                    }
+                    committed = Summary(candidate);
+                }
+                else undo = Summary(current);
+            }
+            finally { gate.Release(); }
+
+            if (committed is null)
+            {
+                // Only a legacy plan showed the uncommitted summary; prepared windows show nothing yet.
+                if (windowApply is null && applyPlan is not null)
+                    try { await applyPlan(undo!, next); }
+                    catch (Exception error) { Console.Error.WriteLine("CoSkin 화면 복구 실패: " + error.Message); }
+                if (attempt < ApplyAttempts) continue;
+                throw ApplyConflict();
+            }
+            if (windowApply is not null)
+                try { await windowApply.Publish(committed); }
+                catch (Exception error) { DiagnosticLog.Record("apply-publish-deferred", error); }
+            return committed;
+        }
+    }
+    private static InvalidDataException ApplyConflict() => new("다른 창에서 테마 적용 상태를 바꿨습니다. 다시 적용해 주세요.");
+    // What a summary's documents depend on: every binding and the stored key of each bound theme.
+    private static JsonObject Bound(JsonObject state)
+    {
+        var bound = new JsonObject { ["enabled"] = state["enabled"]?.DeepClone() };
+        foreach (var binding in state["bindings"]!.AsObject())
+            bound[binding.Key] = new JsonObject
+            {
+                ["binding"] = binding.Value?.DeepClone(),
+                ["key"] = state["themes"]?[binding.Value?["id"]?.GetValue<string>() ?? ""]?["key"]?.DeepClone(),
+            };
+        return bound;
     }
     // Streams a stored revision into a package without holding its assets: each asset is
     // copied from the content-addressed store while its SHA-256 is checked, and the result
@@ -564,9 +689,9 @@ internal sealed partial class Library : IDisposable
     // first by ValidateStoredAssets (one asset in memory at a time, skipped for assets already
     // validated and unchanged); the hash check ties the copied bytes to what was validated.
     // Returns the written length. Throws on a corrupted asset; the caller discards the output.
-    private long WritePackage(JsonObject document, FileStream output)
+    private long WritePackage(JsonObject document, Stream output, bool limited)
     {
-        ValidateStoredAssets(document);
+        ValidateStoredAssets(document, limited);
         var assets = document["assets"]!.AsObject().Select(pair =>
         {
             var hash = pair.Value!.GetValue<string>();
@@ -579,7 +704,8 @@ internal sealed partial class Library : IDisposable
             return new PackageAsset(pair.Key, length, hash, () => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.SequentialScan));
         }).ToArray();
         Package.ExportTo(output, document["manifest"]!.AsObject(), document["theme"]!.AsObject(), assets);
-        output.Flush(flushToDisk: true);
+        if (output is FileStream file) file.Flush(flushToDisk: true);
+        else output.Flush();
         Package.Verify(output);
         return output.Length;
     }
@@ -696,7 +822,7 @@ internal sealed partial class Library : IDisposable
             await Task.Run(() =>
             {
                 using var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1024 * 1024);
-                WritePackage(document, output);
+                WritePackage(document, output, limited: true);
             });
             CheckDestination();
             File.Move(temporary, destination, true);
@@ -732,72 +858,82 @@ internal sealed partial class Library : IDisposable
         result["themeExportAvailable"] = PickThemeExportPath is not null;
         return result;
     }
-    private static JsonObject Document(ThemePackage p)
+    private static JsonObject Document(StagedPackage p)
     {
         var assets = new JsonObject();
-        foreach (var pair in p.Files.Where(p => p.Key.StartsWith("assets/", StringComparison.Ordinal) || p.Key.StartsWith("preview/", StringComparison.Ordinal)))
-            assets[pair.Key] = Package.Hash(pair.Value);
+        foreach (var entry in p.Media)
+            assets[entry.Path] = entry.Sha256;
         return new JsonObject { ["manifest"] = p.Manifest.DeepClone(), ["theme"] = p.Theme.DeepClone(), ["assets"] = assets };
     }
     // Applying or saving a theme re-checked every asset by reading and hashing
-    // all of it (hundreds of MB) while holding the library lock. A content-
-    // addressed file that was fully verified for the same file extension and has
-    // not been written since needs no second read. Serving the media still
-    // hashes it again through VerifiedAssetCache, which also tracks file identity.
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, ValidatedAsset> validatedAssets = new(StringComparer.Ordinal);
-    private readonly record struct ValidatedAsset(long Length, DateTime Written, string Mime);
-    private void ValidateStoredAssets(JsonObject document)
+    // all of it (hundreds of MB). A content-addressed file that was fully verified
+    // for the same file extension needs no second read while it is provably the
+    // same file: same path, and the same FileStamp (volume, file ID, length, write
+    // and change times). A restore, replacement, rename-over or storage move gives
+    // another path or stamp; a volume without file IDs is always read again.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, ValidatedAsset> validatedAssets = new(StringComparer.OrdinalIgnoreCase);
+    private sealed record ValidatedAsset(FileStamp Stamp, string Hash, string Mime);
+    /// <param name="limited">Takes a heavy-work slot for each asset read in full. Only for
+    /// callers outside the library lock (see <see cref="MediaLimits.EnterHeavyWork"/>).</param>
+    private void ValidateStoredAssets(JsonObject document, bool limited = false)
     {
         var assets = document["assets"]?.AsObject() ?? throw new InvalidDataException("자산 목록이 필요합니다.");
         long totalBytes = 0;
         foreach (var asset in assets)
         {
             var hash = asset.Value?.GetValue<string>() ?? throw new InvalidDataException("자산 해시가 필요합니다.");
-            var cacheKey = hash + "|" + Path.GetExtension(asset.Key).ToLowerInvariant();
-            if (ValidatedUnchanged(hash, cacheKey) is { } known)
+            var path = AssetPath(hash);
+            var cacheKey = Path.GetFullPath(path) + "|" + Path.GetExtension(asset.Key).ToLowerInvariant();
+            if (ValidatedUnchanged(path, hash, cacheKey) is { } known)
             {
-                totalBytes += known.Length;
+                totalBytes += known.Stamp.Length;
                 if (totalBytes > Package.MaxExpanded)
                     throw new InvalidDataException("테마 자산의 총 용량 제한을 초과했습니다.");
                 continue;
             }
-            var path = AssetPath(hash);
-            var written = File.GetLastWriteTimeUtc(path);
-            var bytes = ReadAsset(hash);
+            using var slot = limited ? MediaLimits.EnterHeavyWorkSync() : null;
+            using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.SequentialScan);
+            if (source.Length > MediaLimits.VideoBytes)
+                throw new InvalidDataException("미디어 파일 크기 제한을 초과했습니다.");
+            var stamp = FileStamp.Of(source);
+            var bytes = new byte[source.Length];
+            source.ReadExactly(bytes);
+            if (Package.Hash(bytes) != hash)
+                throw new InvalidDataException("내부 자산이 손상되었습니다.");
             var mime = ImageProbe.Mime(bytes);
             totalBytes += bytes.Length;
             if (bytes.LongLength > MediaLimits.Bytes(mime) || totalBytes > Package.MaxExpanded)
                 throw new InvalidDataException("테마 자산의 총 용량 제한을 초과했습니다.");
             ImageProbe.Validate(asset.Key, bytes);
             // Only remember the read if nothing wrote the file while it was being read.
-            if (File.GetLastWriteTimeUtc(path) == written)
-                validatedAssets[cacheKey] = new(bytes.LongLength, written, mime);
+            if (stamp is not null && stamp == FileStamp.Of(source))
+                validatedAssets[cacheKey] = new(stamp, hash, mime);
         }
     }
-    private ValidatedAsset? ValidatedUnchanged(string hash, string cacheKey)
+    private ValidatedAsset? ValidatedUnchanged(string path, string hash, string cacheKey)
     {
         if (!validatedAssets.TryGetValue(cacheKey, out var known)) return null;
         try
         {
-            var info = new FileInfo(AssetPath(hash));
-            if (info.Exists && info.Length == known.Length && info.LastWriteTimeUtc == known.Written &&
-                known.Length <= MediaLimits.Bytes(known.Mime))
+            if (known.Hash == hash && FileStamp.Of(path) == known.Stamp && known.Stamp.Length <= MediaLimits.Bytes(known.Mime))
                 return known;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { }
         validatedAssets.TryRemove(cacheKey, out _);
         return null;
     }
-    private string StoreAsset(byte[] bytes)
+    private string StoreAsset(byte[] bytes) => StoreAsset(new MemoryStream(bytes, writable: false), bytes.LongLength, Package.Hash(bytes), verify: false);
+    // Copies a content-addressed asset into the store through a temporary file. With verify,
+    // the copied bytes must match the expected length and SHA-256 (an extracted import entry).
+    private string StoreAsset(Stream source, long length, string hash, bool verify = true)
     {
-        var hash = Package.Hash(bytes);
         var directory = assetStorage.CurrentPath;
         Directory.CreateDirectory(directory);
         var destination = AssetPath(hash);
         if (File.Exists(destination))
         {
             using var existing = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (existing.Length != bytes.LongLength || Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(existing)).ToLowerInvariant() != hash)
+            if (existing.Length != length || Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(existing)).ToLowerInvariant() != hash)
                 throw new InvalidDataException("같은 자산 주소의 기존 파일이 손상되었습니다. 원본을 보존했습니다.");
             existing.Dispose();
             // A reused asset counts as new for cleanup's grace period: the edit
@@ -810,9 +946,22 @@ internal sealed partial class Library : IDisposable
             var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024))
                 {
-                    output.Write(bytes);
+                    source.Position = 0;
+                    using var digest = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+                    var buffer = new byte[256 * 1024];
+                    long count = 0;
+                    int n;
+                    while ((n = source.Read(buffer)) > 0)
+                    {
+                        if ((count += n) > length)
+                            throw new InvalidDataException("가져온 자산이 손상되었습니다.");
+                        if (verify) digest.AppendData(buffer, 0, n);
+                        output.Write(buffer, 0, n);
+                    }
+                    if (count != length || (verify && Convert.ToHexString(digest.GetHashAndReset()).ToLowerInvariant() != hash))
+                        throw new InvalidDataException("가져온 자산이 손상되었습니다.");
                     output.Flush(flushToDisk: true);
                 }
                 File.Move(temporary, destination, false);
@@ -820,18 +969,6 @@ internal sealed partial class Library : IDisposable
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
         return hash;
-    }
-    private byte[] ReadAsset(string hash)
-    {
-        if (!System.Text.RegularExpressions.Regex.IsMatch(hash, "^[a-f0-9]{64}$"))
-            throw new InvalidDataException("자산 해시 오류");
-        var path = AssetPath(hash);
-        if (new FileInfo(path).Length > MediaLimits.VideoBytes)
-            throw new InvalidDataException("미디어 파일 크기 제한을 초과했습니다.");
-        var bytes = File.ReadAllBytes(path);
-        if (Package.Hash(bytes) != hash)
-            throw new InvalidDataException("내부 자산이 손상되었습니다.");
-        return bytes;
     }
 }
 

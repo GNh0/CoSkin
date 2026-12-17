@@ -26,7 +26,11 @@ internal static class RendererReadinessTests
             await RendererReadiness.Wait((_, _) => Task.FromResult<JsonNode?>(JsonValue.Create("rejected")), TimeSpan.FromSeconds(1));
             check(false, "실패한 초기화 승인");
         }
-        catch (InvalidDataException) { check(true, "초기화 rejection을 준비 완료로 잘못 승인하지 않음"); }
+        catch (RendererInitializationException error)
+        {
+            check(CodexPageContract.IsRecoverableRendererFailure("app://-/index.html", error, sharedConnectionClosed: false),
+                "초기화 rejection을 준비 완료로 잘못 승인하지 않고 주 창도 창 단위 재시도로 처리");
+        }
         var timer = Stopwatch.StartNew();
         try
         {

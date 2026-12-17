@@ -61,7 +61,7 @@ internal static partial class Program
                 var reply = await instance.Send(launchRequest, deadline.Token);
                 if (reply["ok"]?.GetValue<bool>() != true)
                     throw new TrayActionException(reply["code"]?.GetValue<string>() ?? "startup");
-                Console.WriteLine(options.Command is LaunchCommand.CompatibilityHotfix or LaunchCommand.CompatibilityRollback ? reply.ToJsonString() : reply["deferred"]?.GetValue<bool>() == true ? "편집 상태를 보존했습니다. 가져온 테마는 목록에서 확인할 수 있습니다." : "기존 CoSkin 창으로 요청을 전달했습니다.");
+                Console.WriteLine(options.Command is LaunchCommand.CompatibilityHotfix or LaunchCommand.CompatibilityRollback ? reply.ToJsonString() : reply["queued"]?.GetValue<bool>() == true ? "Codex 메인 창이 준비되면 테마를 가져옵니다." : reply["deferred"]?.GetValue<bool>() == true ? "편집 상태를 보존했습니다. 가져온 테마는 목록에서 확인할 수 있습니다." : "기존 CoSkin 창으로 요청을 전달했습니다.");
                 return 0;
             }
             if (options.Command == LaunchCommand.Quit) return 0;
@@ -100,8 +100,8 @@ internal static partial class Program
                 try
                 {
                     var compacted = await library.Compact(DateTimeOffset.UtcNow);
-                    if (compacted.Revisions + compacted.Assets + compacted.PrunedBackups > 0)
-                        DiagnosticLog.Record("library-compaction", reason: $"revisions={compacted.Revisions} assets={compacted.Assets} bytes={compacted.Bytes} pruned={compacted.PrunedBackups}");
+                    if (compacted.Revisions + compacted.Assets + compacted.PrunedBackups + compacted.Restored > 0)
+                        DiagnosticLog.Record("library-compaction", reason: $"revisions={compacted.Revisions} assets={compacted.Assets} bytes={compacted.Bytes} pruned={compacted.PrunedBackups} restored={compacted.Restored}");
                 }
                 catch (Exception error) { DiagnosticLog.Record("library-compaction", error); }
             });
@@ -113,16 +113,15 @@ internal static partial class Program
             long nextRequest = 0;
             var sessionId = Guid.NewGuid().ToString("N");
             WindowSessions windows = null!;
+            var rendererRequests = new RendererRequestQueue();
             windows = new WindowSessions(library, compatibility, replies, rendererOwners, sessionId, bundle, (current, replyTarget, currentWindow, payload) =>
             {
-                var requestNumber = Interlocked.Increment(ref nextRequest);
-                // Called on the connection's receive loop. Parsing a multi-megabyte
-                // request or reading the library synchronously there stalls every
-                // CDP reply behind it, so the work starts on the pool.
-                var pending = Task.Run(() => Handle(current, library, payload, sessionId, windows.Snapshot,
+                // Called on the connection's receive loop, in arrival order. Parsing a
+                // multi-megabyte request or reading the library synchronously there
+                // stalls every CDP reply behind it, so the queue runs the work on the
+                // pool: bounded, and ordered per window for requests that change state.
+                rendererRequests.Enqueue(replyTarget, payload, () => Handle(current, library, payload, sessionId, windows.Snapshot,
                     replies, rendererOwners, replyTarget, currentWindow, stop.Token));
-                requests[requestNumber] = pending;
-                _ = pending.ContinueWith(completed => { requests.TryRemove(requestNumber, out _); }, TaskScheduler.Default);
             });
 #if COSKIN_INTEGRATION
             IntegrationWindows = windows.Snapshot;
@@ -149,6 +148,41 @@ internal static partial class Program
                 else number = await WindowsLauncher.Launch(store, false);
                 verifiedProcess = null; connectionSignal.Connected(number); connectionSignal.Wake();
             }
+            // .coskin imports that arrive before Codex can show the library wait here: retried
+            // until a main window takes them or CoSkin exits, holding no file in between, and
+            // tracked with the renderer requests so exit waits for a running one briefly.
+            var pendingImports = 0;
+            void DeferImport(JsonObject command)
+            {
+                if (Interlocked.Increment(ref pendingImports) > MaxPendingImports)
+                {
+                    Interlocked.Decrement(ref pendingImports);
+                    throw new InvalidDataException("가져오기 대기 중인 파일이 너무 많습니다. Codex 메인 창이 준비된 뒤 다시 열어 주세요.");
+                }
+                var import = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await RendererSelection.RetryUntilMainShell(token =>
+                        {
+                            // A port named on the command line belongs to a Codex that is gone while disconnected.
+                            if (windows.Snapshot().Length == 0) throw new TrayActionException("not-connected");
+                            return ExternalRequest(command, number, library, windows.Snapshot, token);
+                        }, error => DiagnosticLog.Record("import-waiting", error), ImportRetryDelay, stop.Token);
+                        DiagnosticLog.Record("import-completed");
+                    }
+                    catch (OperationCanceledException) { }
+                    catch (Exception error)
+                    {
+                        DiagnosticLog.Record("import-failure", error);
+                        Console.Error.WriteLine(Failure.Describe(error).Message);
+                    }
+                    finally { Interlocked.Decrement(ref pendingImports); }
+                });
+                var importNumber = Interlocked.Increment(ref nextRequest);
+                requests[importNumber] = import;
+                _ = import.ContinueWith(_ => requests.TryRemove(importNumber, out var _), TaskScheduler.Default);
+            }
             using var tray = new TrayController(library, await library.TrayState(), windows.Snapshot,
                 (renderer, request) => ExecuteRequest(renderer, library, request, windows.Snapshot), () => stop.Cancel(), LaunchOrAttach,
                 async renderer =>
@@ -170,8 +204,9 @@ internal static partial class Program
                     ["maxConnectedWindows"] = preferences.MaxConnectedWindows, ["maxPlayingWindows"] = preferences.MaxPlayingWindows,
                     ["playingWindows"] = playing, ["playbackLimitDeferred"] = playing > preferences.MaxPlayingWindows,
                     ["waitingWindows"] = Math.Max(0, windows.Discovered - connected), ["connectionLimitDeferred"] = connected > preferences.MaxConnectedWindows,
-                    ["compatibilityUpdates"] = compatibilityUpdates.Status };
-            }, () => { _ = Task.Run(async () => { await Task.Delay(250); stop.Cancel(); }); }, compatibility));
+                    ["compatibilityUpdates"] = compatibilityUpdates.Status,
+                    ["initializingWindows"] = windows.Initializing, ["pendingAttaches"] = windows.PendingAttaches, ["pendingRequests"] = rendererRequests.Pending };
+            }, () => { _ = Task.Run(async () => { await Task.Delay(250); stop.Cancel(); }); }, compatibility, DeferImport));
             var initialLaunch = await ResidentLaunch.Try(options.Command == LaunchCommand.Coupled, library.Preferences.Read(), async () => { await LaunchOrAttach(); return number; });
             if (initialLaunch.Port is int launchedPort)
             {
@@ -183,7 +218,17 @@ internal static partial class Program
                 Console.Error.WriteLine(launchError);
                 tray.ReportConnectionFailure(launchError);
             }
-            var initialImport = options.Command == LaunchCommand.Import;
+            // A file opened together with CoSkin waits for Codex like a forwarded one.
+            if (options.Command == LaunchCommand.Import)
+            {
+                // A wrong file fails now rather than after Codex starts.
+                try { ImportFile.Open(options.ImportPath!).Dispose(); DeferImport(launchRequest); }
+                catch (Exception error) when (error is not OutOfMemoryException)
+                {
+                    DiagnosticLog.Record("import-failure", error);
+                    Console.Error.WriteLine(Failure.Describe(error).Message);
+                }
+            }
             // Heartbeats run on their own timer and reach every window concurrently,
             // so neither the scan loop nor a stalled window delays them.
             var heartbeatPump = Task.Run(async () =>
@@ -268,25 +313,6 @@ internal static partial class Program
                             catch (Exception error) { DiagnosticLog.Record("store-maintenance", error); }
                         });
                     }
-                    if (initialImport && windows.Connections.Count > 0)
-                    {
-                        initialImport = false;
-                        // A large import must not hold up the next window pass; it is tracked
-                        // with the renderer requests so exit still waits for it briefly.
-                        var importPort = number;
-                        var import = Task.Run(async () =>
-                        {
-                            try { await ExternalRequest(launchRequest, importPort, library, windows.Snapshot, stop.Token); }
-                            catch (Exception error) when (error is not OperationCanceledException)
-                            {
-                                Console.Error.WriteLine(Failure.Describe(error).Message);
-                            }
-                            catch (OperationCanceledException) { }
-                        });
-                        var importNumber = Interlocked.Increment(ref nextRequest);
-                        requests[importNumber] = import;
-                        _ = import.ContinueWith(completed => { requests.TryRemove(importNumber, out _); }, TaskScheduler.Default);
-                    }
                 }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
                 catch (Exception ex) when (ex is InvalidDataException or TrayActionException)
@@ -337,7 +363,7 @@ internal static partial class Program
                 }
                 catch (Exception ex) { Console.Error.WriteLine("복원 확인 실패: " + ex.Message); }
             }));
-            try { await Task.WhenAll(requests.Values).WaitAsync(TimeSpan.FromSeconds(2)); }
+            try { await Task.WhenAll(requests.Values.Concat(rendererRequests.Running)).WaitAsync(TimeSpan.FromSeconds(2)); }
             catch (TimeoutException) { DiagnosticLog.Record("request-cleanup-pending"); }
             foreach (var cdp in windows.Snapshot()) await cdp.DisposeAsync();
             await rendererOwners.Clear();

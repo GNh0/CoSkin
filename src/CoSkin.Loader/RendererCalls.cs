@@ -54,6 +54,24 @@ internal sealed class RendererScript
         statements.Add(query.Expression);
         return this;
     }
+    /// <summary>The marker a failed <see cref="Guard"/> throws; the host restarts the window's setup.</summary>
+    internal const string DocumentChanged = "coskin-document-changed";
+    /// <summary>
+    /// Stops the script before any later statement runs unless the page is still
+    /// the document <paramref name="document"/> identifies. A setup step evaluated
+    /// after a navigation therefore has no effect on the new document.
+    /// </summary>
+    internal RendererScript Guard(string document)
+    {
+        statements.Add("if(window." + RendererGlobal.Document.Name + "!==" + Literal(JsonValue.Create(document)) + ")throw new Error(\"" + DocumentChanged + "\")");
+        return this;
+    }
+    /// <summary>Sets <paramref name="global"/> only when the page has no value yet and returns the value it keeps.</summary>
+    internal RendererScript Claim(RendererGlobal global, JsonNode? value)
+    {
+        statements.Add("(window." + global.Name + "??=" + Literal(value) + ")");
+        return this;
+    }
     /// <summary>Statements joined in order; the page returns the last statement's value.</summary>
     internal string Build()
     {
@@ -62,8 +80,22 @@ internal sealed class RendererScript
     }
     public override string ToString() => statements.Count == 0 ? "" : Build();
 
-    /// <summary>A JavaScript literal for a JSON value. The default encoder escapes HTML-significant and non-ASCII characters.</summary>
-    internal static string Literal(JsonNode? value) => value?.ToJsonString() ?? "null";
+    /// <summary>A JavaScript expression equal to <c>JSON.parse</c> of a JSON value. The default
+    /// encoder escapes HTML-significant and non-ASCII characters. JSON text is a valid object
+    /// literal with one exception: a literal <c>"__proto__"</c> key sets the prototype instead
+    /// of a property. Values with such a key are passed through <c>JSON.parse</c>, which keeps
+    /// it as an own property; every other value stays a plain literal.</summary>
+    internal static string Literal(JsonNode? value)
+    {
+        var json = value?.ToJsonString() ?? "null";
+        return HasProtoKey(value) ? "JSON.parse(" + JsonValue.Create(json).ToJsonString() + ")" : json;
+    }
+    private static bool HasProtoKey(JsonNode? node) => node switch
+    {
+        JsonObject value => value.Any(property => property.Key == "__proto__" || HasProtoKey(property.Value)),
+        JsonArray items => items.Any(HasProtoKey),
+        _ => false,
+    };
 
     internal static string Expression(RendererInvocation call)
     {
@@ -116,6 +148,9 @@ internal static class RendererCalls
     /// <summary>Evaluates the renderer bundle itself. It installs the page functions and starts the controller.</summary>
     internal static Task<JsonNode?> InjectBundle(this Cdp window, string bundle, TimeSpan timeout) =>
         window.Evaluate(bundle, timeout);
+    /// <summary>The bundle, evaluated only while the page is still <paramref name="document"/>.</summary>
+    internal static Task<JsonNode?> InjectBundle(this Cdp window, string bundle, string document, TimeSpan timeout) =>
+        window.Evaluate(new RendererScript().Guard(document).Build() + ";\n" + bundle, timeout);
     /// <summary>True only for a JSON <c>true</c>; null, undefined and other values are false.</summary>
     internal static bool IsTrue(JsonNode? value) => value is JsonValue json && json.TryGetValue<bool>(out var flag) && flag;
     /// <summary>False only for a JSON <c>false</c>.</summary>

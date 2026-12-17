@@ -118,7 +118,8 @@ internal sealed class TrayController : IDisposable
         if (command.Action == TrayAction.Exit)
         {
             DiagnosticLog.Record("stop-requested", reason: "user-tray-exit");
-            await Program.PersistDraftsForExit(participants);
+            // Unsaved edits that could not be stored keep CoSkin running unless the user discards them.
+            if (!await Program.PersistDraftsForExit(participants, library.Locale)) return;
             stop();
             return;
         }

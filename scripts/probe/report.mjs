@@ -7,6 +7,7 @@ import { documentFromSnapshot } from "./snapshot-dom.mjs";
 import {
   appProfiles,
   parseAppVersion,
+  profileVerified,
   selectAppProfile,
 } from "../../src/renderer/app-profiles.js";
 import { Locator, stepSelector } from "../../src/renderer/locator.js";
@@ -51,25 +52,30 @@ export function healthRequest() {
 
 /**
  * Per renderer window: app version (from compatibility diagnostics), the
- * locator report if the renderer has one, and where its DOM probe is (an
- * inline object from older hosts, or a file the host wrote).
+ * locator report if the renderer has one, and where its DOM probe is. Current
+ * hosts write both reports to files and reply with a summary, the file path
+ * and a window key (CDP target or renderer id); older hosts sent the
+ * compatibility report and the probe inline.
  */
 export function windowsFromHealth(health) {
   const windows = new Map();
-  const entry = (id) => {
+  const entry = (item) => {
+    const id = item.window ?? item.rendererId ?? "?";
     if (!windows.has(id)) windows.set(id, { rendererId: id });
     return windows.get(id);
   };
   for (const item of health?.compatibilityDiagnostics || []) {
-    const window = entry(item.rendererId ?? "?");
+    const window = entry(item);
     const compatibility = item.compatibility || {};
-    window.appVersion = compatibility.policy?.appVersion ?? null;
+    window.appVersion = compatibility.policy?.appVersion ?? item.summary?.appVersion ?? null;
     window.locator = compatibility.locator ?? null;
     window.policy = compatibility.policy ?? null;
+    if (item.summary) window.compatibilitySummary = item.summary;
+    if (item.path) window.compatibilityPath = item.path;
     if (item.error) window.compatibilityError = item.error;
   }
   for (const item of health?.domProbe || []) {
-    const window = entry(item.rendererId ?? "?");
+    const window = entry(item);
     if (item.path) window.probePath = item.path;
     if (item.probe) window.probe = item.probe;
     if (item.error) window.probeError = item.error;
@@ -199,7 +205,8 @@ export function suggestFor(spec, vocabulary) {
 export function buildReport(fixture, { appId = APP_ID, appVersion = fixture.version, registry = appProfiles } = {}) {
   const document = documentFromSnapshot(fixture);
   const { profile, reason } = selectAppProfile(appId, appVersion, registry);
-  const locator = new Locator(document, profile, { heuristics: heuristicsFor(profile) });
+  // Unverified (newer) Codex: the report shows what the renderer would really use.
+  const locator = new Locator(document, profile, { heuristics: heuristicsFor(profile), verified: profileVerified(reason) });
   const report = {
     app: appId,
     appVersion,

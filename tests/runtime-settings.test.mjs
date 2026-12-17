@@ -371,3 +371,24 @@ test("explicit greeting visibility is saved only when changed and applied to the
   assert.equal(writes[1].hideStartGreeting, true);
   assert.equal(received.at(-1).hideStartGreeting, true);
 });
+test("exit is confirmed only after the edits are stored as a draft", async () => {
+  const controller = Object.create(Controller.prototype);
+  const notices = [];
+  let stored = false,
+    scheduled = 0;
+  controller.panel = {
+    dirty: true,
+    doc: {},
+    scheduleDraft() {
+      scheduled++;
+    },
+    stopDraft: async () => stored,
+    notify: (message) => notices.push(message),
+  };
+  assert.equal(await controller.persistDraftForExit(), false);
+  assert.equal(scheduled, 1);
+  assert.equal(notices.length, 1, "the editor says why CoSkin did not exit");
+  stored = true;
+  assert.equal(await controller.persistDraftForExit(), true);
+  assert.equal(notices.length, 1);
+});

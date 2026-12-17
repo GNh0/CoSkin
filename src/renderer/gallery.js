@@ -4,6 +4,7 @@ import { draftRecovery } from "./draft-recovery.js";
 import { rememberDetailList } from "./detail-navigation.js";
 import { h, busyImage, icon } from "./components.js";
 import { mountPreview } from "./previews.js";
+import { internalClick } from "./trusted-input.js";
 import { mediaBadge } from "./theme-media-info.js";
 import { appearanceText } from "./appearance-messages.js";
 import { themeMetadata } from "./theme-metadata.js";
@@ -111,7 +112,7 @@ export function galleryPage(panel, section) {
       ]),
       h("div", { class: "row" }, [
         create,
-        panel.button(t("import"), () => importer.click()),
+        panel.button(t("import"), () => internalClick(importer)),
         importer,
         ...(panel.c.summary.backgroundExportAvailable
           ? [

@@ -84,12 +84,13 @@ internal sealed partial class RendererMethod
     internal static readonly RendererMethod DomProbe = new("domProbe", RendererMethodTarget.Controller, ["domProbe"], [], true, false);
     internal static readonly RendererMethod LocatorHealth = new("locatorHealth", RendererMethodTarget.Controller, ["locatorHealth"], [], true, false);
     internal static readonly RendererMethod GuestBridgeSource = new("guestBridgeSource", RendererMethodTarget.Controller, ["guestBridgeSource"], [], true, false);
+    internal static readonly RendererMethod ConfirmHost = new("confirmHost", RendererMethodTarget.Controller, ["confirmHost"], [], true, false);
     internal static readonly RendererMethod Dispose = new("dispose", RendererMethodTarget.Controller, ["dispose"], [], false, false);
     internal static readonly RendererMethod Validate = new("validate", RendererMethodTarget.Page, ["__coskinValidate"], [RendererArgKind.Object], false, false);
     internal static readonly RendererMethod ValidateCompatibility = new("validateCompatibility", RendererMethodTarget.Page, ["__coskinValidateCompatibility"], [RendererArgKind.NullableObject], false, true);
     internal static readonly RendererMethod Decode = new("decode", RendererMethodTarget.Page, ["__coskinDecode"], [RendererArgKind.Object, RendererArgKind.String], false, false);
     internal static readonly RendererMethod DecodeURL = new("decodeURL", RendererMethodTarget.Page, ["__coskinDecodeURL"], [RendererArgKind.Object], false, false);
-    internal static IReadOnlyList<RendererMethod> All { get; } = [Heartbeat, ConnectionProtected, TryReleaseConnection, PauseMotion, Suspend, ReceiveMediaBackend, ReceiveCompatibility, ReceiveSummary, ReceiveRuntimeSettings, Prepare, RefreshDecorations, OpenLibrary, OpenSettings, BackgroundViewToggle, BeginExternalUpdate, EndExternalUpdate, PersistDraftForExit, CompatibilityDiagnostics, PreviewDiagnostics, DomProbe, LocatorHealth, GuestBridgeSource, Dispose, Validate, ValidateCompatibility, Decode, DecodeURL];
+    internal static IReadOnlyList<RendererMethod> All { get; } = [Heartbeat, ConnectionProtected, TryReleaseConnection, PauseMotion, Suspend, ReceiveMediaBackend, ReceiveCompatibility, ReceiveSummary, ReceiveRuntimeSettings, Prepare, RefreshDecorations, OpenLibrary, OpenSettings, BackgroundViewToggle, BeginExternalUpdate, EndExternalUpdate, PersistDraftForExit, CompatibilityDiagnostics, PreviewDiagnostics, DomProbe, LocatorHealth, GuestBridgeSource, ConfirmHost, Dispose, Validate, ValidateCompatibility, Decode, DecodeURL];
 }
 
 /// <summary>A value the host sets on the page's window object.</summary>
@@ -106,6 +107,7 @@ internal sealed class RendererGlobal
     internal static readonly RendererGlobal CompatibilityHotfix = new("__coskinCompatibilityHotfix");
     internal static readonly RendererGlobal RequestEpoch = new("__coskinRequestEpoch");
     internal static readonly RendererGlobal MediaBackend = new("__coskinMediaBackend");
+    internal static readonly RendererGlobal Document = new("__coskinDocument");
 }
 
 /// <summary>A field the host may overwrite on a live controller.</summary>
@@ -125,23 +127,24 @@ internal sealed class RendererQuery
     internal string Expression { get; }
     public override string ToString() => Name;
     internal static readonly RendererQuery Present = new("present", "Boolean(window.__coskin)");
-    internal static readonly RendererQuery Probe = new("probe", "(()=>{const c=window.__coskin;if(!c)return false;Promise.resolve(c.heartbeat?.()).catch(()=>{});return c.requestEpoch??null})()");
+    internal static readonly RendererQuery Probe = new("probe", "(()=>{const c=window.__coskin,r=window.__coskinReadyState??null;if(c)Promise.resolve(c.heartbeat?.()).catch(()=>{});let p=false;try{p=!!(c&&r==='fulfilled'&&c.connectionProtected?.())}catch{}return {document:window.__coskinDocument??null,controller:!!c,epoch:c?.requestEpoch??null,ready:r,protected:p}})()");
     internal static readonly RendererQuery ReadyState = new("readyState", "window.__coskinReadyState || 'pending'");
     internal static readonly RendererQuery AppLanguage = new("appLanguage", "document.documentElement.lang || navigator.language");
     internal static readonly RendererQuery WindowGeometry = new("windowGeometry", "({x:screenX,y:screenY,width:outerWidth,height:outerHeight})");
     internal static readonly RendererQuery DirectMediaAvailable = new("directMediaAvailable", "window.__coskinDirectMediaAvailable === true");
-    internal static readonly RendererQuery MainShellState = new("mainShellState", "({ready:Boolean(window.__coskin && (typeof window.__coskin.canHostLibrary === 'function' ? window.__coskin.canHostLibrary() : document.querySelector('nav[data-app-navigation-rail=\"true\"]'))),focused:document.hasFocus()})");
+    internal static readonly RendererQuery MainShellState = new("mainShellState", "({ready:Boolean(window.__coskin && window.__coskinReadyState === 'fulfilled' && (typeof window.__coskin.canHostLibrary === 'function' ? window.__coskin.canHostLibrary() : document.querySelector('nav[data-app-navigation-rail=\"true\"]'))),focused:document.hasFocus()})");
     internal static readonly RendererQuery TrayEditing = new("trayEditing", "Boolean(window.__coskin?.panel?.dirty || window.__coskin?.panel?.editing || window.__coskin?.panel?.busy || window.__coskin?.panel?.session?.previewing)");
     internal static readonly RendererQuery TrayBusyNotice = new("trayBusyNotice", "window.__coskin?.panel?.notify(window.__coskin?.trayBusyMessage())");
     internal static readonly RendererQuery UpdateEditing = new("updateEditing", "!window.__coskin || Boolean(window.__coskin.panel?.dirty || window.__coskin.panel?.editing || (window.__coskin.panel?.busy && !window.__coskin.panel?.updateRequesting) || window.__coskin.panel?.runtimeSettingsDraft || window.__coskin.panel?.session?.previewing)");
     internal static readonly RendererQuery IntegrationReload = new("integrationReload", "(setTimeout(()=>location.reload(),50),true)");
-    internal static readonly RendererQuery IntegrationState = new("integrationState", "({injected:!!window.__coskin,hostVersion:window.__coskinHostVersion??null,engine:window.__coskinEngineVersion??null,session:!!window.__coskinSessionId,hotfix:window.__coskinCompatibilityHotfix?.id??null,backend:window.__coskinMediaBackend??null,epoch:window.__coskin?.requestEpoch??null,rootDecoration:!!document.querySelector('#root > [data-coskin-decoration]'),videos:document.querySelectorAll('[data-coskin-decoration] video').length,decorations:window.__coskin?.decorations?.size??null,failures:[...(window.__coskin?.assetFailures?.entries?.()??[])].map(([h,f])=>h.slice(0,8)+':'+String(f?.error?.message??f?.message??'').slice(0,80)),suspended:window.__coskin?.suspended??null,motionPaused:window.__coskin?.nativeMotionPaused??null,hostSilent:window.__coskin?.hostSilent??null})");
+    internal static readonly RendererQuery IntegrationState = new("integrationState", "({injected:!!window.__coskin,ready:window.__coskinReadyState??null,document:window.__coskinDocument??null,hostVersion:window.__coskinHostVersion??null,engine:window.__coskinEngineVersion??null,session:!!window.__coskinSessionId,hotfix:window.__coskinCompatibilityHotfix?.id??null,backend:window.__coskinMediaBackend??null,epoch:window.__coskin?.requestEpoch??null,rootDecoration:!!document.querySelector('#root > [data-coskin-decoration]'),videos:document.querySelectorAll('[data-coskin-decoration] video').length,decorations:window.__coskin?.decorations?.size??null,failures:[...(window.__coskin?.assetFailures?.entries?.()??[])].map(([h,f])=>h.slice(0,8)+':'+String(f?.error?.message??f?.message??'').slice(0,80)),suspended:window.__coskin?.suspended??null,motionPaused:window.__coskin?.nativeMotionPaused??null,hostSilent:window.__coskin?.hostSilent??null})");
 }
 
 internal static class RendererRequests
 {
     internal static readonly FrozenDictionary<string, string> Operations = new Dictionary<string, string>(StringComparer.Ordinal)
     {
+        ["ping"] = "read",
         ["list"] = "read",
         ["read"] = "read",
         ["read-snapshot"] = "read",

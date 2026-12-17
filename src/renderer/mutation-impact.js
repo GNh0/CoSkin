@@ -81,6 +81,22 @@ const insideContent = (record, content) => {
   return !!element?.closest(content);
 };
 
+// Accessible names change often (tooltips, toggles); they matter only on the
+// elements a profile step compares them on.
+const nameAttributes = new Set(["aria-label", "title"]);
+/**
+ * @param {MutationRecord} record
+ * @param {CompatibilityProfile} profile
+ */
+const attributeNeedsDiscovery = (record, profile) => {
+  const target = /** @type {Element} */ (record.target);
+  const name = /** @type {string} */ (record.attributeName);
+  if (name === "class") return !target.closest(paintBoundarySelector);
+  if (nameAttributes.has(name))
+    return !!profile.nameScope && !!target.matches?.(profile.nameScope);
+  return true;
+};
+
 /**
  * @param {readonly MutationRecord[]} records
  * @param {CompatibilityProfile} [profile]
@@ -114,9 +130,7 @@ export function mutationNeedsDiscovery(
       !owned(record.target) &&
       (record.type === "characterData"
         ? greetingMutationNeedsDiscovery(record)
-        : (record.type === "attributes" &&
-            (record.attributeName !== "class" ||
-              !(/** @type {Element} */ (record.target)).closest(paintBoundarySelector))) ||
+        : (record.type === "attributes" && attributeNeedsDiscovery(record, profile)) ||
           greetingMutationNeedsDiscovery(record) ||
           shellPaintMutationNeedsDiscovery(record, paintOf(profile)) ||
           featurePageMutationNeedsDiscovery(record) ||
@@ -149,11 +163,17 @@ const observedAttributes = [
   "aria-describedby",
   "role",
 ];
-/** @param {CompatibilityProfile} [profile] */
+/**
+ * Observer options for discovery: the attribute filter covers the generic
+ * state attributes, the paint vocabulary and every attribute the compiled
+ * profile and hotfix match on (markers, guards, names, ids, contexts).
+ * @param {CompatibilityProfile} [profile]
+ */
 export function discoveryMutationOptions(profile = defaultCompatibility) {
   const attributes = new Set([
     ...observedAttributes,
     ...paintOf(profile).observedAttributes,
+    ...(profile.observedAttributes || []),
   ]);
   for (const selector of [
     ...profile.anchors,

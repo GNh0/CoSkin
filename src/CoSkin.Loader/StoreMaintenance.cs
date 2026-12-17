@@ -66,9 +66,18 @@ internal static class StoreMaintenance
 
     private static IEnumerable<string> Enumerate(string root)
     {
-        if (!Directory.Exists(root) || new DirectoryInfo(root).Attributes.HasFlag(FileAttributes.ReparsePoint)) return [];
-        try { return Directory.GetDirectories(root); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return []; }
+        if (!Directory.Exists(root)) return [];
+        // A link anywhere on the path (the store folder included) would send the deletes elsewhere.
+        try
+        {
+            AtomicFile.RejectLinks(root, "link");
+            return Directory.GetDirectories(root);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            DiagnosticLog.Record("store-maintenance", error, reason: "root");
+            return [];
+        }
     }
 
     private static bool Delete(string directory)

@@ -23,7 +23,7 @@ Animated backgrounds, matching icons and sidebar rows, and readable conversation
 
 CoSkin can wait in the tray before Codex starts. Use the **CoSkin** desktop shortcut to run it independently, or **Codex + CoSkin** in the Start menu to launch both. No development tools are required.
 
-Run both apps with the same Windows privilege level on **Windows x64**. CoSkin checks the original application's signature and connection capabilities. The current source is **CoSkin 0.1.20**. Capture versions are recorded in [media notes](docs/media/current/README.md); verified environments are listed in the [support matrix](docs/support-matrix.md). App UI marker fixes can use [independent compatibility hotfixes](docs/app-compatibility.md).
+Run both apps with the same Windows privilege level on **Windows x64**. CoSkin checks the original application's signature and connection capabilities. The current source is **CoSkin 0.1.21**. Capture versions are recorded in [media notes](docs/media/current/README.md); verified environments are listed in the [support matrix](docs/support-matrix.md). App UI marker fixes can use [independent compatibility hotfixes](docs/app-compatibility.md).
 
 ## What can you customize?
 

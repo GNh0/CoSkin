@@ -4,10 +4,14 @@ import { MEDIA_LIMITS, isVideoMime } from "../core/media-limits.js";
 import { decodeMedia, decodeVideoURL, disposeMedia } from "./media.js";
 /** @typedef {import("./file-transfer.js").HostRequester} HostRequester */
 /**
+ * A requester that may remember that its window's media proxy is unavailable.
+ * @typedef {HostRequester & { proxyUnavailable?: boolean }} MediaRequester
+ */
+/**
  * A host `asset-open` reply: a short-lived loopback (or proxied https) media URL.
  * @typedef {{
  *   available?: boolean, token: string, url: string, mime: string, length: number,
- *   proxyUrl?: string, proxied?: boolean,
+ *   proxyUrl?: string, proxied?: boolean, proxyUnavailable?: boolean,
  *   verificationCacheHit?: boolean, verificationMs?: number, verificationBytes?: number,
  * }} AssetSource
  */
@@ -50,7 +54,7 @@ export function proxiedVideoURL(source) {
 
 // The URL is a short-lived capability on CoSkin's own loopback server.
 /**
- * @param {HostRequester} controller
+ * @param {MediaRequester} controller
  * @param {string} hash
  * @param {AbortSignal | undefined} signal
  * @param {Record<string, unknown> | null | undefined} diagnostics filled with how the source was opened
@@ -70,6 +74,12 @@ export async function openAssetSource(controller, hash, signal, diagnostics, { v
     if (diagnostics) Object.assign(diagnostics, { source: "blob", fallbackReason: "csp" });
     return null;
   }
+  // The host reported that this window's media proxy is off (its debugger could
+  // not intercept requests): use the transfer path without asking again.
+  if (constrained && controller.proxyUnavailable === true) {
+    if (diagnostics) Object.assign(diagnostics, { source: "blob", fallbackReason: "proxy-unavailable" });
+    return null;
+  }
   /** @type {AssetSource | undefined} */
   let source;
   try {
@@ -87,8 +97,10 @@ export async function openAssetSource(controller, hash, signal, diagnostics, { v
     if (constrained) {
       const proxied = proxiedVideoURL(source);
       if (!proxied) {
+        const unavailable = source.proxyUnavailable === true;
+        if (unavailable) controller.proxyUnavailable = true;
         await releaseAssetSource(controller, source);
-        if (diagnostics) Object.assign(diagnostics, { source: "blob", fallbackReason: "csp" });
+        if (diagnostics) Object.assign(diagnostics, { source: "blob", fallbackReason: unavailable ? "proxy-unavailable" : "csp" });
         return null;
       }
       source = { ...source, url: proxied, proxied: true };

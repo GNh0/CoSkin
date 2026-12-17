@@ -2,6 +2,7 @@
 import { h } from "./components.js";
 import { t } from "./messages.js";
 import { uploadFile } from "./file-transfer.js";
+import { internalClick } from "./trusted-input.js";
 
 /** @typedef {import("./panel.js").Panel} Panel */
 /** @param {Panel} panel */
@@ -22,7 +23,7 @@ export function customEffectLibrary(panel) {
     panel.c.summary = await panel.c.request("list");
   });
   root.append(
-    panel.button(t("control.importEffect"), () => file.click()),
+    panel.button(t("control.importEffect"), () => internalClick(file)),
     file,
   );
   if (panel.effectConflict) {

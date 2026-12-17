@@ -261,6 +261,23 @@ export async function decodeMedia(data, mime, poster = null, options = {}) {
     frames: [{ image, delay: 0 }],
   };
 }
+/**
+ * Pixel size of what a canvas draw reads: a video's current frame, a (possibly
+ * downscaled) poster bitmap, or the media's own size when the source has none.
+ * @param {CanvasImageSource} source
+ * @param {{ width: number, height: number }} media
+ * @returns {[number, number]}
+ */
+export function sourceSize(source, media) {
+  const value = /** @type {{ videoWidth?: number, videoHeight?: number, width?: unknown, height?: unknown }} */ (source);
+  /** @param {unknown} n */
+  const usable = (n) => typeof n === "number" && Number.isFinite(n) && n > 0;
+  if (usable(value.videoWidth) && usable(value.videoHeight))
+    return [/** @type {number} */ (value.videoWidth), /** @type {number} */ (value.videoHeight)];
+  if (usable(value.width) && usable(value.height))
+    return [/** @type {number} */ (value.width), /** @type {number} */ (value.height)];
+  return [Math.max(1, media.width), Math.max(1, media.height)];
+}
 /** @type {Set<MediaPlayer>} */
 const activePlayers = new Set();
 /** @type {Set<MediaPlayer>} */
@@ -416,7 +433,10 @@ export class MediaPlayer {
         y = offset(ch, height, this.position.y);
       const pattern = context.createPattern?.(source, "repeat");
       if (pattern?.setTransform && typeof globalThis.DOMMatrix === "function") {
-        pattern.setTransform(new globalThis.DOMMatrix([width / m.width, 0, 0, height / m.height, x, y]));
+        // The pattern repeats the source at its own pixel size: a downscaled
+        // video poster is smaller than the video, so scale from what is drawn.
+        const [sourceWidth, sourceHeight] = sourceSize(source, m);
+        pattern.setTransform(new globalThis.DOMMatrix([width / sourceWidth, 0, 0, height / sourceHeight, x, y]));
         context.fillStyle = pattern;
         context.fillRect(0, 0, cw, ch);
         return;

@@ -23,33 +23,84 @@ internal sealed class TransferStore : IDisposable
     {
         this.time = time ?? TimeProvider.System;
         var full = Path.GetFullPath(parent);
-        root = Path.Combine(full, "transfers-" + Guid.NewGuid().ToString("N"));
+        // Transfers live in a folder of CoSkin's own inside the shared temp folder.
+        // Each instance holds a claim file beside its folder while it runs; see SweepAbandoned.
+        root = Path.Combine(full, OwnedFolder, "transfers-" + Guid.NewGuid().ToString("N"));
         SweepAbandoned(full, this.time.GetUtcNow().UtcDateTime);
+        Directory.CreateDirectory(Path.GetDirectoryName(root)!);
+        claim = new FileStream(root + ClaimSuffix, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
         Directory.CreateDirectory(root);
     }
 
-    /// <summary>Removes transfer folders left by instances that ended without disposing.
-    /// Live instances keep their files open, so a folder still in use fails to delete and stays.</summary>
+    internal const string OwnedFolder = "CoSkin.Transfers";
+    internal const string ClaimSuffix = ".lock";
+    private readonly FileStream claim;
+    private static readonly System.Text.RegularExpressions.Regex LegacyFile = new("^[0-9a-f]{32}(\\.scratch)?$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Removes transfer folders left by instances that ended without disposing.
+    /// In CoSkin's own folder an instance folder goes only when its claim file is
+    /// there and no running instance holds it. A "transfers-*" folder an older
+    /// CoSkin left directly in the shared temp folder goes only when it is a day
+    /// old and holds nothing but files named the way CoSkin named them, none of
+    /// them open; anything else of that name belongs to someone else and stays.
+    /// </summary>
     internal static int SweepAbandoned(string parent, DateTime nowUtc)
     {
         var removed = 0;
-        string[] candidates;
-        try { candidates = Directory.GetDirectories(parent, "transfers-*"); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return 0; }
-        foreach (var directory in candidates)
-        {
+        var owned = Path.Combine(parent, OwnedFolder);
+        foreach (var directory in Candidates(owned))
             try
             {
-                var name = Path.GetFileName(directory);
-                if (name.Length != "transfers-".Length + 32 || !Guid.TryParseExact(name["transfers-".Length..], "N", out _)) continue;
-                var info = new DirectoryInfo(directory);
-                if (info.Attributes.HasFlag(FileAttributes.ReparsePoint) || nowUtc - info.LastWriteTimeUtc < TimeSpan.FromDays(1)) continue;
-                info.Delete(recursive: true);
+                var claimPath = directory.FullName + ClaimSuffix;
+                if (!File.Exists(claimPath))
+                {
+                    // Never claimed: treat it like a folder an older CoSkin left.
+                    if (SweepLegacy(directory, nowUtc)) removed++;
+                    continue;
+                }
+                FileStream held;
+                try { held = new FileStream(claimPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None); }
+                catch (IOException) { continue; } // A running instance holds it.
+                using (held) directory.Delete(recursive: true);
+                File.Delete(claimPath);
                 removed++;
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { DiagnosticLog.Record("transfer-cleanup", error); }
+        foreach (var directory in Candidates(parent))
+            try { if (SweepLegacy(directory, nowUtc)) removed++; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { DiagnosticLog.Record("transfer-cleanup", error); }
         return removed;
+    }
+
+    private static IEnumerable<DirectoryInfo> Candidates(string parent)
+    {
+        string[] candidates;
+        try
+        {
+            if (!Directory.Exists(parent)) return [];
+            AtomicFile.RejectLinks(parent, "link");
+            candidates = Directory.GetDirectories(parent, "transfers-*");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { return []; }
+        return candidates.Select(path => new DirectoryInfo(path)).Where(info =>
+            info.Name.Length == "transfers-".Length + 32 && Guid.TryParseExact(info.Name["transfers-".Length..], "N", out _) &&
+            !info.Attributes.HasFlag(FileAttributes.ReparsePoint));
+    }
+
+    private static bool SweepLegacy(DirectoryInfo directory, DateTime nowUtc)
+    {
+        if (nowUtc - directory.LastWriteTimeUtc < TimeSpan.FromDays(1)) return false;
+        if (directory.EnumerateDirectories().Any()) return false;
+        var files = directory.GetFiles();
+        if (files.Any(file => !LegacyFile.IsMatch(file.Name) || file.Attributes.HasFlag(FileAttributes.ReparsePoint))) return false;
+        // A file still open belongs to a live instance: leave the whole folder.
+        foreach (var file in files)
+            try { using (new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.None)) { } }
+            catch (IOException) { return false; }
+        foreach (var file in files) file.Delete();
+        directory.Delete(recursive: false);
+        return true;
     }
 
     internal string Begin(long length, int chunkBytes = ChunkBytes, string? owner = null)
@@ -60,7 +111,7 @@ internal sealed class TransferStore : IDisposable
             Expire();
             if (owner is not null && canceledOwners.ContainsKey(owner))
                 throw new InvalidDataException("이 창의 전송 요청은 취소되었습니다.");
-            if (length < 1 || length > ProtocolLimits.TransferBytes || uploads.Count >= 8 || reserved + length > BudgetBytes || chunkBytes is not (ChunkBytes or LargeChunkBytes))
+            if (length < 1 || length > ProtocolLimits.TransferBytes || uploads.Count + writing >= MaxTransfers || reserved + length > BudgetBytes || chunkBytes is not (ChunkBytes or LargeChunkBytes))
                 throw new InvalidDataException("전송 크기 또는 동시 전송 제한을 초과했습니다.");
             var token = Guid.NewGuid().ToString("N");
             var path = Path.Combine(root, token);
@@ -108,7 +159,8 @@ internal sealed class TransferStore : IDisposable
     }
 
     /// <summary>Like <see cref="Consume"/>, but hands over the completed file as a read-only
-    /// stream instead of a whole-file array. The file is deleted when the stream closes.</summary>
+    /// stream instead of a whole-file array. The file is deleted when the stream closes, and
+    /// only then is its budget returned: the file keeps occupying the disk until that point.</summary>
     internal FileStream ConsumeStream(string token, long maxBytes = Package.MaxPackage)
     {
         lock (sync)
@@ -123,16 +175,46 @@ internal sealed class TransferStore : IDisposable
                 throw new InvalidDataException("전송이 아직 완료되지 않았습니다.");
             upload.Stream.Flush();
             upload.Stream.Dispose();
+            ConsumedStream consumed;
             try
             {
-                return new FileStream(upload.Path, FileMode.Open, FileAccess.Read, FileShare.Delete, 64 * 1024, FileOptions.DeleteOnClose | FileOptions.SequentialScan);
+                consumed = new ConsumedStream(upload.Path, () => Release(upload.Length));
             }
             catch { Remove(token, upload); throw; }
-            finally
-            {
-                // The open handle owns the file now; only the slot and reservation are released.
-                if (uploads.Remove(token)) reserved -= upload.Length;
-            }
+            // The open handle owns the file and the reservation now; only the slot is freed.
+            uploads.Remove(token);
+            return consumed;
+        }
+    }
+
+    /// <summary>This store's own folder (transfers and scratch files).</summary>
+    internal string Folder => root;
+
+    /// <summary>Bytes currently reserved against the transfer budget.</summary>
+    internal long ReservedBytes
+    {
+        get { lock (sync) return reserved; }
+    }
+
+    private void Release(long bytes)
+    {
+        lock (sync) reserved -= bytes;
+    }
+
+    // Returns its reservation once, when the read handle (and so the file) is closed.
+    private sealed class ConsumedStream(string path, Action release)
+        : FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Delete, 64 * 1024, FileOptions.DeleteOnClose | FileOptions.SequentialScan)
+    {
+        private int released;
+        protected override void Dispose(bool disposing)
+        {
+            try { base.Dispose(disposing); }
+            finally { if (Interlocked.Exchange(ref released, 1) == 0) release(); }
+        }
+        public override async ValueTask DisposeAsync()
+        {
+            try { await base.DisposeAsync(); }
+            finally { if (Interlocked.Exchange(ref released, 1) == 0) release(); }
         }
     }
 
@@ -145,8 +227,10 @@ internal sealed class TransferStore : IDisposable
 
     /// <summary>Stages content produced by <paramref name="write"/> straight into the transfer
     /// file, for output whose length is only known once written (an exported package).
-    /// The limits of <see cref="Begin"/> apply to the written length.</summary>
-    internal string StageWritten(Action<FileStream> write, int chunkBytes = ChunkBytes, string? owner = null)
+    /// The limits of <see cref="Begin"/> apply while writing: a slot is taken first, and the
+    /// budget is reserved ahead of every write, so an over-limit output fails before it
+    /// reaches the disk rather than after.</summary>
+    internal string StageWritten(Action<Stream> write, int chunkBytes = ChunkBytes, string? owner = null)
     {
         owner = NormalizeOwner(owner);
         if (chunkBytes is not (ChunkBytes or LargeChunkBytes))
@@ -156,14 +240,20 @@ internal sealed class TransferStore : IDisposable
             Expire();
             if (owner is not null && canceledOwners.ContainsKey(owner))
                 throw new InvalidDataException("이 창의 전송 요청은 취소되었습니다.");
+            if (uploads.Count + writing >= MaxTransfers)
+                throw new InvalidDataException("전송 크기 또는 동시 전송 제한을 초과했습니다.");
+            writing++;
         }
         var token = Guid.NewGuid().ToString("N");
         var path = Path.Combine(root, token);
-        Directory.CreateDirectory(root);
-        var stream = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1024 * 1024);
+        BudgetedStream? output = null;
+        FileStream? stream = null;
         try
         {
-            write(stream);
+            Directory.CreateDirectory(root);
+            stream = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1024 * 1024);
+            output = new BudgetedStream(stream, this);
+            write(output);
             stream.Flush();
             var length = stream.Length;
             lock (sync)
@@ -171,19 +261,80 @@ internal sealed class TransferStore : IDisposable
                 Expire();
                 if (owner is not null && canceledOwners.ContainsKey(owner))
                     throw new InvalidDataException("이 창의 전송 요청은 취소되었습니다.");
-                if (length < 1 || length > ProtocolLimits.TransferBytes || uploads.Count >= 8 || reserved + length > BudgetBytes)
+                if (length < 1 || length > ProtocolLimits.TransferBytes)
                     throw new InvalidDataException("전송 크기 또는 동시 전송 제한을 초과했습니다.");
+                // Keep exactly the written length reserved; the rest of the write-ahead returns.
+                reserved -= output.Reserved - length;
+                output.Detach();
+                writing--;
                 uploads.Add(token, new Upload(path, length, chunkBytes, stream, owner) { Touched = UtcNow });
-                reserved += length;
                 return token;
             }
         }
         catch
         {
-            stream.Dispose();
+            lock (sync)
+            {
+                writing--;
+                if (output is not null) { reserved -= output.Reserved; output.Detach(); }
+            }
+            stream?.Dispose();
             try { File.Delete(path); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { DiagnosticLog.Record("transfer-cleanup", error); }
             throw;
+        }
+    }
+
+    private const int MaxTransfers = 8;
+    // Outputs being written by StageWritten: they hold a slot before they hold a file.
+    private int writing;
+    private const long WriteAheadBytes = 16L * 1024 * 1024;
+
+    // Grows the store's reservation ahead of the bytes written, in steps, and refuses a write
+    // that would pass the single-transfer limit or the shared budget. Reads and seeks pass through
+    // (the package is re-read for verification before it is offered).
+    private sealed class BudgetedStream(FileStream inner, TransferStore store) : Stream
+    {
+        internal long Reserved { get; private set; }
+        private bool detached;
+        internal void Detach() => detached = true;
+        private void Ensure(long end)
+        {
+            if (end <= Reserved) return;
+            lock (store.sync)
+            {
+                if (detached) throw new ObjectDisposedException(nameof(BudgetedStream));
+                var target = Math.Min(Math.Max(end, Reserved + WriteAheadBytes), ProtocolLimits.TransferBytes);
+                if (end > ProtocolLimits.TransferBytes || store.reserved + (target - Reserved) > BudgetBytes)
+                    throw new InvalidDataException("전송 크기 또는 동시 전송 제한을 초과했습니다.");
+                store.reserved += target - Reserved;
+                Reserved = target;
+            }
+        }
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => inner.CanSeek;
+        public override bool CanWrite => inner.CanWrite;
+        public override long Length => inner.Length;
+        public override long Position { get => inner.Position; set => inner.Position = value; }
+        public override void Flush() => inner.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override int Read(Span<byte> buffer) => inner.Read(buffer);
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override void SetLength(long value)
+        {
+            Ensure(value);
+            inner.SetLength(value);
+        }
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            Ensure(inner.Position + buffer.Length);
+            inner.Write(buffer);
+        }
+        public override void WriteByte(byte value)
+        {
+            Ensure(inner.Position + 1);
+            inner.WriteByte(value);
         }
     }
 
@@ -320,6 +471,9 @@ internal sealed class TransferStore : IDisposable
                 Remove(entry.Key, entry.Value);
             canceledOwners.Clear();
             try { Directory.Delete(root, recursive: true); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { DiagnosticLog.Record("transfer-cleanup", error); }
+            claim.Dispose();
+            try { if (!Directory.Exists(root)) File.Delete(root + ClaimSuffix); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { DiagnosticLog.Record("transfer-cleanup", error); }
         }
     }

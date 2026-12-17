@@ -8,6 +8,7 @@
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/DiagnosticLog.cs" Link="DiagnosticLog.cs" /></ItemGroup>
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/Cdp.cs;../../src/CoSkin.Loader/NativeRendererSession.cs" Link="%(Filename)%(Extension)" /></ItemGroup>
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/RendererNotifications.cs" Link="RendererNotifications.cs" /></ItemGroup>
+ <ItemGroup><Compile Include="../../src/CoSkin.Loader/RendererSelection.cs" Link="RendererSelection.cs" /></ItemGroup>
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/RendererReplies.cs" Link="RendererReplies.cs" /></ItemGroup>
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/RendererReadiness.cs" Link="RendererReadiness.cs" /></ItemGroup>
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/RendererRetryPolicy.cs;../../src/CoSkin.Loader/UpdateStorage.cs" Link="%(Filename)%(Extension)" /></ItemGroup>
@@ -18,13 +19,15 @@
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/ExternalImportOptions.cs" Link="ExternalImportOptions.cs" /></ItemGroup>
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/RendererRefresh.cs" Link="RendererRefresh.cs" /></ItemGroup>
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/BackgroundExport.cs" Link="BackgroundExport.cs" /></ItemGroup>
- <ItemGroup><Compile Include="../../src/CoSkin.Loader/AppCompatibilityStore.cs;../../src/CoSkin.Loader/AppCompatibilityHost.cs" Link="%(Filename)%(Extension)" /></ItemGroup>
+ <ItemGroup><Compile Include="../../src/CoSkin.Loader/AppCompatibilityStore.cs;../../src/CoSkin.Loader/AppCompatibilityHost.cs;../../src/CoSkin.Loader/AppTargets.g.cs;../../src/CoSkin.Loader/DiagnosticReports.cs" Link="%(Filename)%(Extension)" /></ItemGroup>
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/CompatibilityUpdateContract.cs;../../src/CoSkin.Loader/CompatibilityUpdateService.cs" Link="%(Filename)%(Extension)" /></ItemGroup>
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/StableVersion.cs" Link="StableVersion.cs" /></ItemGroup>
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/AtomicFile.cs" Link="AtomicFile.cs" /></ItemGroup>
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/DraftStore.cs;../../src/CoSkin.Loader/RendererOwners.cs" Link="%(Filename)%(Extension)" /></ItemGroup>
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/VerifiedAssetCache.cs" Link="VerifiedAssetCache.cs" /></ItemGroup>
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/Protocol.g.cs;../../src/CoSkin.Loader/RendererCalls.cs;../../src/CoSkin.Loader/WindowSync.cs;../../src/CoSkin.Loader/WindowSession.cs;../../src/CoSkin.Loader/WindowSessions.cs;../../src/CoSkin.Loader/LocatorHealth.cs" Link="%(Filename)%(Extension)" /></ItemGroup>
+ <ItemGroup><Compile Include="../../src/CoSkin.Loader/ExitDrafts.cs" Link="ExitDrafts.cs" /></ItemGroup>
+ <ItemGroup><Compile Include="../../src/CoSkin.Loader/RendererRequestQueue.cs" Link="RendererRequestQueue.cs" /></ItemGroup>
 </Project>
 
 

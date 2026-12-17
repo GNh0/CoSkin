@@ -507,3 +507,17 @@ test("결과물·소스 패널은 배경과 원래 텍스트를 독립적으로 
   assert.equal(state.style.text, undefined);
   assert.equal(state.style.icon, undefined);
 });
+import { merge } from "../src/core/engine.ts";
+test("JSON의 __proto__ 키는 병합 후에도 프로토타입이 아닌 자기 속성으로 남는다", () => {
+  const base = JSON.parse('{"a":{"__proto__":{"x":1}},"keep":true}');
+  const patch = JSON.parse('{"a":{"__proto__":{"y":2}},"b":{"__proto__":3}}');
+  const merged = merge(base, patch);
+  assert.equal(Object.getPrototypeOf(merged.a), Object.prototype);
+  assert.equal(Object.getPrototypeOf(merged.b), Object.prototype);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(merged.a, "__proto__").value, { x: 1, y: 2 });
+  assert.equal(Object.getOwnPropertyDescriptor(merged.b, "__proto__").value, 3);
+  assert.deepEqual(Object.keys(merged), ["a", "keep", "b"]);
+  assert.equal({}.x, undefined);
+  // Inherited names still merge as before: nothing is read from the prototype.
+  assert.deepEqual(merge({}, { constructor: { z: 1 } }).constructor, { z: 1 });
+});

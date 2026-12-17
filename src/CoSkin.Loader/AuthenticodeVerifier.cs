@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace CoSkin;
 
@@ -9,10 +10,15 @@ namespace CoSkin;
 /// attach. A file that does not pass here is not rejected: the caller falls
 /// back to the PowerShell check, so this path can only make a valid result
 /// faster, never accept something the old check would refuse.
+/// The file is opened once, shut to writers and deleters while it is checked,
+/// and verified through that handle; a cached result is reused only for the
+/// same file (volume serial number and file index, read from the handle) with
+/// the same size and times, including the change time no caller can set back.
 /// </summary>
 internal static class AuthenticodeVerifier
 {
-    private sealed record Verdict(long Length, DateTime Written, DateTime Created, string Publisher);
+    internal sealed record FileIdentity(uint Volume, ulong Index, long Length, long Created, long Written, long Changed);
+    private sealed record Verdict(FileIdentity Identity, string Publisher);
     private static readonly ConcurrentDictionary<string, Verdict> Verified = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The verified signer's simple name, or null when this path cannot decide.</summary>
@@ -23,12 +29,15 @@ internal static class AuthenticodeVerifier
             var full = Path.GetFullPath(path);
             var info = new FileInfo(full);
             if (!info.Exists || info.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
-            if (Verified.TryGetValue(full, out var cached) && cached.Length == info.Length &&
-                cached.Written == info.LastWriteTimeUtc && cached.Created == info.CreationTimeUtc)
+            using var file = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.None);
+            var identity = Identity(file.SafeFileHandle);
+            if (identity is null) return null;
+            if (Verified.TryGetValue(full, out var cached) && cached.Identity == identity)
                 return cached.Publisher;
-            var publisher = Verify(full);
-            if (publisher is not null)
-                Verified[full] = new Verdict(info.Length, info.LastWriteTimeUtc, info.CreationTimeUtc, publisher);
+            var publisher = Verify(full, file.SafeFileHandle);
+            // Cached only when nothing about the file moved while it was checked.
+            if (publisher is not null && Identity(file.SafeFileHandle) == identity)
+                Verified[full] = new Verdict(identity, publisher);
             return publisher;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ExternalException or EntryPointNotFoundException or DllNotFoundException)
@@ -38,9 +47,26 @@ internal static class AuthenticodeVerifier
         }
     }
 
-    private static string? Verify(string path)
+    /// <summary>The identity of the open file, or null when Windows cannot tell it.</summary>
+    internal static FileIdentity? Identity(SafeFileHandle handle)
     {
-        var fileInfo = new WinTrustFileInfo { cbStruct = (uint)Marshal.SizeOf<WinTrustFileInfo>(), pcwszFilePath = path };
+        if (!GetFileInformationByHandle(handle, out var information)) return null;
+        if (!GetFileInformationByHandleEx(handle, 0 /* FileBasicInfo */, out var basic, (uint)Marshal.SizeOf<FileBasicInfo>())) return null;
+        return new FileIdentity(information.VolumeSerialNumber, (ulong)information.FileIndexHigh << 32 | information.FileIndexLow,
+            (long)((ulong)information.FileSizeHigh << 32 | information.FileSizeLow), basic.CreationTime, basic.LastWriteTime, basic.ChangeTime);
+    }
+
+    private static string? Verify(string path, SafeFileHandle handle)
+    {
+        var added = false;
+        handle.DangerousAddRef(ref added);
+        try { return Verify(path, handle.DangerousGetHandle()); }
+        finally { if (added) handle.DangerousRelease(); }
+    }
+
+    private static string? Verify(string path, IntPtr handle)
+    {
+        var fileInfo = new WinTrustFileInfo { cbStruct = (uint)Marshal.SizeOf<WinTrustFileInfo>(), pcwszFilePath = path, hFile = handle };
         var filePointer = Marshal.AllocHGlobal(Marshal.SizeOf<WinTrustFileInfo>());
         var dataPointer = Marshal.AllocHGlobal(Marshal.SizeOf<WinTrustData>());
         var action = GenericVerifyV2;
@@ -142,6 +168,40 @@ internal static class AuthenticodeVerifier
         public uint cbStruct;
         public IntPtr pCert;
     }
+
+    // FILETIME is two DWORDs (4-byte aligned): pack to 4 so the 64-bit fields do not shift.
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct ByHandleFileInformation
+    {
+        public uint FileAttributes;
+        public long CreationTime;
+        public long LastAccessTime;
+        public long LastWriteTime;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh;
+        public uint FileIndexLow;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileBasicInfo
+    {
+        public long CreationTime;
+        public long LastAccessTime;
+        public long LastWriteTime;
+        public long ChangeTime;
+        public uint FileAttributes;
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle file, out ByHandleFileInformation information);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int informationClass, out FileBasicInfo information, uint size);
 
     [DllImport("wintrust.dll", ExactSpelling = true)]
     private static extern int WinVerifyTrust(IntPtr hwnd, ref Guid action, IntPtr data);

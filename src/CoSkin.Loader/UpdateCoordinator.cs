@@ -16,12 +16,14 @@ internal sealed class UpdateCoordinator : IAsyncDisposable
     private readonly Task loop;
     private TrustedUpdate? candidate;
     private string? downloaded;
+    private FileStream? downloadClaim;
     private bool switching;
     // A candidate whose worker keeps failing its pre-ready checks is not retried
     // automatically every 5 minutes (each attempt copied the payload again).
     private string? failedHash;
     private int failedAttempts;
     internal const int AutomaticAttemptsPerCandidate = 2;
+    internal static readonly TimeSpan PrepareTimeout = TimeSpan.FromSeconds(30);
     internal UpdateCoordinator(Library library, Func<Cdp[]> windows, Action stopHost, bool installed)
     {
         this.library = library; this.windows = windows; this.stopHost = stopHost; this.installed = installed;
@@ -59,6 +61,8 @@ internal sealed class UpdateCoordinator : IAsyncDisposable
         var acquired = new List<Cdp>();
         var handoff = false;
         string? ticketDirectory = null;
+        FileStream? ticketClaim = null;
+        Process? worker = null;
         try
         {
             if (!installed || candidate is null) return new(UpdateState.Unavailable);
@@ -71,10 +75,12 @@ internal sealed class UpdateCoordinator : IAsyncDisposable
             {
                 var directory = Path.Combine(library.StorePath, "updates", Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(directory);
+                var claim = UpdateStorage.Claim(directory);
                 var output = Path.Combine(directory, "payload.zip");
                 try { await service.Download(candidate, output, null, stop.Token); }
-                catch { UpdateStorage.TryDelete(directory); throw; }
+                catch { claim.Dispose(); UpdateStorage.TryDelete(directory); throw; }
                 downloaded = output;
+                downloadClaim = claim;
             }
             if (automatic && !library.Preferences.Read().AutomaticUpdates) return new(UpdateState.Disabled);
             foreach (var window in windows())
@@ -86,20 +92,16 @@ internal sealed class UpdateCoordinator : IAsyncDisposable
             if (await Editing() || windows().Any(window => !acquired.Contains(window))) return new(UpdateState.Deferred, candidate);
             ticketDirectory = Path.Combine(library.StorePath, "updates", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(ticketDirectory);
+            ticketClaim = UpdateStorage.Claim(ticketDirectory);
             File.Copy(downloaded, Path.Combine(ticketDirectory, "payload.zip"), false);
             var ticket = UpdateTickets.Create(library.StorePath, ticketDirectory, candidate);
             var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
             start.ArgumentList.Add("--apply-update"); start.ArgumentList.Add(ticket);
             start.ArgumentList.Add("--store"); start.ArgumentList.Add(library.StorePath);
-            using var worker = Process.Start(start) ?? throw new IOException("업데이트 작업을 시작하지 못했습니다.");
+            worker = Process.Start(start) ?? throw new IOException("업데이트 작업을 시작하지 못했습니다.");
             var readyPath = Path.Combine(Path.GetDirectoryName(ticket)!, "worker-ready.json");
-            using var readyDeadline = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-            readyDeadline.CancelAfter(TimeSpan.FromSeconds(30));
-            while (!File.Exists(readyPath))
-            {
-                if (worker.HasExited) throw new IOException("업데이트 작업이 준비 전에 종료되었습니다.");
-                await Task.Delay(100, readyDeadline.Token);
-            }
+            var started = worker;
+            await UpdatePreparation.WaitForReady(readyPath, () => started.HasExited, PrepareTimeout, stop.Token);
             var ready = JsonContract.Read(AtomicFile.Read(readyPath, 4096), 4096);
             if (ready["pid"]?.GetValue<int>() != worker.Id || ready["origin"]?.GetValue<int>() != Environment.ProcessId)
                 throw new InvalidDataException("업데이트 준비 응답이 다릅니다.");
@@ -108,9 +110,10 @@ internal sealed class UpdateCoordinator : IAsyncDisposable
             _ = Task.Run(async () => { await Task.Delay(1500); stopHost(); });
             return new(UpdateState.Updating, candidate);
         }
-        catch (Exception error) when (error is not OperationCanceledException && candidate is not null && ticketDirectory is not null)
+        catch (Exception error) when (UpdatePreparation.CountsAsFailure(error, stop.IsCancellationRequested) && candidate is not null && ticketDirectory is not null)
         {
-            // The worker never became ready: count the attempt and drop its ticket copy.
+            // The worker never became ready (a slow preparation included): count the
+            // attempt so a candidate that keeps failing is not retried forever.
             failedAttempts = failedHash == candidate.Hash ? failedAttempts + 1 : 1;
             failedHash = candidate.Hash;
             DiagnosticLog.Record("update-apply-failure", error, reason: "attempt=" + failedAttempts);
@@ -118,6 +121,13 @@ internal sealed class UpdateCoordinator : IAsyncDisposable
         }
         finally
         {
+            // A worker that did not become ready is stopped before its ticket goes:
+            // left running it could still install from a half-deleted folder once
+            // this process exits. One that cannot be confirmed stopped keeps its
+            // claim, and the folder stays for the age-based sweep.
+            if (!handoff && worker is not null) StopWorker(worker);
+            worker?.Dispose();
+            ticketClaim?.Dispose();
             if (!handoff && ticketDirectory is not null) UpdateStorage.TryDelete(ticketDirectory);
             if (!handoff)
                 foreach (var window in acquired)
@@ -128,8 +138,22 @@ internal sealed class UpdateCoordinator : IAsyncDisposable
     }
     private void DropDownload()
     {
+        downloadClaim?.Dispose();
+        downloadClaim = null;
         if (downloaded is not null) UpdateStorage.TryDelete(Path.GetDirectoryName(downloaded)!);
         downloaded = null;
+    }
+
+    private static void StopWorker(Process worker)
+    {
+        try
+        {
+            if (worker.HasExited) return;
+            worker.Kill(entireProcessTree: true);
+            if (!worker.WaitForExit(5000)) DiagnosticLog.Record("update-worker-stop", reason: "timeout");
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        { DiagnosticLog.Record("update-worker-stop", error); }
     }
     private async Task Loop()
     {
@@ -157,7 +181,7 @@ internal sealed class UpdateCoordinator : IAsyncDisposable
         await stop.CancelAsync();
         await loop;
         await gate.WaitAsync();
-        try { feed.Dispose(); }
+        try { feed.Dispose(); downloadClaim?.Dispose(); downloadClaim = null; }
         finally { gate.Release(); }
         stop.Dispose();
     }

@@ -28,5 +28,9 @@ internal static class LocatorHealthTests
         board.Remove("1");
         check(tips.Count == 2 && tips[^1] is null, "창이 닫히면 기본 안내로 복원");
         check(LocatorHealthBoard.Tip("en", LocatorHealthStatus.Parse(Health("[\"a\",\"b\",\"c\"]"))!) == "CoSkin · Codex 26.1209: 3 of 14 targets not found", "영어 안내 문구");
+        // A core target that matches several elements is listed as both missing and ambiguous.
+        var both = LocatorHealthStatus.Parse(Health("[\"main.surface\",\"composer.surface\"]", "[\"main.surface\"]"))!;
+        check(both.Lost == 2 && LocatorHealthBoard.Tip("en", both) == "CoSkin · Codex 26.1209: 2 of 14 targets not found",
+            "모호한 핵심 대상은 한 번만 셈: " + LocatorHealthBoard.Tip("en", both));
     }
 }

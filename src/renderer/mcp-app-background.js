@@ -1,6 +1,5 @@
 // @ts-check
 import { NativePaintScope } from "./native-paint.js";
-import { mcpGuestPaintProgram } from "./mcp-guest-paint.js";
 import { defaultPaint } from "./profile-selectors.js";
 import { GuestScripting } from "./guest-bridge.js";
 
@@ -16,7 +15,7 @@ const protectedSelector =
  * @property {boolean | null} active
  * @property {number} version
  * @property {Promise<void>} pending
- * @property {{ paintedDocuments?: number, opaqueSurfaces?: number } | null} result
+ * @property {import("./guest-bridge.js").GuestPaintResult | null} result
  * @property {string | null} error
  */
 /** @typedef {(event?: Event | MutationRecord[]) => void} WatchUpdate */
@@ -52,7 +51,8 @@ function pageView(document, host, view, scripting) {
 
 // Full-page MCP apps are body portals outside #root. Their native hosts and
 // verified original app page shells inherit the skin. External browser pages
-// and app content cards keep their own paint. Guest code is fixed by CoSkin.
+// and app content cards keep their own paint. Guest code is fixed by CoSkin:
+// only the owner and the on/off flag reach the guest program.
 export class McpAppBackground {
   /** @param {Document} document */
   constructor(document) {
@@ -133,6 +133,8 @@ export class McpAppBackground {
     // no-ops, so our own mutations cannot create a repaint loop.
     scope.set(host, "background-color", "transparent");
     scope.set(view, "background-color", "transparent");
+    // A request still waiting on the previous guest document is dropped.
+    if (navigated) this.scripting.cancel(view);
     this.syncGuest(view, true, navigated);
   }
   /**
@@ -160,10 +162,7 @@ export class McpAppBackground {
       .then(async () => {
         if (version !== state.version) return;
         try {
-          state.result = /** @type {GuestState["result"]} */ (await this.scripting.run(
-            view,
-            mcpGuestPaintProgram(this.guestOwner, active),
-          ));
+          state.result = await this.scripting.paint(view, this.guestOwner, active);
           state.error = null;
         } catch (error) {
           state.error = /** @type {{ name?: string } | null | undefined} */ (error)?.name || "Error";

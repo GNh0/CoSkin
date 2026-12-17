@@ -12,6 +12,8 @@ internal sealed class AppCompatibilityHost
     {
         internal readonly SemaphoreSlim Gate = new(1, 1);
         internal long Revision;
+        /// <summary>The document that acknowledged <see cref="Revision"/>; a reload needs the policy again.</summary>
+        internal string? Document;
     }
     private readonly ConditionalWeakTable<Cdp, Delivery> deliveries = new();
     private readonly SemaphoreSlim changes = new(1, 1);
@@ -26,21 +28,38 @@ internal sealed class AppCompatibilityHost
     }
     internal JsonObject? Current => Volatile.Read(ref policy).Document?.DeepClone().AsObject();
     internal JsonObject Status() => new() { ["hotfix"] = Volatile.Read(ref policy).Document?["id"]?.DeepClone(), ["loadError"] = LoadError, ["formatVersion"] = 1 };
-    internal async Task<string> Synchronize(Cdp window, bool force = false)
+    /// <summary>
+    /// Sends the current policy unless this window's document already acknowledged it.
+    /// A delivery counts only when the renderer's reply names the policy and its
+    /// document; a missing controller or reply leaves it "pending" for the next sync.
+    /// With <paramref name="document"/>, the script runs only in that document.
+    /// </summary>
+    internal async Task<string> Synchronize(Cdp window, bool force = false, string? document = null)
     {
         var delivery = deliveries.GetValue(window, static _ => new Delivery());
         await delivery.Gate.WaitAsync();
         try
         {
             var selected = Volatile.Read(ref policy);
-            if (!force && delivery.Revision == selected.Revision) return "skipped";
-            var response = await window.Run(new RendererScript()
+            if (!force && delivery.Revision == selected.Revision && (document is null || delivery.Document == document)) return "skipped";
+            var script = document is null ? new RendererScript() : new RendererScript().Guard(document);
+            var response = await window.Run(script
                 .Set(RendererGlobal.CompatibilityHotfix, selected.Document)
                 .Call(RendererMethod.ReceiveCompatibility.With(selected.Document).OrElse(null)), TimeSpan.FromSeconds(3));
             if (response?["reason"]?.GetValue<string>() == "busy") return "deferred";
             if (response?["reason"]?.GetValue<string>() == "render") return "failed";
+            var acknowledged = response is JsonObject reply && reply["applied"] is JsonValue applied && applied.TryGetValue<bool>(out var done) && done &&
+                JsonNode.DeepEquals(reply["policy"], selected.Document?["id"]) &&
+                reply["document"] is JsonValue ackDocument && ackDocument.TryGetValue<string>(out var answered) &&
+                (document is null || answered == document);
+            if (!acknowledged)
+            {
+                DiagnosticLog.Record("compatibility-delivery-pending", reason: "id=" + window.RendererId);
+                return "pending";
+            }
             delivery.Revision = selected.Revision;
-            return response?["applied"]?.GetValue<bool>() == true ? "applied" : "skipped";
+            delivery.Document = response!["document"]!.GetValue<string>();
+            return "applied";
         }
         finally { delivery.Gate.Release(); }
     }
@@ -91,6 +110,6 @@ internal sealed class AppCompatibilityHost
                 catch (Exception error) { DiagnosticLog.Record("compatibility-restore-deferred", error, reason: "id=" + window.RendererId); }
             }));
         }
-        return new JsonObject { ["ok"] = !rollbackOnFailure || !restore, ["hotfix"] = candidate?["id"]?.DeepClone(), ["appliedWindows"] = results.Count(result => result == "applied"), ["skippedWindows"] = results.Count(result => result == "skipped"), ["deferredWindows"] = results.Count(result => result == "deferred"), ["failedWindows"] = failed + transport, ["rolledBack"] = restore, ["retryable"] = transport > 0 && failed == 0 };
+        return new JsonObject { ["ok"] = !rollbackOnFailure || !restore, ["hotfix"] = candidate?["id"]?.DeepClone(), ["appliedWindows"] = results.Count(result => result == "applied"), ["skippedWindows"] = results.Count(result => result == "skipped"), ["deferredWindows"] = results.Count(result => result is "deferred" or "pending"), ["failedWindows"] = failed + transport, ["rolledBack"] = restore, ["retryable"] = transport > 0 && failed == 0 };
     }
 }

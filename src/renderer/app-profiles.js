@@ -6,12 +6,15 @@ import codex26924 from "../../profiles/openai.codex.desktop/26.924.json" with { 
 import codex261209 from "../../profiles/openai.codex.desktop/26.1209.json" with { type: "json" };
 import {
   CARDINALITIES,
+  CONFIDENCES,
   EXPECTATIONS,
   FILTERS,
   HEURISTICS,
   SPEC_FIELDS,
   STEP_FIELDS,
+  STEP_ID,
   STRATEGIES,
+  UNVERIFIED_MODES,
 } from "./locator.js";
 
 /** @typedef {import("./locator.js").TargetSpec} TargetSpec */
@@ -200,6 +203,24 @@ function checkStep(id, name, step) {
   if (!kinds.length) fail(id, name + " 단계에 찾을 대상이 없음");
   if (step.heuristic !== undefined && !HEURISTICS.includes(step.heuristic))
     fail(id, name + " 휴리스틱 " + step.heuristic);
+  if (step.id !== undefined && (typeof step.id !== "string" || !STEP_ID.test(step.id)))
+    fail(id, name + " 단계 id");
+  if (step.confidence !== undefined && !CONFIDENCES.includes(step.confidence))
+    fail(id, name + " confidence");
+  if ((step.heuristic === "commonAncestor") !== (step.of !== undefined))
+    fail(id, name + " commonAncestor 단계에는 of 필요");
+  if (step.below !== undefined && step.heuristic !== "commonAncestor")
+    fail(id, name + " below는 commonAncestor 전용");
+  if (
+    step.of !== undefined &&
+    (!Array.isArray(step.of) ||
+      step.of.length < 2 ||
+      step.of.length > 4 ||
+      step.of.some((/** @type {unknown} */ other) => typeof other !== "string" || other === name))
+  )
+    fail(id, name + " of");
+  if (step.below !== undefined && (typeof step.below !== "string" || step.below === name))
+    fail(id, name + " below");
   if (step.from !== undefined && !step.closest && !step.ancestorContaining)
     fail(id, name + " from 단계에 closest/ancestorContaining 필요");
   if (
@@ -233,15 +254,34 @@ function checkSpec(id, name, spec, labels) {
   if (!CARDINALITIES.includes(spec.cardinality)) fail(id, name + " cardinality");
   if (spec.expect !== undefined && !EXPECTATIONS.includes(spec.expect))
     fail(id, name + " expect");
+  if (spec.unverified !== undefined && !UNVERIFIED_MODES.includes(spec.unverified))
+    fail(id, name + " unverified");
   for (const filter of spec.filter || [])
     if (!(filter in FILTERS)) fail(id, name + " 필터 " + filter);
   if (!Array.isArray(spec.chain) || !spec.chain.length) fail(id, name + " chain");
+  const ids = new Set();
   for (const entry of spec.chain)
     for (const step of Array.isArray(entry) ? entry : [entry]) {
       checkStep(id, name, step);
       if (typeof step.names === "string" && !labels?.[step.names])
         fail(id, name + " 라벨 " + step.names);
+      if (step.id !== undefined) {
+        if (ids.has(step.id)) fail(id, name + " 단계 id 중복 " + step.id);
+        ids.add(step.id);
+      }
     }
+}
+/**
+ * Names a commonAncestor step joins must be declared by the same profile.
+ * @param {string} id
+ * @param {Record<string, TargetSpec>} specs every target and anchor
+ */
+function checkReferences(id, specs) {
+  for (const [name, spec] of Object.entries(specs))
+    for (const entry of spec.chain)
+      for (const step of Array.isArray(entry) ? entry : [entry])
+        for (const other of [...(step.of || []), ...(step.below ? [step.below] : [])])
+          if (!specs[other]) fail(id, name + " 참조 " + other);
 }
 
 /**
@@ -306,6 +346,7 @@ export function resolveAppProfile(list, profile) {
   for (const [name, spec] of Object.entries(merged.anchors || {}))
     if (spec.within && !merged.anchors[spec.within])
       fail(id, name + " within " + spec.within);
+  checkReferences(id, { ...targets, ...merged.anchors });
   return deepFreeze({
     id,
     appId: profile.appId,
@@ -410,6 +451,14 @@ export function selectAppProfile(appId, appVersion, registry = appProfiles) {
     latest: latest.minAppVersion,
   };
 }
+
+/**
+ * Whether a bundled profile describes this app version's release line
+ * (selectAppProfile reason "range"). Anything else runs only high-confidence
+ * profile steps until a profile or a signed hotfix covers it.
+ * @param {string} reason
+ */
+export const profileVerified = (reason) => reason === "range";
 
 /**
  * @param {string} appId

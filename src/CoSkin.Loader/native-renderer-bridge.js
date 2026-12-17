@@ -1,5 +1,8 @@
 (() => {
-  if (globalThis.__coskinRendererBridge?.contractVersion === 2)
+  // The revision changes whenever this bridge's behaviour does, so a bridge left
+  // in Codex by an older CoSkin build is replaced instead of reused.
+  const revision = 3;
+  if (globalThis.__coskinRendererBridge?.contractVersion === 2 && globalThis.__coskinRendererBridge.revision === revision)
     return true;
   globalThis.__coskinRendererBridge?.dispose();
   const load = process.getBuiltinModule("module").createRequire(
@@ -7,6 +10,10 @@
   );
   const { webContents, BrowserWindow, app } = load("electron");
   const sessions = new Map();
+  // Every debugger attachment gets a new generation. The host compares it on
+  // each reply: a changed generation means bindings, Runtime.enable and the
+  // isolated world of the previous attachment are gone and must be set up again.
+  let attachments = 0;
   const backgroundViews = new Map();
   const page = (id) => {
     const contents = webContents.fromId(id);
@@ -104,20 +111,41 @@
   // stays in force for every other request. Without this, every video had to
   // cross the request channel as base64 and sit whole in renderer memory.
   const mediaProxyHost = "https://coskin-media.invalid/media/";
-  const proxiedMedia = (url) => {
+  // Only the window that registered a token may load it through its proxy.
+  const proxiedMedia = (url, id) => {
     const token = url.startsWith(mediaProxyHost) ? url.slice(mediaProxyHost.length) : "";
-    const base = globalThis.__coskinNativeEndpoint?.url;
-    return /^[a-f0-9]{64}$/.test(token) && typeof base === "string" && /^http:\/\/127\.0\.0\.1:\d{4,5}$/.test(base)
-      ? base + "/media/" + token : null;
+    const endpoint = globalThis.__coskinNativeEndpoint;
+    if (!/^[a-f0-9]{64}$/.test(token) || typeof endpoint?.proxyTarget !== "function") return null;
+    const target = endpoint.proxyTarget(token, id);
+    return typeof target === "string" && /^http:\/\/127\.0\.0\.1:\d{4,5}\/media\/[a-f0-9]{64}$/.test(target) ? target : null;
   };
-  let heartbeat = Date.now();
+  // Liveness uses the monotonic clock with the same policy as the pipe
+  // session: 90 seconds of silence, checked every 15 seconds. A check that runs
+  // far later than scheduled means the machine slept; the host then gets a
+  // fresh lease instead of being expired before its first heartbeat.
+  const leaseMs = 90000, leaseCheckMs = 15000;
+  const monotonic = () => performance.now();
+  let heartbeat = monotonic(), lastCheck = heartbeat;
   const lease = setInterval(() => {
-    if (Date.now() - heartbeat > 90000) globalThis.__coskinRendererBridge?.dispose();
-  }, 15000);
+    const now = monotonic();
+    if (now - lastCheck > leaseCheckMs * 3) heartbeat = now;
+    lastCheck = now;
+    if (now - heartbeat > leaseMs) globalThis.__coskinRendererBridge?.dispose();
+  }, leaseCheckMs);
   lease.unref();
   globalThis.__coskinRendererBridge = {
     contractVersion: 2,
+    revision,
     mediaProxyHost,
+    /** The current debugger attachment of a window, or null before the first command. */
+    attachState(id) {
+      const session = sessions.get(id);
+      return session ? {generation: session.generation, fetch: session.fetch === true} : null;
+    },
+    /** Whether the window's media proxy (Fetch interception) is active. */
+    proxyReady(id) {
+      return sessions.get(id)?.fetch === true;
+    },
     metrics() {
       return (app?.getAppMetrics() ?? []).map(({pid, type, cpu, memory}) => ({pid, type, cpu, memory}));
     },
@@ -125,7 +153,7 @@
       return (await page(id).capturePage()).toPNG().toString("base64");
     },
     list() {
-      heartbeat = Date.now();
+      heartbeat = monotonic();
       for (const id of backgroundViews.keys()) {
         try { setBackgroundView(id, true); } catch { restoreBackgroundView(id); }
       }
@@ -139,7 +167,7 @@
     async command(id, method, parameters) {
       // Any traffic proves the host is alive; list() alone can stall for a long
       // scan while commands keep flowing, and the lease must not expire then.
-      heartbeat = Date.now();
+      heartbeat = monotonic();
       if (method === "CoSkin.backgroundView") return setBackgroundView(id, parameters?.active);
       if (!commands.has(method)) throw Error("Unsupported CoSkin debugger command");
       const contents = page(id);
@@ -156,25 +184,31 @@
           if (event === "Runtime.bindingCalled" && data.name === "__coskinRequest")
             globalThis.__coskinRendererEvent?.(JSON.stringify({id, method:event, params:data}));
           else if (event === "Fetch.requestPaused") {
-            const target = proxiedMedia(String(data.request?.url ?? ""));
+            const target = proxiedMedia(String(data.request?.url ?? ""), id);
             const reply = target
               ? contents.debugger.sendCommand("Fetch.continueRequest", {requestId: data.requestId, url: target})
               : contents.debugger.sendCommand("Fetch.failRequest", {requestId: data.requestId, errorReason: "BlockedByClient"});
             reply.catch(() => {});
           }
         };
-        const detached = () => { sessions.delete(id); contents.debugger.removeListener("message", listener); };
+        const detached = () => {
+          if (sessions.get(id)?.listener === listener) sessions.delete(id);
+          contents.debugger.removeListener("message", listener);
+        };
         contents.debugger.on("message", listener);
         contents.debugger.once("detach", detached);
-        sessions.set(id, {contents, listener, detached});
+        const session = {contents, listener, detached, generation: ++attachments, fetch: false};
+        sessions.set(id, session);
         try {
           await contents.debugger.sendCommand("Fetch.enable", {patterns: [{urlPattern: mediaProxyHost + "*", resourceType: "Media", requestStage: "Request"}]});
-        } catch {} // Without the proxy the renderer's video load fails over to the transfer path.
+          session.fetch = true;
+        } catch {} // Without the proxy no proxy URL is issued; video uses the transfer path.
       }
       return await contents.debugger.sendCommand(method, parameters);
     },
     detach(id) {
       restoreBackgroundView(id);
+      try { globalThis.__coskinNativeEndpoint?.releaseOwner?.(id); } catch {}
       const session = sessions.get(id);
       if (!session) return;
       sessions.delete(id);

@@ -31,9 +31,12 @@ function fixture() {
   const otherRoot = new NativeView(); otherRoot.children.push(new NativeView(pages.get(2)), otherWindowView);
   const windows = new Map([[1,root],[2,otherRoot]]);
   const electron={webContents:{fromId:id=>pages.get(id),getAllWebContents:()=>Array.from(pages.values())},BrowserWindow:{fromWebContents:contents=> windows.has(contents.id) ? {contentView:windows.get(contents.id),isFocused:()=>true,getNativeWindowHandle:()=>({readBigUInt64LE:()=>BigInt(contents.id)})} : null}};
-  const context=vm.createContext({URL,Date:{now:()=>time},process:{resourcesPath:'C:/test/resources',getBuiltinModule:()=>({createRequire:()=>()=>electron})},setInterval:fn=>{timer=fn;return{unref(){}}},clearInterval:()=>{timer=null},__coskinRendererEvent:message=>events.push(JSON.parse(message))});
+  const context=vm.createContext({URL,performance:{now:()=>time},process:{resourcesPath:'C:/test/resources',getBuiltinModule:()=>({createRequire:()=>()=>electron})},setInterval:fn=>{timer=fn;return{unref(){}}},clearInterval:()=>{timer=null},__coskinRendererEvent:message=>events.push(JSON.parse(message))});
   assert.equal(vm.runInContext(source,context),true);
-  return {bridge:context.__coskinRendererBridge,pages,events,expire(){time=90001;timer()},context,root,shell,browser,alreadyHidden,otherWindowView};
+  // The lease is checked every 15 seconds on the monotonic clock.
+  const tick=(milliseconds)=>{time+=milliseconds;timer?.()};
+  const expire=()=>{for(let elapsed=0;elapsed<=90000;elapsed+=15000)tick(15000)};
+  return {bridge:context.__coskinRendererBridge,pages,events,expire,tick,setTime(value){time=value},time:()=>time,context,root,shell,browser,alreadyHidden,otherWindowView};
 }
 test('Native relay limits attachment to supported Codex app documents',async()=>{
   const f=fixture();assert.deepEqual(JSON.parse(JSON.stringify(f.bridge.list())).map(p=>p.id),['1','2']);
@@ -95,4 +98,62 @@ test('native background visibility rejects external renderer targets and malform
   const f=fixture(); await assert.rejects(f.bridge.command(4,'CoSkin.backgroundView',{active:true}));
   await assert.rejects(f.bridge.command(1,'CoSkin.backgroundView',{active:'yes'}));
   assert.equal(f.browser.getVisible(),true);
+});
+
+test('each debugger attachment has a new generation and reports whether its media proxy is active',async()=>{
+  const f=fixture();const d=f.pages.get(1).debugger;
+  assert.equal(f.bridge.attachState(1),null);
+  await f.bridge.command(1,'Runtime.enable',{});
+  const first=f.bridge.attachState(1);
+  assert.equal(first.fetch,true);assert.equal(f.bridge.proxyReady(1),true);
+  d.detach();assert.equal(f.bridge.attachState(1),null);
+  d.sendCommand=async(method,parameters)=>{if(method==='Fetch.enable')throw Error('Fetch unavailable');return {method,parameters};};
+  await f.bridge.command(1,'Runtime.enable',{});
+  const second=f.bridge.attachState(1);
+  assert.ok(second.generation>first.generation);
+  assert.equal(second.fetch,false);assert.equal(f.bridge.proxyReady(1),false);
+});
+
+test('the media proxy serves a token only to the window that registered it',async()=>{
+  const f=fixture();const d=f.pages.get(1).debugger;const replies=[];
+  d.sendCommand=async(method,parameters)=>{replies.push({method,parameters});return {};};
+  const token='a'.repeat(64);const asked=[];
+  f.context.__coskinNativeEndpoint={proxyTarget(candidate,id){asked.push([candidate,id]);return id===2?'http://127.0.0.1:43123/media/'+candidate:null;}};
+  await f.bridge.command(1,'Runtime.enable',{});
+  d.emit('message',{},'Fetch.requestPaused',{requestId:'r1',request:{url:'https://coskin-media.invalid/media/'+token}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(asked,[[token,1]]);
+  const reply=replies.find(entry=>entry.parameters?.requestId==='r1');
+  assert.equal(reply.method,'Fetch.failRequest');
+  f.context.__coskinNativeEndpoint.proxyTarget=(candidate,id)=>id===1?'http://127.0.0.1:43123/media/'+candidate:null;
+  d.emit('message',{},'Fetch.requestPaused',{requestId:'r2',request:{url:'https://coskin-media.invalid/media/'+token}});
+  await new Promise(resolve=>setImmediate(resolve));
+  const allowed=replies.find(entry=>entry.parameters?.requestId==='r2');
+  assert.equal(allowed.method,'Fetch.continueRequest');assert.equal(allowed.parameters.url,'http://127.0.0.1:43123/media/'+token);
+});
+
+test('detaching a window ends the media registrations it owns',async()=>{
+  const f=fixture();const released=[];
+  f.context.__coskinNativeEndpoint={releaseOwner:id=>released.push(id)};
+  await f.bridge.command(1,'Runtime.enable',{});f.bridge.detach(1);
+  assert.deepEqual(released,[1]);
+});
+
+test('the loader lease runs on the monotonic clock and survives a resume from sleep',async()=>{
+  const f=fixture();const d=f.pages.get(1).debugger;await f.bridge.command(1,'Runtime.enable',{});
+  // A long suspension shows up as one late check: the host gets a fresh lease.
+  f.tick(6*60*60*1000);
+  assert.equal(d.attached,true);assert.ok(f.context.__coskinRendererBridge);
+  for(let elapsed=0;elapsed<75000;elapsed+=15000)f.tick(15000);
+  assert.ok(f.context.__coskinRendererBridge,'a resumed lease still gets the full silence window');
+  f.bridge.list();
+  f.expire();
+  assert.equal(d.attached,false);assert.equal(f.context.__coskinRendererBridge,undefined);
+});
+
+test('a bridge from an older CoSkin build is replaced instead of reused',()=>{
+  const f=fixture();let disposed=false;
+  f.context.__coskinRendererBridge={contractVersion:2,dispose(){disposed=true;delete f.context.__coskinRendererBridge;}};
+  assert.equal(vm.runInContext(source,f.context),true);
+  assert.equal(disposed,true);assert.equal(f.context.__coskinRendererBridge.revision,3);
 });

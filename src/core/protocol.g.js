@@ -41,6 +41,7 @@ export const RENDERER_METHODS = Object.freeze([
   Object.freeze({"name":"domProbe","args":[],"returns":"json","optionalMember":true}),
   Object.freeze({"name":"locatorHealth","args":[],"returns":"json","optionalMember":true}),
   Object.freeze({"name":"guestBridgeSource","args":[],"returns":"string","optionalMember":true}),
+  Object.freeze({"name":"confirmHost","args":[],"returns":"boolean","optionalMember":true}),
   Object.freeze({"name":"dispose","args":[],"returns":"void","optionalMember":false}),
 ]);
 export const PAGE_FUNCTIONS = Object.freeze([
@@ -58,10 +59,12 @@ export const HOST_GLOBALS = Object.freeze({
   compatibilityHotfix: "__coskinCompatibilityHotfix",
   requestEpoch: "__coskinRequestEpoch",
   mediaBackend: "__coskinMediaBackend",
+  document: "__coskinDocument",
 });
 export const CONTROLLER_FIELDS = Object.freeze(["sessionId"]);
 export const QUERY_NAMES = Object.freeze(["present","probe","readyState","appLanguage","windowGeometry","directMediaAvailable","mainShellState","trayEditing","trayBusyNotice","updateEditing","integrationReload","integrationState"]);
 export const REQUEST_OPERATIONS = Object.freeze({
+  "ping": "read",
   "list": "read",
   "read": "read",
   "read-snapshot": "read",

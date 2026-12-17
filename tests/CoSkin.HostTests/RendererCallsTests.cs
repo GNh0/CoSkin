@@ -64,6 +64,9 @@ internal static class RendererCallsTests
             Case("globals", new RendererScript().Set(RendererGlobal.SessionId, Hostile).SetField(RendererField.SessionId, Hostile).Build(), "controller",
                 "[window.__coskinSessionId, window.__coskin.sessionId]"),
             Case("field-absent", new RendererScript().Set(RendererGlobal.SessionId, "s").SetField(RendererField.SessionId, "s").Build(), "absent", "window.__coskinSessionId"),
+            Case("proto-key", RendererScript.Expression(RendererMethod.ReceiveSummary.With(Proto())), "controller", null),
+            Case("proto-prototype", RendererScript.Expression(RendererMethod.ReceiveSummary.With(Proto())), "controller",
+                "[Object.getPrototypeOf(window.__coskinLast.themes) === Object.prototype, Object.keys(window.__coskinLast.themes)]"),
         };
         var path = Path.Combine(scratch, "renderer-calls.json");
         await File.WriteAllTextAsync(path, cases.ToJsonString());
@@ -85,6 +88,14 @@ internal static class RendererCallsTests
         check(Value("globals", value => value?[0]?.GetValue<string>() == Hostile && value?[1]?.GetValue<string>() == Hostile),
             "전역 값과 컨트롤러 필드 설정이 적대적 문자열을 보존");
         check(Value("field-absent", value => value?.GetValue<string>() == "s"), "컨트롤러가 없으면 필드 설정을 건너뛰고 전역 값만 남김");
+        check(Value("proto-key", value => value?["themes"]?["__proto__"]?["name"]?.GetValue<string>() == Hostile && value?["themes"]?["plain"]?.GetValue<int>() == 1),
+            "__proto__ 키가 있는 JSON도 JSON.parse와 같이 자기 속성으로 전달");
+        check(Value("proto-prototype", value => value?[0]?.GetValue<bool>() == true && value?[1]?.AsArray().Select(key => key!.GetValue<string>()).SequenceEqual(["__proto__", "plain"]) == true),
+            "__proto__ 키는 전달된 객체의 프로토타입을 바꾸지 않음");
+        check(RendererScript.Expression(RendererMethod.ReceiveSummary.With(Proto())).StartsWith("window.__coskin?.receiveSummary(JSON.parse(\"", StringComparison.Ordinal) &&
+            RendererScript.Expression(RendererMethod.ReceiveSummary.With(hostile)) == "window.__coskin?.receiveSummary(" + hostile.ToJsonString() + ")",
+            "__proto__ 키가 있는 값만 JSON.parse로 감싸고 나머지는 기존 리터럴 그대로");
+        static JsonObject Proto() => new() { ["themes"] = new JsonObject { ["__proto__"] = new JsonObject { ["name"] = Hostile }, ["plain"] = 1 } };
 
         static JsonNode? Sample(RendererArgKind kind) => kind switch
         {
@@ -113,7 +124,7 @@ internal static class RendererCallsTests
               const context = {};
               context.window = context;
               if (item.fixture === 'controller') context.__coskin = {
-                receiveSummary(value) { return value; },
+                receiveSummary(value) { context.__coskinLast = value; return value; },
                 persistDraftForExit() { return undefined; },
                 connectionProtected() { return false; },
                 backgroundView: { toggle() { return true; } },

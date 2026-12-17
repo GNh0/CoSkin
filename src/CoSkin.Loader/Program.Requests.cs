@@ -7,23 +7,18 @@ namespace CoSkin;
 internal static partial class Program
 {
     /// <summary>
-    /// Asks every window to store its draft before CoSkin exits. A window that
-    /// cannot answer or could not store is logged, and the others still run.
+    /// Asks every window to store its draft before CoSkin exits. Returns true
+    /// when every window confirmed, or when the user explicitly chose to discard
+    /// the edits that could not be confirmed; false means CoSkin keeps running.
     /// </summary>
-    internal static async Task PersistDraftsForExit(IEnumerable<Cdp> windows)
-    {
-        await Task.WhenAll(windows.Select(async window =>
-        {
-            try
-            {
-                var stored = await window.Call(RendererMethod.PersistDraftForExit.With().OrElse(true), TimeSpan.FromSeconds(5));
-                if (stored is JsonValue value && value.TryGetValue<bool>(out var ok) && !ok)
-                    DiagnosticLog.Record("draft-exit-unsaved", reason: "id=" + window.RendererId);
-            }
-            catch (Exception error) { DiagnosticLog.Record("draft-exit-unsaved", error, reason: "id=" + window.RendererId); }
-        }));
-    }
-    private static async Task<JsonObject> ExternalRequest(JsonObject command, int port, Library library, Func<Cdp[]> windows, CancellationToken cancellationToken, Func<Task>? launch = null, Func<int, Task>? requestPort = null, Func<JsonObject>? connectionStatus = null, Action? quit = null, AppCompatibilityHost? compatibility = null)
+    internal static async Task<bool> PersistDraftsForExit(IEnumerable<Cdp> windows, string locale) =>
+        ExitDrafts.Decide(await StoreDraftsForExit(windows), unsaved => ExitDrafts.AskDiscard(locale, unsaved));
+    /// <summary>Returns how many windows did not confirm a stored draft.</summary>
+    private static Task<int> StoreDraftsForExit(IEnumerable<Cdp> windows) =>
+        ExitDrafts.Persist(windows.ToArray(),
+            async window => await window.Call(RendererMethod.PersistDraftForExit.With().OrElse(true), TimeSpan.FromSeconds(5)),
+            (window, error) => DiagnosticLog.Record("draft-exit-unsaved", error, reason: "id=" + window.RendererId));
+    private static async Task<JsonObject> ExternalRequest(JsonObject command, int port, Library library, Func<Cdp[]> windows, CancellationToken cancellationToken, Func<Task>? launch = null, Func<int, Task>? requestPort = null, Func<JsonObject>? connectionStatus = null, Action? quit = null, AppCompatibilityHost? compatibility = null, Action<JsonObject>? deferImport = null)
     {
         var showLibrary = ExternalImportOptions.ShowLibrary(command);
         if (command["codexPid"] is not null && connectionStatus is not null)
@@ -61,29 +56,42 @@ internal static partial class Program
                 if (operation == "integration-reload") { states.Add(state); continue; }
                 // What the page's own scripts can see: nothing of CoSkin when isolated.
                 var pageWorld = await window.EvaluateMainWorld("[typeof window.__coskin, typeof window.__coskinRequest, typeof window.__coskinGuestBridge].join('/')", TimeSpan.FromSeconds(2));
-                states.Add(new JsonObject { ["isolated"] = window.Isolated, ["pageWorld"] = pageWorld?.DeepClone(), ["state"] = state });
+                states.Add(new JsonObject { ["isolated"] = window.Isolated, ["reducedSecurity"] = window.ReducedSecurity, ["attachGeneration"] = window.AttachGeneration,
+                    ["mediaProxy"] = window.MediaProxy, ["pageWorld"] = pageWorld?.DeepClone(), ["state"] = state });
             }
             return new JsonObject { ["ok"] = true, ["windows"] = states };
         }
 #endif
         if (operation == "quit" && quit is not null)
         {
-            await PersistDraftsForExit(windows());
-            quit();
-            return new JsonObject { ["ok"] = true };
+            // The user's choice may outlast the requesting process's wait, so a
+            // quit that needs it is answered now and decided by the dialog here.
+            var unsaved = await StoreDraftsForExit(windows());
+            if (unsaved == 0) quit();
+            else _ = Task.Run(() =>
+            {
+                if (ExitDrafts.Decide(unsaved, count => ExitDrafts.AskDiscard(library.Locale, count))) quit();
+            });
+            return new JsonObject { ["ok"] = true, ["exiting"] = unsaved == 0 };
         }
         if (operation == "health")
         {
             var health = connectionStatus?.Invoke() ?? new JsonObject();
             health["compatibility"] = compatibility?.Status();
             health["isolatedWindows"] = windows().Count(window => window.Isolated);
+            // Windows whose debugger has no isolated worlds run CoSkin in the page's own world.
+            health["reducedSecurityWindows"] = windows().Count(window => window.ReducedSecurity);
             if (command["compatibilityDiagnostics"]?.GetValue<bool>() == true)
             {
+                // Full reports go to sanitized files (see DiagnosticReports); the 16 KiB reply carries a summary and the path.
                 var policies = new JsonArray();
+                var slot = 0;
                 foreach (var window in windows())
                     try {
-                        policies.Add(new JsonObject { ["rendererId"] = window.RendererId,
-                            ["compatibility"] = (await window.Call(RendererMethod.CompatibilityDiagnostics, TimeSpan.FromSeconds(2)))?.DeepClone() });
+                        var report = (await window.Call(RendererMethod.CompatibilityDiagnostics, TimeSpan.FromSeconds(2)))?.DeepClone();
+                        var key = await DiagnosticReports.WindowKey(window, slot++);
+                        var path = await DiagnosticReports.Write(library.StorePath, "compatibility", key, DiagnosticReports.Document(report?["policy"]?["document"]), report, cancellationToken);
+                        policies.Add(new JsonObject { ["rendererId"] = window.RendererId, ["window"] = key, ["path"] = path, ["summary"] = DiagnosticReports.CompatibilitySummary(report) });
                     } catch (Exception error) { policies.Add(new JsonObject { ["rendererId"] = window.RendererId, ["error"] = Failure.Describe(error).Code }); }
                 health["compatibilityDiagnostics"] = policies;
             }
@@ -106,17 +114,18 @@ internal static partial class Program
             }
             if (command["domProbe"]?.GetValue<bool>() == true)
             {
-                // The fingerprint can exceed the 16 KiB command reply, so it is written beside the diagnostics log.
+                // The fingerprint can exceed the 16 KiB command reply, so it is written beside the diagnostics log,
+                // allow-list sanitized and named per window and page document.
                 var probes = new JsonArray();
+                var slot = 0;
                 foreach (var window in windows())
                 {
                     try
                     {
                         var probe = await window.Call(RendererMethod.DomProbe, TimeSpan.FromSeconds(15));
-                        var path = Path.Combine(library.StorePath, "diagnostics", "dom-probe-" + window.RendererId + ".json");
-                        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                        await File.WriteAllTextAsync(path, probe?.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }) ?? "null", cancellationToken);
-                        probes.Add(new JsonObject { ["rendererId"] = window.RendererId, ["path"] = path });
+                        var key = await DiagnosticReports.WindowKey(window, slot++);
+                        var path = await DiagnosticReports.Write(library.StorePath, "dom-probe", key, DiagnosticReports.Document(probe?["document"]), probe, cancellationToken);
+                        probes.Add(new JsonObject { ["rendererId"] = window.RendererId, ["window"] = key, ["path"] = path });
                     }
                     catch (Exception error)
                     {
@@ -140,19 +149,28 @@ internal static partial class Program
         }
         if (operation == "open" && windows().Length == 0)
             return new JsonObject { ["ok"] = true, ["waiting"] = true };
-        // The checked file stays open (no writers) and is streamed into the transfer store,
-        // so an import never holds the whole package as an array before parsing it.
-        await using var file = operation == "import" ? ImportFile.Open(JsonContract.String(command, "path")) : null;
-        if (windows().Length == 0)
-            throw new TrayActionException("not-connected");
-        Cdp? renderer = null;
-        while (renderer is null)
+        // The path and size are checked at once, so a wrong file fails without waiting. The
+        // file is opened again only when a window can take the import: no handle is held
+        // while waiting. The checked file then stays open (no writers) and is streamed into
+        // the transfer store, so an import never holds the whole package as an array.
+        if (operation == "import")
+            ImportFile.Open(JsonContract.String(command, "path")).Dispose();
+        // An import that arrives before Codex can show the library is kept and retried
+        // until a main window takes it, instead of failing after the wait.
+        JsonObject Deferred()
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            renderer = await RendererSelection.MainShell(windows());
-            if (renderer is null)
-                await Task.Delay(100, cancellationToken);
+            deferImport!(command);
+            return new JsonObject { ["ok"] = true, ["queued"] = true };
         }
+        if (windows().Length == 0)
+        {
+            if (operation == "import" && deferImport is not null) return Deferred();
+            throw new TrayActionException("not-connected");
+        }
+        Cdp renderer;
+        try { renderer = await RendererSelection.WaitForMainShell(windows, cancellationToken); }
+        catch (Exception error) when (operation == "import" && deferImport is not null && RendererSelection.IsWaitingForCodex(error)) { return Deferred(); }
+        await using var file = operation == "import" ? ImportFile.Open(JsonContract.String(command, "path")) : null;
         if (file is not null)
         {
             var token = library.StageTransfer(file);
@@ -180,6 +198,7 @@ internal static partial class Program
     }
     private static async Task<JsonNode> ExecuteRequest(Cdp cdp, Library library, JsonObject request, Func<Cdp[]> windows)
     {
+        NativeRendererSession.Requester.Value = cdp.RendererId;
         if (request["op"]?.GetValue<string>() == "background-view")
             return await cdp.SetBackgroundView(request["active"]?.GetValue<bool>() ?? throw new InvalidDataException("배경만 보기 상태가 필요합니다."));
         return await library.Handle(request,
@@ -242,7 +261,49 @@ internal static partial class Program
                             catch (Exception rollback) { Console.Error.WriteLine("창 복구 대기: " + rollback.Message); }
                         throw new InvalidDataException("일부 창에서 적용하지 못해 이전 적용 상태로 복원했습니다.");
                     }
-                });
+                },
+                new WindowApply(next => PrepareWindows(windows(), next), committed => PublishSummary(windows(), committed)));
+    }
+    /// <summary>How many windows decode an apply's media at the same time.</summary>
+    private const int ParallelPreparations = 3;
+    /// <summary>Imports waiting for a Codex main window at once; more are refused.</summary>
+    private const int MaxPendingImports = 8;
+    /// <summary>Pause between attempts while no window is connected (a connected one is polled by the selection itself).</summary>
+    private static readonly TimeSpan ImportRetryDelay = TimeSpan.FromSeconds(2);
+    /// <summary>Readies every open window for an apply without showing it, a few windows at a time.
+    /// Any open window that cannot prepare stops the apply; one that closed meanwhile no longer
+    /// takes part. Nothing is shown yet, so there is nothing to roll back.</summary>
+    internal static async Task PrepareWindows(IEnumerable<Cdp> participants, JsonObject next)
+    {
+        using var limit = new SemaphoreSlim(ParallelPreparations);
+        var failed = await Task.WhenAll(participants.Where(window => !window.IsClosed).Select(async window =>
+        {
+            await limit.WaitAsync();
+            try
+            {
+                await window.Call(RendererMethod.Prepare.With(next).Required(), TimeSpan.FromMinutes(5));
+                return false;
+            }
+            catch (Exception error)
+            {
+                if (window.IsClosed) return false;
+                DiagnosticLog.Record("apply-prepare-failure", error, reason: "id=" + window.RendererId);
+                return true;
+            }
+            finally { limit.Release(); }
+        }));
+        if (failed.Any(value => value))
+            throw new InvalidDataException("일부 창에서 적용하지 못해 이전 적용 상태로 복원했습니다.");
+    }
+    /// <summary>Shows a committed summary in every open window at once. A window that misses it
+    /// is recorded and resynchronized by the summary broadcast that follows every apply.</summary>
+    internal static async Task PublishSummary(IEnumerable<Cdp> participants, JsonObject committed)
+    {
+        await Task.WhenAll(participants.Where(window => !window.IsClosed).Select(async window =>
+        {
+            try { await window.Call(RendererMethod.ReceiveSummary.With(committed).Required()); }
+            catch (Exception error) { DiagnosticLog.Record("apply-publish-deferred", error, reason: "id=" + window.RendererId); }
+        }));
     }
     private static async Task Handle(Cdp cdp, Library library, string payload, string sessionId, Func<Cdp[]> windows,
         RendererReplies replies, RendererOwners rendererOwners, string replyTarget, Func<Cdp?> currentWindow, CancellationToken shuttingDown)
@@ -276,9 +337,14 @@ internal static partial class Program
             requestId = JsonContract.String(request, "requestId");
             if (request["sessionId"]?.GetValue<string>() != sessionId || request["contractVersion"]?.GetValue<int>() != ProtocolContract.RequestContractVersion)
                 throw new InvalidDataException("연결 계약 오류");
-            if (!ReferenceEquals(currentWindow(), cdp) || !rendererOwners.Accepts(replyTarget, requestId))
+            // Checked when the request runs, after any wait in its window's queue:
+            // a request from a replaced connection or renderer never acts on the new one.
+            if (!ReferenceEquals(currentWindow(), cdp) || cdp.IsClosed || !rendererOwners.Accepts(replyTarget, requestId))
                 throw new InvalidDataException("종료되거나 교체된 화면의 요청입니다.");
-            var result = await ExecuteRequest(cdp, library, request, windows);
+            // A round trip the host asks for after each setup; it touches nothing.
+            var result = request["op"]?.GetValue<string>() == "ping"
+                ? new JsonObject { ["ok"] = true }
+                : await ExecuteRequest(cdp, library, request, windows);
             operationCompleted = true;
             try
             {

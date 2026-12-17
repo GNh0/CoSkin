@@ -52,11 +52,34 @@
   const maximumMediaBytes = 512 * 1024 * 1024;
   let registering = 0;
   let closed = false;
-  let heartbeat = Date.now();
+  // Same liveness policy as the window bridge: the monotonic clock, 90 seconds
+  // of silence, checked every 15 seconds, and a fresh lease after a check that
+  // ran far too late (the machine slept or the process was frozen).
+  const leaseMs = 90000, leaseCheckMs = 15000;
+  const monotonic = () => performance.now();
+  let heartbeat = monotonic(), lastCheck = heartbeat;
   let lease;
+  // A registration nobody has read yet is a capability that was never used.
+  // It expires instead of staying valid until the session ends.
+  const unclaimedMediaMs = 120000;
+  // Features this session supports beyond contract 2. An older host ignores them.
+  const features = ["attach-generation", "media-owner"];
   const endpoint = globalThis.__coskinNativeEndpoint = {
     contractVersion: 2, ownerPid: request.ownerPid, pid: process.pid,
     nonce: request.nonce, pipeName, ready: false, client: null,
+    /** The loopback URL for a proxied token, only for the window that registered it. */
+    proxyTarget(token, rendererId) {
+      const registration = registrations.get(token);
+      if (closed || !registration || !endpoint.url) return null;
+      if (registration.owner !== undefined && registration.owner !== rendererId) return null;
+      registration.claimed = true;
+      return endpoint.url + "/media/" + token;
+    },
+    /** A window's debugger session ended: its media capabilities end with it. */
+    releaseOwner(rendererId) {
+      for (const [token, registration] of registrations)
+        if (registration.owner !== undefined && registration.owner === rendererId) releaseMedia({token});
+    },
     dispose() {
       if (closed) return;
       closed = true;
@@ -109,7 +132,8 @@
   const registerMedia = async (parameters) => {
     // The authenticated Loader verifies the asset SHA. Recheck its file identity
     // for every HTTP read without loading the whole asset into the main heap.
-    if (Object.keys(parameters).some((key) => !["path", "mime", "length", "hash"].includes(key)) ||
+    if (Object.keys(parameters).some((key) => !["path", "mime", "length", "hash", "rendererId"].includes(key)) ||
+        parameters.rendererId !== undefined && (!Number.isSafeInteger(parameters.rendererId) || parameters.rendererId <= 0) ||
         typeof parameters.path !== "string" || parameters.path.length > 32767 || parameters.path.includes("\0") ||
         !path.isAbsolute(parameters.path) || !mediaTypes.has(parameters.mime) ||
         !Number.isSafeInteger(parameters.length) || parameters.length < 1 || parameters.length > maximumMediaBytes ||
@@ -127,10 +151,18 @@
       let token;
       do { token = crypto.randomBytes(32).toString("hex"); } while (registrations.has(token));
       registrations.set(token, {path: filePath, mime: parameters.mime, length: parameters.length,
-        hash: parameters.hash, stat: opened.stat, streams: new Set()});
-      const proxyHost = globalThis.__coskinRendererBridge?.mediaProxyHost;
+        hash: parameters.hash, stat: opened.stat, streams: new Set(), owner: parameters.rendererId,
+        claimed: false, created: monotonic()});
+      const bridge = globalThis.__coskinRendererBridge;
+      const proxyHost = bridge?.mediaProxyHost;
+      // A window whose Fetch interception could not be enabled gets no proxy
+      // URL; its renderer moves to the transfer path at once instead of
+      // waiting for a video load to fail.
+      const proxyReady = parameters.rendererId === undefined || bridge?.proxyReady?.(parameters.rendererId) === true;
+      const video = parameters.mime.startsWith("video/");
       return {available: true, url: endpoint.url + "/media/" + token,
-        ...(typeof proxyHost === "string" && parameters.mime.startsWith("video/") ? {proxyUrl: proxyHost + token} : {}),
+        ...(typeof proxyHost === "string" && video && proxyReady ? {proxyUrl: proxyHost + token} : {}),
+        ...(video && !proxyReady ? {proxyUnavailable: true} : {}),
         mime: parameters.mime, length: parameters.length, token};
     } finally { registering--; await opened?.file.close(); }
   };
@@ -227,7 +259,7 @@
         const parameters = message.params;
         if (!parameters || typeof parameters !== "object" || Array.isArray(parameters))
           throw Error("Invalid CoSkin request");
-        let result;
+        let result, attach;
         if (!authenticated) {
           const nonce = parameters.nonce;
           if (message.method !== "CoSkin.authenticate" ||
@@ -239,7 +271,7 @@
           authenticated = true;
           endpoint.client = client;
           clearTimeout(authDeadline);
-          result = {contractVersion: 2, pid: process.pid, ownerPid: endpoint.ownerPid};
+          result = {contractVersion: 2, pid: process.pid, ownerPid: endpoint.ownerPid, features};
         } else {
           const bridge = globalThis.__coskinRendererBridge;
           switch (message.method) {
@@ -248,6 +280,8 @@
               if (!Number.isSafeInteger(parameters.rendererId) || parameters.rendererId <= 0)
                 throw Error("Invalid CoSkin window");
               result = await bridge.command(parameters.rendererId, parameters.method, parameters.parameters);
+              // Read after the command: it may have attached a new debugger session.
+              attach = bridge.attachState?.(parameters.rendererId) ?? undefined;
               break;
             case "CoSkin.detach": bridge.detach(parameters.rendererId); result = {}; break;
             case "CoSkin.runtimeInfo":
@@ -268,8 +302,8 @@
             default: throw Error("Unsupported CoSkin pipe command");
           }
         }
-        heartbeat = Date.now();
-        write(client, {id: message.id, result: result ?? {}});
+        heartbeat = monotonic();
+        write(client, attach ? {id: message.id, result: result ?? {}, attach} : {id: message.id, result: result ?? {}});
       } catch (error) {
         write(client, {id: message.id, error: {message: String(error.message).slice(0, 500)}});
         if (!authenticated) client.end();
@@ -338,6 +372,7 @@
       if (closed || !registration || !["GET", "HEAD"].includes(incoming.method)) {
         response.writeHead(404); response.end(); return;
       }
+      registration.claimed = true;
       void serveMedia(incoming, response, registration).catch(() => response.destroy());
       return;
     }
@@ -371,8 +406,14 @@
         params: {name: "__coskinRendererEvent", payload}});
     };
     lease = setInterval(() => {
-      if (Date.now() - heartbeat > 90000) endpoint.dispose();
-    }, 15000);
+      const now = monotonic();
+      if (now - lastCheck > leaseCheckMs * 3) heartbeat = now;
+      lastCheck = now;
+      if (now - heartbeat > leaseMs) { endpoint.dispose(); return; }
+      for (const [token, registration] of registrations)
+        if (!registration.claimed && registration.streams.size === 0 && now - registration.created > unclaimedMediaMs)
+          releaseMedia({token});
+    }, leaseCheckMs);
     lease.unref();
     pipe.listen(pipePath, () => {
       if (closed) { pipe.close(); return; }

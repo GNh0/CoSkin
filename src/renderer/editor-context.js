@@ -1,5 +1,6 @@
 // @ts-check
 import { uploadFile } from "./file-transfer.js";
+import { internalClick } from "./trusted-input.js";
 import { assetGuidanceUi } from "./media-guidance.js";
 import { typographyControls } from "./typography-controls.js";
 import { editorChrome, inspectorPreview } from "./editor-chrome.js";
@@ -322,7 +323,7 @@ export function editorContext(panel, inspectorRoot) {
             opacity: current.opacity ?? 1,
           }),
         );
-      const choose = panel.button(t("panel.setImage"), () => file.click());
+      const choose = panel.button(t("panel.setImage"), () => internalClick(file));
       choose.className = "image-picker";
       choose.prepend(icon("image"));
       body.append(choose, file, assetGuidanceUi(panel, layer));

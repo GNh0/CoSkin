@@ -3,8 +3,9 @@
 // Node: [tag, attributes?, ...children]; strings are text. Attribute keys that
 // start with "$" are fixture data: $rect [x, y, width, height], $style (computed
 // style values), $pseudo ({"::before": {...}}). The selector engine covers what the adapter and profiles use:
-// tag/*, #id, .class, [attr], [attr="v"|^=|*=|~=], :not(list), descendant and
-// child combinators and selector lists. Unsupported syntax throws so a profile
+// tag/*, #id, .class, [attr], [attr="v"|^=|*=|~=] (with an optional " i" flag),
+// :not(list), descendant and child combinators, selector lists and a leading
+// ":scope >" in querySelector(All). Unsupported syntax throws so a profile
 // cannot silently pass a test with a selector the fixture does not understand.
 import fs from "node:fs";
 
@@ -59,6 +60,12 @@ function parseList(source) {
             index = end + 1;
           } else value = ident();
           space();
+          // Case-insensitive flag: values are compared ignoring case.
+          if (/^[iI](?=\s*\])/.test(source.slice(index))) {
+            index++;
+            space();
+            operator += "i";
+          }
         }
         if (peek() !== "]") throw Error("selector: ] expected in " + source);
         index++;
@@ -132,9 +139,16 @@ function matchesCompound(element, part) {
   const tokens = (element.getAttribute("class") || "").split(/\s+/).filter(Boolean);
   if (part.classes.some((name) => !tokens.includes(name))) return false;
   for (const { name, operator, value } of part.attributes) {
-    const actual = element.getAttribute(name);
+    let actual = element.getAttribute(name);
     if (actual === null) return false;
     if (!operator) continue;
+    let expected = value;
+    if (operator.endsWith("i")) {
+      actual = actual.toLowerCase();
+      expected = value.toLowerCase();
+    }
+    if (operator === "=i" && actual !== expected) return false;
+    if (operator === "=i") continue;
     if (operator === "=" && actual !== value) return false;
     if (operator === "^=" && !actual.startsWith(value)) return false;
     if (operator === "$=" && !actual.endsWith(value)) return false;
@@ -320,6 +334,11 @@ export class FakeElement {
     return null;
   }
   querySelectorAll(selector) {
+    const scoped = /^\s*:scope\s*>\s*/.exec(selector);
+    if (scoped) {
+      const list = selectorList(selector.slice(scoped[0].length));
+      return this.children.filter((element) => matchesList(element, list));
+    }
     const list = selectorList(selector);
     return this.descendants().filter((element) => matchesList(element, list));
   }
