@@ -1,4 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0-windows</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
-  <ItemGroup><Compile Include="../../src/CoSkin.Loader/CompatibilityUpdateContract.cs;../../src/CoSkin.Loader/StableVersion.cs;../../src/CoSkin.Loader/AppCompatibilityStore.cs;../../src/CoSkin.Loader/JsonContract.cs" Link="%(Filename)%(Extension)" /></ItemGroup>
+  <ItemGroup><Compile Include="../../src/CoSkin.Loader/CompatibilityUpdateContract.cs;../../src/CoSkin.Loader/StableVersion.cs;../../src/CoSkin.Loader/AppCompatibilityStore.cs;../../src/CoSkin.Loader/AppTargets.g.cs;../../src/CoSkin.Loader/AtomicFile.cs;../../src/CoSkin.Loader/JsonContract.cs" Link="%(Filename)%(Extension)" /></ItemGroup>
 </Project>

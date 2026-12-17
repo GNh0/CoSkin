@@ -44,3 +44,4 @@ jobs:
       - run: dotnet run --project tests/CoSkin.HostTests -c Release
       - run: dotnet run --project tests/CoSkin.AssetStorageTests -c Release
       - run: dotnet run --project tests/CoSkin.PosterCacheTests -c Release
+      - run: dotnet build scripts/CoSkin.Publisher -c Release
