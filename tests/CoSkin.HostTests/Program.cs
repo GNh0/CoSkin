@@ -1074,6 +1074,7 @@ try
     var effectPackage = Package.Read(Package.Export(manifest, effectTheme, assets));
     Check(JsonNode.DeepEquals(effectPackage.Theme["customEffects"]?[0], effectDefinition), "패키지 내장 효과 정의 왕복 보존");
     await PipeTransportTests.Run(Check, scratch);
+    await PipeTransportTests.Run(Check, scratch, shutdownOnly: true);
     await TransferOwnerTests.Run(Check, scratch);
     await LibraryMediaTests.Run(Check, scratch);
     await BackgroundExportTests.Run(Check, scratch);

@@ -188,6 +188,7 @@ internal sealed class Cdp : IAsyncDisposable
     }
     private NamedPipeClientStream? pipe;
     private Task? receiveTask;
+    private volatile Task? shutdownReply;
     private int disposed;
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle handle, out uint processId);
@@ -254,6 +255,8 @@ internal sealed class Cdp : IAsyncDisposable
                 else DiagnosticLog.Record("pipe-receive", reason: "non-object message");
             }
         }
+        // The peer closes its stream after acknowledging dispose. Earlier EOFs still signal a lost connection.
+        catch (EndOfStreamException) when (shutdownReply?.IsCompletedSuccessfully == true) { }
         catch (Exception error) { if (!cancellation.IsCancellationRequested) DiagnosticLog.Record("pipe-receive", error); FailPending(error); }
         finally { stop.Cancel(); FailPending(new IOException("연결이 종료되었습니다.")); }
     }
@@ -313,6 +316,7 @@ internal sealed class Cdp : IAsyncDisposable
         var id = Interlocked.Increment(ref next);
         var completion = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
         pending[id] = completion;
+        if (method == "CoSkin.dispose") shutdownReply = completion.Task;
         var data = Encoding.UTF8.GetBytes(new JsonObject { ["id"] = id, ["method"] = method, ["params"] = parameters ?? new JsonObject() }.ToJsonString());
         if (data.Length > 8 * 1024 * 1024) { pending.TryRemove(id, out _); throw Invalid("파이프 요청 크기 제한"); }
         try

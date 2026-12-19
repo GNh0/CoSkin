@@ -5,10 +5,10 @@ namespace CoSkin;
 
 internal static class PipeTransportTests
 {
-    internal static async Task Run(Action<bool, string> check, string scratch, string? repositoryRoot = null, bool recoveryOnly = false, bool windowRecoveryOnly = false)
+    internal static async Task Run(Action<bool, string> check, string scratch, string? repositoryRoot = null, bool recoveryOnly = false, bool windowRecoveryOnly = false, bool shutdownOnly = false)
     {
         var repository = repositoryRoot ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
-        var output = Path.Combine(scratch, "pipe-response.json");
+        var output = Path.Combine(scratch, shutdownOnly ? "pipe-shutdown.json" : "pipe-response.json");
         var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
         var nameId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
         var start = new ProcessStartInfo("node") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
@@ -27,6 +27,18 @@ internal static class PipeTransportTests
                 new CodexInstallation("test", "1.0.0.0", "1.0.0", scratch), response["pipeName"]!.GetValue<string>(), nonce);
             await using var main = new Cdp();
             await main.ConnectPipe(connection);
+            if (shutdownOnly)
+            {
+                var log = Path.Combine(scratch, "diagnostics", "resident.jsonl");
+                int Errors() => File.Exists(log) ? File.ReadLines(log).Count(line => line.Contains("\"pipe-receive\"")) : 0;
+                var before = Errors();
+                await main.Send("CoSkin.dispose");
+                // Let the peer finish its stream before local cleanup races the reader.
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+                while (!main.IsClosed) await Task.Delay(10, deadline.Token);
+                check(Errors() == before, "정상 종료 응답 뒤 파이프가 닫히면 파일 오류를 남기지 않음");
+                return;
+            }
             await using var renderer = new Cdp(main, 1);
             if (windowRecoveryOnly)
             {
