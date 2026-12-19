@@ -158,6 +158,7 @@ test("실제 Controller·Decoration·GIF는 휠 범위와 숨김을 분리하고
     row = makeDecoration("sidebar.thread-row");
   const controller = Object.create(Controller.prototype);
   Object.assign(controller, {
+    summary: { motionPolicy: "system" },
     decorations: new Map([
       [1, background.d],
       [2, row.d],
@@ -217,6 +218,7 @@ test("실제 Controller·Decoration·GIF는 휠 범위와 숨김을 분리하고
     document.hidden = !native;
     const before = [background.player.index, row.player.index];
     controller.suspend(native);
+    controller.pauseMotion(true);
     assert.equal(controller.suspended, true);
     controller.onScroll({ type: "wheel", target: { closest: () => sidebar } });
     controller.onScroll({ type: "wheel", target: chat });
@@ -230,6 +232,7 @@ test("실제 Controller·Decoration·GIF는 휠 범위와 숨김을 분리하고
       "숨김 휠과 idle 종료가 GIF 시계를 깨우지 않는다",
     );
     document.hidden = false;
+    controller.pauseMotion(false);
     controller.suspend(false);
     assert.equal(controller.suspended, false);
     assert.deepEqual([background.player.index, row.player.index], before);
