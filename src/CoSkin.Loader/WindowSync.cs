@@ -95,8 +95,11 @@ internal readonly record struct WindowEffects(bool SendMotion, bool Paused, bool
     internal RendererScript Script()
     {
         var script = new RendererScript();
+        // Freeze a hidden player before revoking its slot. On restore grant
+        // the slot first so the player never restarts at the poster frame.
+        if (SendVisibility && Suspended) script.Call(RendererMethod.Suspend.With(true));
         if (SendMotion) script.Call(RendererMethod.PauseMotion.With(Paused));
-        if (SendVisibility) script.Call(RendererMethod.Suspend.With(Suspended));
+        if (SendVisibility && !Suspended) script.Call(RendererMethod.Suspend.With(false));
         return script;
     }
 }

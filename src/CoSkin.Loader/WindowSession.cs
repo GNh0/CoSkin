@@ -165,7 +165,16 @@ internal sealed class WindowSession
     {
         try
         {
-            await connection.Call(RendererMethod.PauseMotion.With(true), TimeSpan.FromSeconds(2));
+            // A hidden window leaves the budget before its next normal sync.
+            // Send both changes together so minimizing pauses without seeking.
+            if (Handle != IntPtr.Zero && !NativeWindow.Visible(Handle, pass.Owner))
+            {
+                var effects = WindowEffects.Plan(false, true, false, true, false);
+                LastVisible = null;
+                await connection.Run(effects.Script(), effects.Timeout);
+                LastVisible = false;
+            }
+            else await connection.Call(RendererMethod.PauseMotion.With(true), TimeSpan.FromSeconds(2));
             host.Playback.Set(Id, false);
             return true;
         }
@@ -358,7 +367,6 @@ internal sealed class WindowSession
                 rendererStage = "guest-bridge";
                 await InstallGuestBridge(cdp, document);
             }
-            await ReadLocatorHealth(cdp);
             rendererStage = "pending-response";
             await host.Replies.Deliver(replyTarget, (function, arguments) => cdp.Invoke(function, arguments, TimeSpan.FromSeconds(2)));
             var window = Handle;
@@ -388,6 +396,9 @@ internal sealed class WindowSession
             if (!effects.IsEmpty) await cdp.Run(effects.Script(), effects.Timeout);
             LastVisible = nativeVisible;
             host.Playback.Set(Id, playing);
+            // Minimized windows have no reliable surface geometry. Leave the
+            // sample due until visibility has actually been restored.
+            if (nativeVisible) await ReadLocatorHealth(cdp);
             RecordSuccess();
         }
         catch (Exception error) when (CodexPageContract.IsRecoverableRendererFailure(pageUrl, error, pass.SharedConnectionClosed))

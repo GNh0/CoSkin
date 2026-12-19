@@ -26,8 +26,11 @@ internal static class RendererCallsTests
         check(RendererScript.Expression(RendererMethod.Decode.With(new JsonObject { ["token"] = "t" }, "image/png")) == "window.__coskinDecode({\"token\":\"t\"},\"image/png\")",
             "페이지 함수는 window 전역 함수로 인수 순서대로 호출");
         var effects = WindowEffects.Plan(resync: false, previousPlaying: true, playing: false, previousVisible: true, visible: false);
-        check(effects.Script().Build() == "window.__coskin?.pauseMotion(true);window.__coskin?.suspend(true)" && effects.Timeout == TimeSpan.FromSeconds(2),
-            "재생·표시 변경은 기존과 같은 한 번의 왕복 스크립트");
+        check(effects.Script().Build() == "window.__coskin?.suspend(true);window.__coskin?.pauseMotion(true)" && effects.Timeout == TimeSpan.FromSeconds(2),
+            "최소화 시 영상 위치를 보존한 뒤 슬롯을 한 번의 요청으로 반환");
+        var restore = WindowEffects.Plan(false, false, true, false, true);
+        check(restore.Script().Build() == "window.__coskin?.pauseMotion(false);window.__coskin?.suspend(false)",
+            "창을 복원하기 전에 재생 권한을 먼저 부여");
         var compatibility = new RendererScript().Set(RendererGlobal.CompatibilityHotfix, null).Call(RendererMethod.ReceiveCompatibility.With((JsonNode?)null).OrElse(null)).Build();
         check(compatibility == "window.__coskinCompatibilityHotfix=null;(window.__coskin?.receiveCompatibility?.(null) ?? null)",
             "호환 핫픽스 전달은 전역 설정과 컨트롤러 호출을 한 식으로 유지");

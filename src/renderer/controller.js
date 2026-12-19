@@ -255,6 +255,7 @@ export class Controller {
     return guestBridgeSource();
   }
   locatorHealth() {
+    if (this.suspended || document.hidden) return null;
     return this.adapter.locatorHealth?.() ?? null;
   }
   compatibilityDiagnostics() {
@@ -806,6 +807,9 @@ export class Controller {
   pauseMotion(value) {
     if (this.nativeMotionPaused === value) return;
     this.nativeMotionPaused = value;
+    // Visibility already froze the players. Revoking their budget here
+    // would turn a pause into a stop and reset both video and GIF positions.
+    if (this.suspended) return;
     if (value) this.stopReplay(false);
     for (const dec of this.decorations.values())
       if (value) {
@@ -841,7 +845,11 @@ export class Controller {
         d.serialized = null;
       }
     } else {
-      for (const d of this.decorations.values()) d.setSuspended(false);
+      const blocked = this.motionBlocked;
+      for (const d of this.decorations.values()) {
+        if (blocked) d.setPlaying(false);
+        d.setSuspended(false);
+      }
       this.needsRender = false;
       this.render();
       // Guests were not kept alive while hidden; renew them now.

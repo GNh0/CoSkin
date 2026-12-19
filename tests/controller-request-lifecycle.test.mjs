@@ -529,3 +529,31 @@ test("on-demand video counters prioritize the background and include no URLs or 
   assert.equal(result.clips[0].dropped, 1);
   assert.doesNotMatch(JSON.stringify(result), /private|secret/);
 });
+
+test("minimizing freezes playback through budget revocation and skips hidden locator checks", () => {
+  const api = runtime(), controller = api.controller();
+  const events = [];
+  controller.render = () => events.push("render");
+  controller.stopReplay = () => {};
+  controller.adapter = { locatorHealth: () => "visible" };
+  controller.decorations.set({}, {
+    cancel() {},
+    setSuspended: value => events.push(value ? "freeze" : "thaw"),
+    setPlaying: value => events.push(value ? "play" : "stop"),
+  });
+  controller.suspend(true);
+  controller.pauseMotion(true);
+  assert.equal(controller.locatorHealth(), null);
+  controller.pauseMotion(false);
+  controller.suspend(false);
+  assert.deepEqual(events, ["freeze", "thaw", "render"]);
+  assert.equal(controller.locatorHealth(), "visible");
+  api.document.hidden = true;
+  assert.equal(controller.locatorHealth(), null);
+  api.document.hidden = false;
+  events.length = 0;
+  controller.suspend(true);
+  controller.pauseMotion(true);
+  controller.suspend(false);
+  assert.deepEqual(events, ["freeze", "stop", "thaw", "render"]);
+});
