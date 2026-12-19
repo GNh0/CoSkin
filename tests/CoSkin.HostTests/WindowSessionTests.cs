@@ -133,6 +133,11 @@ internal static class WindowSessionTests
 
     private static void CheckEffects(Action<bool, string> check)
     {
+        var now = TimeSpan.FromSeconds(30);
+        check(WindowSession.AfterRestore(now - TimeSpan.FromSeconds(1), now) == now + TimeSpan.FromSeconds(5),
+            "restore delays an overdue locator check until layout settles");
+        check(WindowSession.AfterRestore(now + TimeSpan.FromSeconds(15), now) == now + TimeSpan.FromSeconds(15),
+            "restore preserves a later scheduled locator check");
         var resync = WindowEffects.Plan(resync: true, previousPlaying: false, playing: false, previousVisible: true, visible: true);
         check(resync.SendMotion && resync.SendVisibility && resync.Paused && !resync.Suspended && resync.Timeout == TimeSpan.FromSeconds(5),
             "재연결·재주입·실패한 주기 뒤에는 재생과 표시 상태를 모두 다시 보내고 5초를 허용");

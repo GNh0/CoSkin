@@ -33,6 +33,7 @@ test("the pipe name follows the resident's identity + normalized store hash", ()
     .update("DESKTOP-A1FQE5F\\User\nC:\\USERS\\USER\\APPDATA\\LOCAL\\COSKIN")
     .digest("hex")
     .toUpperCase();
+  assert.equal(pipeName("test", "./.tmp/store"), pipeName("test", path.win32.resolve("./.tmp/store")));
   for (const store of ["C:\\Users\\User\\AppData\\Local\\CoSkin", "C:\\Users\\User\\AppData\\Local\\CoSkin\\", "C:/Users/User/AppData/Local/CoSkin"])
     assert.equal(pipeName("DESKTOP-A1FQE5F\\User", store), "\\\\.\\pipe\\CoSkin-" + expected);
   assert.deepEqual(healthRequest(), { version: 1, command: { op: "health", domProbe: true, compatibilityDiagnostics: true } });

@@ -255,7 +255,7 @@ export class Controller {
     return guestBridgeSource();
   }
   locatorHealth() {
-    if (this.suspended || document.hidden) return null;
+    if (this.suspended || globalThis.document?.hidden) return null;
     return this.adapter.locatorHealth?.() ?? null;
   }
   compatibilityDiagnostics() {

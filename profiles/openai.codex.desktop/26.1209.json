@@ -4,11 +4,23 @@
   "appId": "openai.codex.desktop",
   "minAppVersion": "26.1209",
   "extends": "26.924",
-  "note": "Codex 26.1209 (Chromium build) dropped the icon-only navigation rail; destinations moved into the sidebar list and the CoSkin entry joins the sidebar header buttons. The hooks themselves are inherited; only what health should expect changes. Checked with coskin probe on 26.1209.22210: rail absent, project rows present.",
+  "note": "Codex 26.1209 (Chromium build) dropped the icon-only navigation rail; destinations moved into the sidebar list and the CoSkin entry joins the sidebar header buttons. The page sidebar marker also covers builds without a panel appearance attribute. Checked with coskin probe on 26.1209.22210: rail absent, project rows present.",
   "anchors": {
     "navigation.rail": { "expect": "legacy" }
   },
   "targets": {
-    "navigation.bar": { "expect": "legacy" }
+    "navigation.bar": { "expect": "legacy" },
+    "sidebar.surface": {
+      "cardinality": "first",
+      "expect": "core",
+      "chain": [
+        [
+          { "id": "appearance", "strategy": "data", "selector": "aside[data-app-shell-left-panel-appearance=\"default\"]" },
+          { "id": "page-sidebar", "strategy": "data", "from": "[data-app-shell-page-sidebar=\"true\"] aside [data-sidebar-nav-list]", "closest": "aside", "onlyWithout": "[data-app-shell-left-panel-appearance]" }
+        ],
+        { "id": "nav-list-aside", "strategy": "structure", "from": "[data-sidebar-nav-list]", "closest": "aside", "onlyWithout": "[data-app-shell-left-panel-appearance]" },
+        { "id": "nav-aside", "strategy": "aria", "confidence": "low", "from": "nav", "closest": "aside", "onlyWithout": "[data-app-shell-left-panel-appearance],[data-sidebar-nav-list]" }
+      ]
+    }
   }
 }

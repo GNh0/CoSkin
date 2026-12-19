@@ -20,7 +20,7 @@ export const APP_ID = "openai.codex.desktop";
 
 /** Resident pipe: CoSkin- + SHA-256("DOMAIN\\user" + "\n" + upper-case normalized store path). */
 export function pipeName(identity, storePath) {
-  const store = path.win32.normalize(storePath).replace(/\\+$/, "").toUpperCase();
+  const store = path.win32.resolve(storePath).replace(/\\+$/, "").toUpperCase();
   const key = crypto
     .createHash("sha256")
     .update(identity + "\n" + store, "utf8")

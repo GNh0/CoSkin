@@ -213,6 +213,13 @@ internal sealed class WindowSession
         protection = null;
     }
 
+    // A restored window needs a layout pass before geometry-dependent hooks are reliable.
+    internal static TimeSpan AfterRestore(TimeSpan due, TimeSpan now)
+    {
+        var settled = now + TimeSpan.FromSeconds(5);
+        return due < settled ? settled : due;
+    }
+
     // Locator health changes only with the page, so it is read a while after the
     // renderer's first render and then once a minute. It never fails the sync.
     private async Task ReadLocatorHealth(Cdp cdp)
@@ -394,6 +401,8 @@ internal sealed class WindowSession
             var resync = newlyConnected || initialized || LastVisible is null;
             var effects = WindowEffects.Plan(resync, previousPlaying, playing, LastVisible, nativeVisible);
             if (!effects.IsEmpty) await cdp.Run(effects.Script(), effects.Timeout);
+            if (nativeVisible && LastVisible != true)
+                nextHealth = AfterRestore(nextHealth, MonotonicClock.Now);
             LastVisible = nativeVisible;
             host.Playback.Set(Id, playing);
             // Minimized windows have no reliable surface geometry. Leave the

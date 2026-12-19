@@ -59,7 +59,7 @@ const golden = [
   ["summary.surface", "summary", null, {}],
 ];
 
-test("bundled Codex profiles load, 26.1209 inherits 26.924 and only changes expectations", () => {
+test("bundled Codex profiles load, 26.1209 inherits 26.924 with updated sidebar hooks", () => {
   const [base, current] = appProfiles.get(APP);
   assert.equal(base.minAppVersion, "26.924");
   assert.equal(current.minAppVersion, "26.1209");
@@ -199,6 +199,18 @@ test("hover previews and pointer context still come from the thread-row profile 
   assert.ok(adapter.hoveredThread);
   adapter.pointer(byFixtureId(document, "main"));
   assert.equal(adapter.hoveredThread, null);
+});
+
+test("the page sidebar marker identifies the 26.1215 navigation pane without overriding floating panels", () => {
+  const document = load();
+  const sidebar = byFixtureId(document, "sidebar");
+  sidebar.parentElement.setAttribute("data-app-shell-page-sidebar", "true");
+  stripAttribute(document, "data-app-shell-left-panel-appearance");
+  const resolve = () => new CodexAdapter(document, "26.1215.41732").locator.resolve("sidebar.surface");
+  assert.equal(resolve().strategy, "data");
+  assert.equal(resolve().fallback, false);
+  sidebar.setAttribute("data-app-shell-left-panel-appearance", "floating");
+  assert.equal(resolve().status, "missing");
 });
 
 test("a renamed sidebar marker falls back to the aside holding the navigation list", () => {
@@ -419,6 +431,9 @@ test("the controller exposes the locator health report in compatibility diagnost
   assert.equal(diagnostics.policy.profile, "openai.codex.desktop@26.1209");
   assert.equal(diagnostics.locator.targets["main.surface"].status, "found");
   assert.deepEqual(controller.locatorHealth().summary.missing, []);
+  controller.suspended = true;
+  assert.equal(controller.locatorHealth(), null);
+  controller.suspended = false;
   // Hosts and tests that stub the adapter still get a report shape.
   controller.adapter = { compatibility: new AppCompatibility("26.1209.1"), paintDiscovery: {} };
   assert.equal(controller.compatibilityDiagnostics().locator, null);
