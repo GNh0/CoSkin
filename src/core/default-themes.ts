@@ -1,4 +1,4 @@
-import type { ThemeDocument, Rule } from "./contracts.ts";
+import type { ThemeDocument, ThemeState, Rule } from "./contracts.ts";
 interface Palette {
   app: string;
   sidebar: string;
@@ -10,83 +10,25 @@ interface Palette {
   border: string;
 }
 function theme(id: string, name: string, palette: Palette): ThemeDocument {
-  const rules: Rule[] = [
-    {
-      id: "app",
-      target: "app.background",
-      states: {
-        base: { style: { background: { color: palette.app, opacity: 1 } } },
-      },
-    },
-    {
-      id: "main",
-      target: "main.surface",
-      states: {
-        base: {
-          style: {
-            background: { color: palette.app, opacity: 1 },
-            text: { color: palette.ink },
-          },
-        },
-      },
-    },
-    {
-      id: "sidebar",
-      target: "sidebar.surface",
-      states: {
-        base: {
-          style: {
-            background: { color: palette.sidebar, opacity: 1 },
-            text: { color: palette.ink },
-          },
-        },
-      },
-    },
-    {
-      id: "rail",
-      target: "navigation.bar",
-      states: {
-        base: { style: { background: { color: palette.rail, opacity: 1 } } },
-      },
-    },
-    {
-      id: "composer",
-      target: "composer.surface",
-      states: {
-        base: {
-          style: {
-            background: { color: palette.composer, opacity: 1 },
-            border: { color: palette.border, widthPx: 1, radiusPx: 16 },
-            text: { color: palette.ink },
-          },
-        },
-      },
-    },
+  const fill = (color: string) => ({ background: { color, opacity: 1 } });
+  const text = () => ({ text: { color: palette.ink } });
+  const border = (radiusPx: number) => ({ border: { color: palette.border, widthPx: 1, radiusPx } });
+  const surface = (id: string, target: string, style: NonNullable<ThemeState["style"]>): Rule =>
+    ({ id, target, states: { base: { style } } });
+  const rules = [
+    surface("app", "app.background", fill(palette.app)),
+    surface("main", "main.surface", { ...fill(palette.app), ...text() }),
+    surface("sidebar", "sidebar.surface", { ...fill(palette.sidebar), ...text() }),
+    surface("rail", "navigation.bar", fill(palette.rail)),
+    surface("composer", "composer.surface", { ...fill(palette.composer), ...border(16), ...text() }),
     {
       id: "threads",
       target: "sidebar.thread-row",
       states: {
-        base: {
-          style: {
-            text: { color: palette.ink },
-          },
-        },
-        selected: {
-          style: {
-            background: { color: palette.selected, opacity: 1 },
-          },
-        },
-        hover: {
-          style: {
-            background: { color: palette.hover, opacity: 1 },
-          },
-        },
-        selectedHover: {
-          style: {
-            background: { color: palette.selected, opacity: 1 },
-            border: { color: palette.border, widthPx: 1, radiusPx: 8 },
-          },
-        },
+        base: { style: text() },
+        selected: { style: fill(palette.selected) },
+        hover: { style: fill(palette.hover) },
+        selectedHover: { style: { ...fill(palette.selected), ...border(8) } },
       },
     },
   ];

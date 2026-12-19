@@ -1,6 +1,3 @@
-using System.Collections.Concurrent;
-using System.Text.Json.Nodes;
-
 namespace CoSkin;
 
 /// <summary>One window's locator health, read from the renderer's <c>locatorHealth()</c> summary.</summary>

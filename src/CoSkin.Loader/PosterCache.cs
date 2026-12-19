@@ -1,7 +1,5 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
-using System.Text;
-using System.Text.RegularExpressions;
 
 namespace CoSkin;
 
@@ -25,14 +23,14 @@ internal sealed class PosterCache
         if (string.IsNullOrWhiteSpace(assetRoot) || assetRoot.Length > 2048 || assetRoot.Any(char.IsControl) ||
             !Path.IsPathFullyQualified(assetRoot) || assetRoot.StartsWith("\\\\?\\", StringComparison.Ordinal) ||
             assetRoot.StartsWith("\\\\.\\", StringComparison.Ordinal) || assetRoot.IndexOf(':', 2) >= 0)
-            throw new InvalidDataException("미리보기 캐시 경로 오류");
+            throw Invalid("미리보기 캐시 경로 오류");
         if (budgetBytes <= 0 || budgetBytes > MaxCacheBytes) throw new ArgumentOutOfRangeException(nameof(budgetBytes));
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(assetRoot));
         RejectLinks(root);
-        if (File.Exists(root)) throw new InvalidDataException("미리보기 보관 위치는 폴더여야 합니다.");
+        if (File.Exists(root)) throw Invalid("미리보기 보관 위치는 폴더여야 합니다.");
         directory = Path.Combine(root, DirectoryName);
         RejectLinks(directory);
-        if (File.Exists(directory)) throw new InvalidDataException("미리보기 캐시 위치에 파일이 있습니다.");
+        if (File.Exists(directory)) throw Invalid("미리보기 캐시 위치에 파일이 있습니다.");
         budget = budgetBytes;
     }
 
@@ -75,11 +73,11 @@ internal sealed class PosterCache
         {
             var path = PathForHash(hash);
             ValidatePng(bytes);
-            if (bytes.LongLength > budget) throw new InvalidDataException("미리보기 캐시 용량 제한");
+            if (bytes.LongLength > budget) throw Invalid("미리보기 캐시 용량 제한");
             RejectLinks(directory);
             Directory.CreateDirectory(directory);
             RejectLinks(directory);
-            if (Directory.Exists(path)) throw new InvalidDataException("미리보기 파일 위치에 폴더가 있습니다.");
+            if (Directory.Exists(path)) throw Invalid("미리보기 파일 위치에 폴더가 있습니다.");
             // Leave the old same-key poster intact until an atomic replacement has completed.
             Prune(bytes.LongLength, path);
             var temporary = Path.Combine(directory, Path.GetFileNameWithoutExtension(path) + ".poster-" + Guid.NewGuid().ToString("N") + ".tmp");
@@ -106,10 +104,10 @@ internal sealed class PosterCache
 
     private string PathForHash(string hash)
     {
-        if (hash is null || !Hash.IsMatch(hash)) throw new InvalidDataException("미리보기 자산 해시 오류");
+        if (hash is null || !Hash.IsMatch(hash)) throw Invalid("미리보기 자산 해시 오류");
         var path = Path.GetFullPath(Path.Combine(directory, hash.ToLowerInvariant() + ".png"));
         if (!path.StartsWith(directory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("미리보기 캐시 경로 오류");
+            throw Invalid("미리보기 캐시 경로 오류");
         RejectLinks(path);
         return path;
     }
@@ -153,53 +151,53 @@ internal sealed class PosterCache
     {
         if (bytes is null || bytes.Length is < 57 or > MaxPosterBytes ||
             !bytes.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
-            throw new InvalidDataException("미리보기는 4MB 이하 정적 PNG여야 합니다.");
+            throw Invalid("미리보기는 4MB 이하 정적 PNG여야 합니다.");
         var header = false; var ended = false; var data = false; var dataEnded = false; var palette = false;
         uint width = 0, height = 0; byte depth = 0, color = 0;
         using var compressed = new MemoryStream();
         for (var offset = 8; offset < bytes.Length;)
         {
-            if (bytes.Length - offset < 12) throw new InvalidDataException("미리보기 PNG 청크 오류");
+            if (bytes.Length - offset < 12) throw Invalid("미리보기 PNG 청크 오류");
             var count = BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(offset, 4));
-            if (count > bytes.Length - offset - 12) throw new InvalidDataException("미리보기 PNG 청크 오류");
+            if (count > bytes.Length - offset - 12) throw Invalid("미리보기 PNG 청크 오류");
             var length = checked((int)count);
             var type = Encoding.ASCII.GetString(bytes, offset + 4, 4);
             if (type.Any(c => c is not (>= 'a' and <= 'z') and not (>= 'A' and <= 'Z')) ||
                 Crc(bytes.AsSpan(offset + 4, length + 4)) != BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(offset + length + 8, 4)))
-                throw new InvalidDataException("미리보기 PNG 체크섬 오류");
+                throw Invalid("미리보기 PNG 체크섬 오류");
             var payload = bytes.AsSpan(offset + 8, length);
-            if (!header && type != "IHDR") throw new InvalidDataException("미리보기 PNG 헤더 오류");
+            if (!header && type != "IHDR") throw Invalid("미리보기 PNG 헤더 오류");
             switch (type)
             {
                 case "IHDR":
-                    if (header || length != 13) throw new InvalidDataException("미리보기 PNG 헤더 오류");
+                    if (header || length != 13) throw Invalid("미리보기 PNG 헤더 오류");
                     header = true; width = BinaryPrimitives.ReadUInt32BigEndian(payload); height = BinaryPrimitives.ReadUInt32BigEndian(payload[4..]);
                     depth = payload[8]; color = payload[9];
                     if (width is 0 or > MaxDimension || height is 0 or > MaxDimension || payload[10] != 0 || payload[11] != 0 || payload[12] != 0 ||
                         !(color switch { 0 => depth is 1 or 2 or 4 or 8 or 16, 2 or 4 or 6 => depth is 8 or 16, 3 => depth is 1 or 2 or 4 or 8, _ => false }))
-                        throw new InvalidDataException("미리보기 PNG 해상도·형식 제한");
+                        throw Invalid("미리보기 PNG 해상도·형식 제한");
                     break;
                 case "PLTE":
-                    if (data || palette || length is < 3 or > 768 || length % 3 != 0) throw new InvalidDataException("미리보기 PNG 팔레트 오류");
+                    if (data || palette || length is < 3 or > 768 || length % 3 != 0) throw Invalid("미리보기 PNG 팔레트 오류");
                     palette = true;
                     break;
                 case "IDAT":
-                    if (dataEnded || (color == 3 && !palette)) throw new InvalidDataException("미리보기 PNG 영상 데이터 오류");
+                    if (dataEnded || (color == 3 && !palette)) throw Invalid("미리보기 PNG 영상 데이터 오류");
                     data = true; compressed.Write(payload);
                     break;
                 case "IEND":
-                    if (!data || length != 0 || offset + 12 != bytes.Length) throw new InvalidDataException("미리보기 PNG 끝 오류");
+                    if (!data || length != 0 || offset + 12 != bytes.Length) throw Invalid("미리보기 PNG 끝 오류");
                     ended = true;
                     break;
                 default:
-                    if (type == "acTL" || char.IsUpper(type[0])) throw new InvalidDataException("미리보기는 정적 PNG여야 합니다.");
+                    if (type == "acTL" || char.IsUpper(type[0])) throw Invalid("미리보기는 정적 PNG여야 합니다.");
                     if (data) dataEnded = true;
                     break;
             }
             offset += length + 12;
         }
-        if (!ended || compressed.Length == 0) throw new InvalidDataException("미리보기 PNG 영상 데이터가 없습니다.");
-        var channels = color switch { 0 or 3 => 1, 2 => 3, 4 => 2, 6 => 4, _ => throw new InvalidDataException("미리보기 PNG 색 형식 오류") };
+        if (!ended || compressed.Length == 0) throw Invalid("미리보기 PNG 영상 데이터가 없습니다.");
+        var channels = color switch { 0 or 3 => 1, 2 => 3, 4 => 2, 6 => 4, _ => throw Invalid("미리보기 PNG 색 형식 오류") };
         var rowBytes = checked((int)(((ulong)width * (uint)channels * depth + 7) / 8));
         var row = new byte[rowBytes];
         compressed.Position = 0;
@@ -209,12 +207,12 @@ internal sealed class PosterCache
             for (uint y = 0; y < height; y++)
             {
                 var filter = decoded.ReadByte();
-                if (filter is < 0 or > 4) throw new InvalidDataException("미리보기 PNG 픽셀 데이터 오류");
+                if (filter is < 0 or > 4) throw Invalid("미리보기 PNG 픽셀 데이터 오류");
                 decoded.ReadExactly(row);
             }
-            if (decoded.ReadByte() != -1) throw new InvalidDataException("미리보기 PNG 픽셀 크기 오류");
+            if (decoded.ReadByte() != -1) throw Invalid("미리보기 PNG 픽셀 크기 오류");
         }
-        catch (EndOfStreamException error) { throw new InvalidDataException("미리보기 PNG 픽셀 데이터 오류", error); }
+        catch (EndOfStreamException error) { throw Invalid("미리보기 PNG 픽셀 데이터 오류", error); }
     }
 
     private static uint[] BuildCrcTable()

@@ -1,30 +1,17 @@
 // @ts-check
 import { h, icon } from "./components.js";
 import { t } from "./messages.js";
-import {
-  searchablePicker,
-  libraryPagination,
-  restoreLibraryFocus,
-} from "./library-controls.js";
+import { searchablePicker, libraryPagination, restoreLibraryFocus } from "./library-controls.js";
 import { paginationState } from "../core/library-pagination.js";
-import {
-  clearDetailDraft,
-  detailDraft,
-  updateDetailDraft,
-} from "./detail-navigation.js";
-import {
-  folderOptions,
-  folderDescendants,
-  folderIndex,
-} from "../core/library-folders.js";
+import { clearDetailDraft, detailDraft, updateDetailDraft } from "./detail-navigation.js";
+import { folderOptions, folderDescendants, folderIndex } from "../core/library-folders.js";
 /** @typedef {import("./panel.js").Panel} Panel */
 /** @typedef {import("./library-types.js").Organization} Organization */
 /**
  * @param {Panel} panel
  * @returns {Organization}
  */
-export const organization = (panel) =>
-  panel.c.summary.organization || { groups: {}, themes: {} };
+export const organization = panel => panel.c.summary.organization || { groups: {}, themes: {} };
 /**
  * @param {Panel} panel
  * @param {string} id
@@ -36,14 +23,11 @@ export function favoriteButton(panel, id, name) {
     panel.c.update("organization-write", {
       id,
       metadata: { favorite: !favorite },
-    }),
+    })
   );
   button.className = "favorite-button";
   button.setAttribute("aria-pressed", String(favorite));
-  button.setAttribute(
-    "aria-label",
-    t(favorite ? "unfavoriteTheme" : "favoriteTheme", { name }),
-  );
+  button.setAttribute("aria-label", t(favorite ? "unfavoriteTheme" : "favoriteTheme", { name }));
   button.title = /** @type {string} */ (button.getAttribute("aria-label"));
   button.append(icon("star"));
   return button;
@@ -66,7 +50,7 @@ export function organizationForm(panel) {
     options: folderOptions(data.groups, data.groupParents || {}),
     value: groupId,
     inlineLabel: false,
-    onChange: (value) => {
+    onChange: value => {
       groupId = value;
       track();
     },
@@ -96,42 +80,34 @@ export function organizationForm(panel) {
     h("label", { text: t("tags") }, [tags]),
     h("p", { class: "muted", text: t("organizationHint") }),
     // The favourite toggle lives beside the theme name and saves at once.
-    h("div", { class: "detail-actions" }, [save]),
+    h("div", { class: "detail-actions" }, [save])
   );
   const values = () => ({ groupId, tags: tags.value });
   /** @param {{ groupId: string, tags: string }} input */
-  const saveOrganization = async (input) => {
+  const saveOrganization = async input => {
     await panel.c.update("organization-write", {
       id: panel.selected,
       metadata: {
         groupId: input.groupId || null,
         tags: input.tags
           .split(/\r?\n/u)
-          .map((value) => value.trim())
+          .map(value => value.trim())
           .filter(Boolean),
       },
     });
     clearDetailDraft(panel, "organization", input);
   };
-  const track = () =>
-    updateDetailDraft(
-      panel,
-      "organization",
-      values(),
-      baseline,
-      saveOrganization,
-    );
+  const track = () => updateDetailDraft(panel, "organization", values(), baseline, saveOrganization);
   tags.addEventListener("input", track);
   track();
-  root.onsubmit = (event) => {
+  root.onsubmit = event => {
     event.preventDefault();
     panel.action(() => saveOrganization(values()))();
   };
   return root;
 }
 /** @param {import("./library-types.js").LibraryPanel} panel */
-const libraryBlocked = (panel) =>
-  !!(panel.busy || panel.externalApplying || panel.c.externalApplying);
+const libraryBlocked = panel => !!(panel.busy || panel.externalApplying || panel.c.externalApplying);
 
 /**
  * @param {Panel} panel
@@ -139,27 +115,19 @@ const libraryBlocked = (panel) =>
  */
 export function openGroupManager(
   panel,
-  {
-    create = false,
-    selected = null,
-    parent = "",
-    returnFocus = "library-options",
-  } = {},
+  { create = false, selected = null, parent = "", returnFocus = "library-options" } = {}
 ) {
   const data = organization(panel);
   panel.manageGroups = true;
   panel.batchOrganizationOpen = false;
   panel.libraryOptionsOpen = false;
   panel.groupManagerCreate = create;
-  panel.groupManagerSelected = Object.hasOwn(data.groups, /** @type {string} */ (selected))
-    ? selected
-    : null;
+  panel.groupManagerSelected = Object.hasOwn(data.groups, /** @type {string} */ (selected)) ? selected : null;
   panel.groupCreateParent = Object.hasOwn(data.groups, parent) ? parent : "";
   panel.groupManagerQuery = "";
-  const position = folderOptions(
-    data.groups,
-    data.groupParents || {},
-  ).findIndex(([id]) => id === panel.groupManagerSelected);
+  const position = folderOptions(data.groups, data.groupParents || {}).findIndex(
+    ([id]) => id === panel.groupManagerSelected
+  );
   panel.groupManagerPage = Math.floor(Math.max(0, position) / 12);
   panel.groupDelete = null;
   panel.libraryDialogReturnFocus = returnFocus;
@@ -174,10 +142,7 @@ export function openGroupManager(
  * @param {Panel} panel
  * @param {{ key: string, title: string, content: Node, initialFocus: string, close: () => void }} dialogOptions
  */
-export function libraryDialog(
-  panel,
-  { key, title, content, initialFocus, close },
-) {
+export function libraryDialog(panel, { key, title, content, initialFocus, close }) {
   const dialog = h("dialog", {
     class: "library-dialog",
     "aria-label": title,
@@ -197,36 +162,30 @@ export function libraryDialog(
       "aria-label": t("close"),
       onclick: dismiss,
     },
-    [icon("close")],
+    [icon("close")]
   );
   cancel.disabled = libraryBlocked(panel);
-  dialog.append(
-    h("div", { class: "library-dialog-header" }, [
-      h("h2", { text: title }),
-      cancel,
-    ]),
-    content,
-  );
+  dialog.append(h("div", { class: "library-dialog-header" }, [h("h2", { text: title }), cancel]), content);
   if (panel.message)
     dialog.append(
       h("output", {
         role: "status",
         class: "library-dialog-status",
         text: panel.message,
-      }),
+      })
     );
-  dialog.addEventListener("cancel", (event) => {
+  dialog.addEventListener("cancel", event => {
     event.preventDefault();
     dismiss();
   });
   dialog.addEventListener(
     "keydown",
-    (event) => {
+    event => {
       if (event.key !== "Escape") return;
       // A picker's Escape must close the picker without also dismissing the dialog.
       const path = event.composedPath?.() || [];
       if (
-        path.some((target) => {
+        path.some(target => {
           const element = /** @type {HTMLDetailsElement} */ (target);
           return element.tagName === "DETAILS" && element.open;
         })
@@ -238,9 +197,9 @@ export function libraryDialog(
       event.preventDefault();
       dismiss();
     },
-    true,
+    true
   );
-  dialog.addEventListener("click", (event) => {
+  dialog.addEventListener("click", event => {
     if (event.target !== dialog) return;
     const rect = dialog.getBoundingClientRect?.();
     if (
@@ -259,7 +218,7 @@ export function libraryDialog(
     if (typeof dialog.showModal === "function") dialog.showModal();
     else dialog.setAttribute("open", "");
     const candidate = [...dialog.querySelectorAll("[data-library-focus]")].some(
-      (element) => element.getAttribute("data-library-focus") === pendingFocus,
+      element => element.getAttribute("data-library-focus") === pendingFocus
     );
     restoreLibraryFocus(dialog, candidate ? pendingFocus : initialFocus);
   });
@@ -272,15 +231,8 @@ export function libraryDialog(
 /** @param {Panel} panel */
 export function groupManager(panel) {
   const current = organization(panel);
-  if (
-    panel.groupCreateParent &&
-    !Object.hasOwn(current.groups, panel.groupCreateParent)
-  )
-    panel.groupCreateParent = "";
-  if (
-    panel.groupManagerSelected &&
-    !Object.hasOwn(current.groups, panel.groupManagerSelected)
-  )
+  if (panel.groupCreateParent && !Object.hasOwn(current.groups, panel.groupCreateParent)) panel.groupCreateParent = "";
+  if (panel.groupManagerSelected && !Object.hasOwn(current.groups, panel.groupManagerSelected))
     panel.groupManagerSelected = null;
   const nameDrafts = (panel.groupNameDrafts ??= {});
   const parentDrafts = (panel.groupParentDrafts ??= {});
@@ -295,9 +247,7 @@ export function groupManager(panel) {
     editor.replaceChildren();
     const id = panel.groupManagerSelected;
     if (!id || !Object.hasOwn(current.groups, id)) return;
-    const path =
-      allFolders.find(([candidate]) => candidate === id)?.[1] ||
-      current.groups[id];
+    const path = allFolders.find(([candidate]) => candidate === id)?.[1] || current.groups[id];
     const row = h("form", { class: "group-row", "data-group-edit": id });
     const field = h("input", {
       value: nameDrafts[id] ?? current.groups[id],
@@ -311,22 +261,15 @@ export function groupManager(panel) {
       nameDrafts[id] = field.value;
     });
     parentPickers[id] ??= {};
-    const excluded = folderDescendants(
-      current.groups,
-      current.groupParents || {},
-      id,
-      index,
-    );
+    const excluded = folderDescendants(current.groups, current.groupParents || {}, id, index);
     const parent = searchablePicker(panel, {
       key: "folder-parent-" + id,
       label: t("folderParent"),
       emptyLabel: t("rootFolder"),
       options: allFolders.filter(([candidate]) => !excluded.has(candidate)),
-      value: Object.hasOwn(parentDrafts, id)
-        ? parentDrafts[id] || ""
-        : current.groupParents?.[id] || "",
+      value: Object.hasOwn(parentDrafts, id) ? parentDrafts[id] || "" : current.groupParents?.[id] || "",
       state: parentPickers[id],
-      onChange: (value) => {
+      onChange: value => {
         parentDrafts[id] = value;
       },
     });
@@ -341,25 +284,20 @@ export function groupManager(panel) {
     });
     remove.className = "folder-delete-action";
     row.append(
-      h("div", { class: "group-editor-heading" }, [
-        icon("folder"),
-        h("strong", { text: current.groups[id] }),
-      ]),
+      h("div", { class: "group-editor-heading" }, [icon("folder"), h("strong", { text: current.groups[id] })]),
       h("span", { class: "group-path muted", text: path }),
       h("label", { text: t("groupName") }, [field]),
       h("label", { text: t("folderParent") }, [parent]),
-      h("div", { class: "group-editor-actions" }, [remove, save]),
+      h("div", { class: "group-editor-actions" }, [remove, save])
     );
-    row.onsubmit = (event) => {
+    row.onsubmit = event => {
       event.preventDefault();
       if (libraryBlocked(panel) || !row.reportValidity()) return;
       panel.action(async () => {
         await panel.c.update("group-write", {
           groupId: id,
           name: field.value,
-          parentId: Object.hasOwn(parentDrafts, id)
-            ? parentDrafts[id] || null
-            : current.groupParents?.[id] || null,
+          parentId: Object.hasOwn(parentDrafts, id) ? parentDrafts[id] || null : current.groupParents?.[id] || null,
         });
         delete nameDrafts[id];
         delete parentDrafts[id];
@@ -383,7 +321,7 @@ export function groupManager(panel) {
               panel.libraryFocus = "group-manager-search";
             }),
           ]),
-        ]),
+        ])
       );
     editor.append(row);
   };
@@ -410,7 +348,7 @@ export function groupManager(panel) {
       options: allFolders,
       value: panel.groupCreateParent || "",
       state: panel.groupCreatePicker,
-      onChange: (value) => {
+      onChange: value => {
         panel.groupCreateParent = value;
       },
     });
@@ -423,9 +361,9 @@ export function groupManager(panel) {
     form.append(
       h("label", { text: t("groupName") }, [name]),
       h("label", { text: t("folderParent") }, [parent]),
-      h("div", { class: "group-editor-actions" }, [create]),
+      h("div", { class: "group-editor-actions" }, [create])
     );
-    form.onsubmit = (event) => {
+    form.onsubmit = event => {
       event.preventDefault();
       if (libraryBlocked(panel) || !form.reportValidity()) return;
       panel.action(async () => {
@@ -435,8 +373,7 @@ export function groupManager(panel) {
         });
         panel.groupCreateDraft = "";
         panel.manageGroups = panel.groupManagerCreate = false;
-        panel.libraryFocus =
-          panel.libraryDialogReturnFocus || "explorer-create-folder";
+        panel.libraryFocus = panel.libraryDialogReturnFocus || "explorer-create-folder";
       })();
     };
     root.append(form);
@@ -454,12 +391,7 @@ export function groupManager(panel) {
   const create = panel.button(t("newGroup"), () => {
     panel.groupManagerCreate = true;
     const selected = /** @type {string} */ (panel.groupManagerSelected);
-    panel.groupCreateParent = Object.hasOwn(
-      current.groups,
-      selected,
-    )
-      ? selected
-      : "";
+    panel.groupCreateParent = Object.hasOwn(current.groups, selected) ? selected : "";
     panel.libraryFocus = "new-folder-name";
   });
   create.prepend(icon("plus"));
@@ -470,13 +402,8 @@ export function groupManager(panel) {
   });
   const pages = h("div");
   const paint = () => {
-    const query = (panel.groupManagerQuery || "")
-      .normalize("NFKC")
-      .trim()
-      .toLocaleLowerCase();
-    const groups = allFolders.filter(([, path]) =>
-      path.normalize("NFKC").toLocaleLowerCase().includes(query),
-    );
+    const query = (panel.groupManagerQuery || "").normalize("NFKC").trim().toLocaleLowerCase();
+    const groups = allFolders.filter(([, path]) => path.normalize("NFKC").toLocaleLowerCase().includes(query));
     const page = paginationState(groups.length, panel.groupManagerPage, 12);
     panel.groupManagerPage = page.page;
     list.replaceChildren();
@@ -505,13 +432,12 @@ export function groupManager(panel) {
             h("span", { class: "muted", text: path }),
           ]),
           icon("chevron"),
-        ],
+        ]
       );
       row.disabled = blocked;
       list.append(row);
     }
-    if (!groups.length)
-      list.append(h("p", { class: "muted", text: t("noGroups") }));
+    if (!groups.length) list.append(h("p", { class: "muted", text: t("noGroups") }));
     pages.replaceChildren(
       libraryPagination(panel, {
         total: groups.length,
@@ -525,7 +451,7 @@ export function groupManager(panel) {
           paint();
           restoreLibraryFocus(root, focus);
         },
-      }),
+      })
     );
   };
   search.addEventListener("input", () => {
@@ -533,15 +459,11 @@ export function groupManager(panel) {
     panel.groupManagerPage = 0;
     paint();
   });
-  search.addEventListener("keydown", (event) => {
+  search.addEventListener("keydown", event => {
     if (event.key === "Enter") event.preventDefault();
   });
-  list.addEventListener("keydown", (event) => {
-    if (
-      libraryBlocked(panel) ||
-      !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)
-    )
-      return;
+  list.addEventListener("keydown", event => {
+    if (libraryBlocked(panel) || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
     const buttons = [...list.querySelectorAll("button")];
     const at = buttons.indexOf(/** @type {HTMLButtonElement} */ (event.target));
     if (at < 0) return;
@@ -551,21 +473,12 @@ export function groupManager(panel) {
         ? 0
         : event.key === "End"
           ? buttons.length - 1
-          : Math.max(
-              0,
-              Math.min(
-                buttons.length - 1,
-                at + (event.key === "ArrowDown" ? 1 : -1),
-              ),
-            );
+          : Math.max(0, Math.min(buttons.length - 1, at + (event.key === "ArrowDown" ? 1 : -1)));
     buttons[next].focus();
   });
   root.append(
     h("div", { class: "group-manager-tools" }, [search, create]),
-    h("div", { class: "group-manager-layout" }, [
-      h("div", { class: "group-manager-browser" }, [list, pages]),
-      editor,
-    ]),
+    h("div", { class: "group-manager-layout" }, [h("div", { class: "group-manager-browser" }, [list, pages]), editor])
   );
   paint();
   editFolder();
@@ -579,23 +492,16 @@ export function groupManager(panel) {
  */
 export async function writeOrganizationBatch(panel, ids, change) {
   const data = organization(panel);
-  const selected = [...new Set(ids)].filter((id) =>
-    Object.hasOwn(panel.c.summary.themes, id),
-  );
+  const selected = [...new Set(ids)].filter(id => Object.hasOwn(panel.c.summary.themes, id));
   if (!selected.length) return;
   if (selected.length > 2048) throw Error(t("batchSizeLimit"));
-  if (
-    Object.hasOwn(change, "groupId") &&
-    change.groupId &&
-    !Object.hasOwn(data.groups, change.groupId)
-  )
+  if (Object.hasOwn(change, "groupId") && change.groupId && !Object.hasOwn(data.groups, change.groupId))
     throw Error(t("batchMissingGroup"));
-  const tags = (change.addTags || []).map((tag) => tag.trim()).filter(Boolean);
-  if (tags.some((tag) => tag.length > 48 || /[\u0000-\u001f\u007f]/u.test(tag)))
-    throw Error(t("batchTagLength"));
+  const tags = (change.addTags || []).map(tag => tag.trim()).filter(Boolean);
+  if (tags.some(tag => tag.length > 48 || /[\u0000-\u001f\u007f]/u.test(tag))) throw Error(t("batchTagLength"));
   // Validate every patch before the first write. Adding tags preserves each
   // theme's existing tags and respects the native store's 24-tag limit.
-  const changes = selected.map((id) => {
+  const changes = selected.map(id => {
     /** @type {Record<string, unknown>} */
     const metadata = {};
     for (const key of /** @type {const} */ (["favorite", "groupId"]))
@@ -606,10 +512,7 @@ export async function writeOrganizationBatch(panel, ids, change) {
         const key = tag.toLocaleLowerCase();
         if (!merged.has(key)) merged.set(key, tag);
       }
-      if (merged.size > 24)
-        throw Error(
-          t("batchTagLimit", { name: panel.c.summary.themes[id].name }),
-        );
+      if (merged.size > 24) throw Error(t("batchTagLimit", { name: panel.c.summary.themes[id].name }));
       metadata.tags = [...merged.values()];
     }
     return { id, metadata };
@@ -622,8 +525,7 @@ export async function writeOrganizationBatch(panel, ids, change) {
     op: "organization-batch",
     changes,
   });
-  if (new TextEncoder().encode(payload).byteLength > 4 * 1024 * 1024)
-    throw Error(t("batchPayloadLimit"));
+  if (new TextEncoder().encode(payload).byteLength > 4 * 1024 * 1024) throw Error(t("batchPayloadLimit"));
   panel.batchProgress = { count: 0, total: changes.length };
   panel.render();
   let recovered = false;
@@ -644,10 +546,8 @@ export async function writeOrganizationBatch(panel, ids, change) {
         /** @type {Record<string, unknown>} */
         const current = organization(panel).themes[id] || {};
         return Object.entries(metadata).every(([key, value]) => {
-          if (key === "groupId")
-            return (current.groupId || null) === (value || null);
-          if (key === "tags")
-            return JSON.stringify(current.tags || []) === JSON.stringify(value);
+          if (key === "groupId") return (current.groupId || null) === (value || null);
+          if (key === "tags") return JSON.stringify(current.tags || []) === JSON.stringify(value);
           return current[key] === value;
         });
       });
@@ -658,7 +558,7 @@ export async function writeOrganizationBatch(panel, ids, change) {
             count: 0,
             total: changes.length,
             error: /** @type {Error} */ (error).message,
-          }),
+          })
         );
       }
       recovered = true;
@@ -683,10 +583,9 @@ export function batchSelection(panel, pageEntries, matchingEntries) {
     class: "batch-selection-bar",
     "aria-label": t("selectThemes"),
   });
-  const allPageSelected =
-    pageEntries.length > 0 && pageEntries.every(([id]) => selection.has(id));
+  const allPageSelected = pageEntries.length > 0 && pageEntries.every(([id]) => selection.has(id));
   const matchingIds = new Set(matchingEntries.map(([id]) => id));
-  const hidden = [...selection].filter((id) => !matchingIds.has(id)).length;
+  const hidden = [...selection].filter(id => !matchingIds.has(id)).length;
   const selected = h("span", {
     text: t("selectedCount", { count: selection.size }),
     role: "status",
@@ -699,7 +598,7 @@ export function batchSelection(panel, pageEntries, matchingEntries) {
         else selection.add(id);
       }
     },
-    !pageEntries.length,
+    !pageEntries.length
   );
   const choices = h("details", { class: "library-selection-menu" });
   choices.append(
@@ -710,15 +609,10 @@ export function batchSelection(panel, pageEntries, matchingEntries) {
         () => {
           for (const [id] of matchingEntries) selection.add(id);
         },
-        !matchingEntries.length ||
-          matchingEntries.every(([id]) => selection.has(id)),
+        !matchingEntries.length || matchingEntries.every(([id]) => selection.has(id))
       ),
-      panel.button(
-        t("clearSelection"),
-        () => selection.clear(),
-        !selection.size,
-      ),
-    ]),
+      panel.button(t("clearSelection"), () => selection.clear(), !selection.size),
+    ])
   );
   const organize = panel.button(
     t("batchOrganization"),
@@ -727,7 +621,7 @@ export function batchSelection(panel, pageEntries, matchingEntries) {
       panel.libraryDialogReturnFocus = "batch-organize";
       panel.libraryFocus = "batch-group-summary";
     },
-    !selection.size,
+    !selection.size
   );
   organize.className = "primary";
   organize.setAttribute("data-library-focus", "batch-organize");
@@ -744,7 +638,7 @@ export function batchSelection(panel, pageEntries, matchingEntries) {
       h("span", {
         class: "selection-outside muted",
         text: t("hiddenSelection", { count: hidden }),
-      }),
+      })
     );
   return root;
 }
@@ -761,46 +655,26 @@ export function batchOrganization(panel, _pageEntries, matchingEntries) {
     "aria-label": t("batchOrganization"),
   });
   const matchingIds = new Set(matchingEntries.map(([id]) => id));
-  const hidden = [...selection].filter((id) => !matchingIds.has(id)).length;
-  root.append(
-    h("strong", { text: t("selectedCount", { count: selection.size }) }),
-  );
-  if (hidden)
-    root.append(
-      h("p", { class: "muted", text: t("hiddenSelection", { count: hidden }) }),
-    );
+  const hidden = [...selection].filter(id => !matchingIds.has(id)).length;
+  root.append(h("strong", { text: t("selectedCount", { count: selection.size }) }));
+  if (hidden) root.append(h("p", { class: "muted", text: t("hiddenSelection", { count: hidden }) }));
   /** @param {Parameters<typeof writeOrganizationBatch>[2]} change */
-  const run = (change) => writeOrganizationBatch(panel, [...selection], change);
-  const favorite = panel.button(
-    t("batchFavorite"),
-    () => run({ favorite: true }),
-    !selection.size,
-  );
-  const unfavorite = panel.button(
-    t("batchUnfavorite"),
-    () => run({ favorite: false }),
-    !selection.size,
-  );
+  const run = change => writeOrganizationBatch(panel, [...selection], change);
+  const favorite = panel.button(t("batchFavorite"), () => run({ favorite: true }), !selection.size);
+  const unfavorite = panel.button(t("batchUnfavorite"), () => run({ favorite: false }), !selection.size);
   panel.batchGroupPicker ??= {};
   const group = searchablePicker(panel, {
     key: "batch-group",
     label: t("group"),
-    options: folderOptions(
-      organization(panel).groups,
-      organization(panel).groupParents || {},
-    ),
+    options: folderOptions(organization(panel).groups, organization(panel).groupParents || {}),
     value: panel.batchGroup || "",
     emptyLabel: t("ungrouped"),
     state: panel.batchGroupPicker,
-    onChange: (value) => {
+    onChange: value => {
       panel.batchGroup = value;
     },
   });
-  const move = panel.button(
-    t("batchMove"),
-    () => run({ groupId: panel.batchGroup || null }),
-    !selection.size,
-  );
+  const move = panel.button(t("batchMove"), () => run({ groupId: panel.batchGroup || null }), !selection.size);
   const tags = h("textarea", {
     rows: 2,
     maxLength: 1200,
@@ -816,12 +690,12 @@ export function batchOrganization(panel, _pageEntries, matchingEntries) {
     () => {
       const labels = tags.value
         .split(/\r?\n/u)
-        .map((tag) => tag.trim())
+        .map(tag => tag.trim())
         .filter(Boolean);
       if (!labels.length) throw Error(t("batchNoTags"));
       return run({ addTags: labels });
     },
-    !selection.size,
+    !selection.size
   );
   tags.disabled = !!panel.busy;
   const advanced = h("details", { class: "batch-more-actions" });
@@ -830,12 +704,12 @@ export function batchOrganization(panel, _pageEntries, matchingEntries) {
     h("div", { class: "batch-advanced" }, [
       h("div", { class: "row" }, [favorite, unfavorite]),
       h("div", { class: "batch-tags row" }, [tags, add]),
-    ]),
+    ])
   );
   root.append(
     h("div", { class: "batch-group" }, [group, move]),
     advanced,
-    h("p", { class: "muted", text: t("batchHint") }),
+    h("p", { class: "muted", text: t("batchHint") })
   );
   if (panel.batchProgress)
     root.append(
@@ -846,7 +720,7 @@ export function batchOrganization(panel, _pageEntries, matchingEntries) {
           count: panel.batchProgress.count,
           total: panel.batchProgress.total,
         }),
-      }),
+      })
     );
   return root;
 }

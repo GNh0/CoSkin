@@ -13,7 +13,8 @@
 - `src/core`: 테마/manifest 계약, 상태·범위 합성, 효과 registry, 명시적 UI 상태, GIF 타임라인과 제한.
 - `src/renderer/adapter.js`: 지원 Codex 버전의 실제 stable data 속성, 대상/문맥 탐색, rail 진입과 전용 shell 페이지의 보존·복원.
 - `gallery`, `detail`, `editor-context`, `effects-editor`, `components`, `page.css`: 화면과 구조화된 설정. 미리보기는 실제 채팅 DOM을 캡처하지 않는 합성 레이아웃이다.
-- `locale`, `messages`, `label-messages`, `control-messages`, `panel-messages`, `error-messages`: 앱 html lang 우선과 번역. 중국어 지역값은 간체, 미지원 언어는 영어 fallback이다.
+- `locale`과 메시지 모듈은 `assets/locales/`의 번역표를 읽는다. 앱의 HTML 언어를 우선하며 중국어 지역값에는 간체를, 미지원 언어에는 영어를 표시한다.
+- `protocol/`과 `profiles/`를 수정하면 빌드할 때 `dist/generated/`에 호스트와 렌더러가 공유하는 코드가 생성된다.
 - `controller`, `layers`, `media`, `gif-worker`: 변경 push, 필요한 대상 갱신, 원래 입력 노드 보존, 독립 레이어, 미디어 디코딩/재생/해제.
 - `src/CoSkin.Loader`: Windows 시작/신원, 창 가시성, 로컬 연결, 라이브러리, package, 서명 업데이트 및 오류 경계. 로컬 회전 진단은 단계·오류 종류/코드만 남기며 사용자에게 분류 메시지를 전달한다.
 - `src/CoSkin.Native`: 정확한 실행 파일·chrome.dll·V8 ABI에서만 로컬 연결을 준비하는 메시지 훅. 원본 파일을 패치하지 않는다.
@@ -28,7 +29,9 @@
 
 정적 유휴 상태에서는 전체 목록·문서·대상 탐색을 반복하지 않는다. MutationObserver는 자체 노드 변경을 제외하고, pointer/focus는 필요한 대상만 갱신한다. 연결 건강 확인은 가벼운 주기 작업이며 실제 성능은 독립 프로세스 측정으로 판단한다.
 
-동일 hash 디코드 요청은 Promise로 공유한다. GIF 프레임은 공유하고 렌더링 canvas는 표시 크기에 제한한다. 단일 scheduler가 활성 재생만 처리하고 유한 GIF는 원본 반복 메타데이터를 존중한다. 완료/숨김/움직임 줄이기/폐기 시 timer·WAAPI·bitmap·worker·observer를 정리한다. 디코드 캐시는 128MiB/64개 이하, 사용되지 않는 LRU는 8MiB 이하로 유지한다. 순간 디코드 피크·원본 bytes·호스트 메모리는 별도 실측 대상이다.
+보관함은 열려 있는 동안 주제별 태그와 폴더 정보를 색인으로 공유한다. 목록을 바꾸면 색인을 새로 만들고, 보관함을 닫으면 색인과 화면 요소, 검색 타이머, 이벤트 수신기를 해제한다. 미리보기는 최대 48개, 보관함을 닫은 뒤에는 최근 6개까지 유지한다.
+
+동일 hash 디코드 요청은 Promise로 공유한다. GIF 프레임은 공유하고 렌더링 canvas는 표시 크기에 제한한다. 단일 scheduler가 활성 재생만 처리하고 유한 GIF는 원본 반복 메타데이터를 존중한다. 완료/숨김/움직임 줄이기/폐기 시 timer·WAAPI·bitmap·worker·observer를 정리한다. 디코드 캐시의 기본 예산은 128MiB와 64개다. UHD 또는 대용량 영상의 교체 중에는 `media-budget.js`의 예산에 따라 256MiB 또는 768MiB까지 허용한다. 순간 디코드 피크·원본 bytes·호스트 메모리는 별도 실측 대상이다.
 
 관리 연결은 검증 PID의 HWND 후보를 실제 renderer rect와 비교해 정확히 한 개일 때 연결한다. 네이티브 중계는 해당 BrowserWindow의 실제 HWND를 전달한다. 최소화/비표시/cloaked/모니터 밖을 검사한다. 불명확한 HWND는 움직임만 중지하고 정적 편집은 유지한다. 혼합 DPI·다른 창에 완전히 가려짐은 아직 지원 완료로 표시하지 않는다.
 

@@ -190,3 +190,59 @@ test("a delayed native play completion cannot resume a hidden or disposed video"
     if (ending === "disposed") assert.equal(api.canvas.width * api.canvas.height, 0);
   }
 });
+
+test("a late play rejection cannot clear the decoder error handler for the first frame", async () => {
+  const video = videoStub();
+  video.readyState = 1;
+  let failPlay;
+  video.play = () => new Promise((_, reject) => { failPlay = reject; });
+  const api = runtime(video);
+  const pending = api.decodeMedia(new Uint8Array([1]), "video/mp4");
+  await new Promise(setImmediate);
+  assert.equal(typeof video.onloadeddata, "function");
+  failPlay(Error("late play error"));
+  await Promise.resolve();
+  assert.equal(typeof video.onerror, "function");
+  video.onerror();
+  await assert.rejects(pending, /재생/);
+  assert.equal(video.onloadeddata, null);
+  assert.equal(video.onerror, null);
+  assert.deepEqual(api.revoked, ["blob:local-video"]);
+});
+
+test("an already cancelled decode releases its supplied poster once", async () => {
+  const api = runtime(videoStub());
+  const abort = new AbortController();
+  abort.abort(Error("cancelled"));
+  let closed = 0;
+  const poster = { close() { closed++; } };
+  await assert.rejects(api.decodeVideoURL("blob:test", "video/mp4", poster, { signal: abort.signal }), /cancelled/);
+  assert.equal(closed, 1);
+});
+
+test("tiled video cancels pending frame zero, visibility and fit changes, and disposal", async () => {
+  const video = videoStub();
+  const pending = new Set();
+  let next = 0;
+  video.requestVideoFrameCallback = () => { pending.add(next); return next++; };
+  video.cancelVideoFrameCallback = id => pending.delete(id);
+  const { MediaPlayer } = runtime(video);
+  const media = { videoUrl: "blob:tile", width: 16, height: 16, frames: [{ image: {}, delay: 0 }] };
+  const player = new MediaPlayer(media, { append() {}, getBoundingClientRect: () => ({ width: 16, height: 16 }) }, "tile");
+  player.setPlaying(true);
+  await Promise.resolve();
+  assert.deepEqual([...pending], [0]);
+  player.setVisible(false);
+  assert.equal(pending.size, 0);
+  player.setVisible(true);
+  await Promise.resolve();
+  assert.equal(pending.size, 1);
+  player.updateAppearance("cover", { x: 0.5, y: 0.5 });
+  assert.equal(pending.size, 0);
+  player.updateAppearance("tile", { x: 0.5, y: 0.5 });
+  assert.equal(pending.size, 1);
+  video.currentTime = 12;
+  player.dispose();
+  assert.equal(pending.size, 0);
+  assert.equal(video.currentTime, 12, "disposal does not issue a redundant seek");
+});

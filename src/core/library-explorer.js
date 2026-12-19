@@ -1,17 +1,10 @@
-import { folderIndex, folderCounts } from "./library-folders.js";
-
-const normalize = (value) =>
-  String(value || "")
-    .normalize("NFKC")
-    .trim()
-    .toLocaleLowerCase();
+import { folderCatalog, searchTerms } from "./library-folders.js";
 
 // Folders and files share one result list and one page budget. Building this
 // model never changes the library or infers a character from a theme name.
-export function explorerContents(themes, organization, options = {}) {
+export function explorerContents(themes, organization, options = {}, index = folderCatalog(themes, organization)) {
   const groups = organization.groups || {};
-  const index = folderIndex(groups, organization.groupParents || {});
-  const counts = folderCounts(themes, organization);
+  const { counts, names, paths, duplicates } = index;
   const location =
     options.location === "all" || options.location === "ungrouped"
       ? options.location
@@ -19,48 +12,35 @@ export function explorerContents(themes, organization, options = {}) {
         ? options.location
         : "";
   const entries = options.entries || Object.entries(themes);
-  const byFolder = new Map([[null, []]]);
-  for (const id of Object.keys(groups)) byFolder.set(id, []);
+  const byFolder = new Map();
   const matching = new Set();
-  for (const entry of entries) {
-    const assigned = organization.themes?.[entry[0]]?.groupId;
-    const group = Object.hasOwn(groups, assigned) ? assigned : null;
-    byFolder.get(group).push(entry);
-    for (let parent = group; parent; parent = index.parents[parent])
-      matching.add(parent);
-  }
-  const words = [...normalize(options.query).matchAll(/"([^"]+)"|(\S+)/gu)].map(
-    (match) => match[1] || match[2],
-  );
-  const paths = {};
-  const folderPath = (id) => {
-    if (!paths[id]) {
-      const parent = index.parents[id];
-      paths[id] = [...(parent ? folderPath(parent) : []), groups[id]];
-    }
-    return paths[id];
+  const reveal = id => {
+    for (let key = id; key && !matching.has(key); key = index.parents[key]) matching.add(key);
   };
-  const pathCounts = new Map();
-  for (const id of Object.keys(groups)) {
-    const key = normalize(folderPath(id).join(" / "));
-    pathCounts.set(key, (pathCounts.get(key) || 0) + 1);
+  if (location !== "all") {
+    for (const entry of entries) {
+      const assigned = organization.themes?.[entry[0]]?.groupId;
+      const group = Object.hasOwn(groups, assigned) ? assigned : null;
+      if (!byFolder.has(group)) byFolder.set(group, []);
+      byFolder.get(group).push(entry);
+      if (options.filtered) reveal(group);
+    }
+    // Matching empty folders must still expose their ancestor path.
+    const words = searchTerms(options.query);
+    if (!options.faceted && words.length)
+      for (const [id, name] of names)
+        if (words.every(word => name.includes(word))) reveal(id);
   }
-  // A matching empty folder must still expose its ancestor path in tree view.
-  // Name matches only use stored folder labels, never guessed theme metadata.
-  if (!options.faceted && words.length)
-    for (const id of Object.keys(groups))
-      if (
-        words.every((word) =>
-          normalize(folderPath(id).join(" / ")).includes(word),
-        )
-      )
-        for (let parent = id; parent; parent = index.parents[parent])
-          matching.add(parent);
   const visibleFolder = (id) => !options.filtered || matching.has(id);
   const items = [];
-  const pushThemes = (folder, depth) => {
-    for (const [id, entry] of byFolder.get(folder) || [])
-      items.push({ kind: "theme", id, entry, depth, groupId: folder });
+  const listed = [];
+  const pushThemes = (folder, depth, source = byFolder.get(folder) || []) => {
+    for (const pair of source) {
+      const [id, entry] = pair;
+      const groupId = location === "all" ? organization.themes?.[id]?.groupId : folder;
+      items.push({ kind: "theme", id, entry, depth, groupId });
+      listed.push(pair);
+    }
   };
   const tree = options.view === "tree";
   const autoExpand = !!options.filtered || !!options.includeChildren;
@@ -74,11 +54,11 @@ export function explorerContents(themes, organization, options = {}) {
       id,
       name:
         groups[id] +
-        (pathCounts.get(normalize(folderPath(id).join(" / "))) > 1
+        (duplicates.has(names.get(id))
           ? " · " + id.slice(0, 8)
           : ""),
       depth,
-      path: folderPath(id),
+      path: paths[id],
       parentId: index.parents[id],
       folders: children.length,
       direct: counts.groups[id],
@@ -93,14 +73,7 @@ export function explorerContents(themes, organization, options = {}) {
     }
   };
   if (location === "all") {
-    for (const [id, entry] of entries)
-      items.push({
-        kind: "theme",
-        id,
-        entry,
-        depth: 0,
-        groupId: organization.themes?.[id]?.groupId,
-      });
+    pushThemes(null, 0, entries);
   } else if (location === "ungrouped") {
     pushThemes(null, 0);
   } else {
@@ -114,16 +87,7 @@ export function explorerContents(themes, organization, options = {}) {
       for (const child of index.children.get(location)) visitFiles(child);
     }
   }
-  return {
-    location,
-    items,
-    index,
-    counts,
-    themes: items
-      .filter((item) => item.kind === "theme")
-      .map(({ id, entry }) => [id, entry]),
-    folders: items.filter((item) => item.kind === "folder").length,
-  };
+  return { location, items, index, counts, themes: listed, folders: items.length - listed.length };
 }
 
 const historyFields = [

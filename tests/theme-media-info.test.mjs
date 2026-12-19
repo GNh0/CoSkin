@@ -83,3 +83,16 @@ test("metadata concurrency stays at two and abandoned queued badges never issue 
   assert.equal(maximum, 2);
   cache.dispose();
 });
+
+test("the media label belongs to the stored theme even when a public ID is reused", async () => {
+  const controller = {
+    summary: { themes: { example: { key: "first" } } },
+    async request() { return { kind: this.summary.themes.example.key === "first" ? "image" : "video" }; },
+  };
+  const cache = new BackgroundInfoCache(controller);
+  const read = () => cache.read("example", 1, null, new AbortController().signal);
+  assert.equal((await read()).kind, "image");
+  controller.summary.themes.example.key = "replacement";
+  assert.equal((await read()).kind, "video");
+  cache.dispose();
+});

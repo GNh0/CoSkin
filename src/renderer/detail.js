@@ -1,6 +1,6 @@
 // @ts-check
 import { t } from "./messages.js";
-import { h, busyImage, icon } from "./components.js";
+import { h, busyImage, icon, iconButton, withIcon } from "./components.js";
 import { mountPreview } from "./previews.js";
 import { themeMetadata } from "./theme-metadata.js";
 import { applicationState } from "./revision-status.js";
@@ -17,21 +17,6 @@ import {
 } from "./detail-navigation.js";
 
 /** @typedef {import("./panel.js").Panel} Panel */
-/**
- * @param {Panel} panel
- * @param {Parameters<typeof icon>[0]} name
- * @param {string} label
- * @param {() => unknown} run
- */
-const iconButton = (panel, name, label, run) => {
-  const button = panel.button("", run);
-  button.className = "icon-button";
-  button.setAttribute("aria-label", label);
-  button.title = label;
-  button.append(icon(name));
-  return button;
-};
-
 /**
  * One primary action whose label says what it will do, a status line only
  * when there is something to know, and the rarely used management actions
@@ -71,7 +56,7 @@ function summaryCard(panel) {
               text: t("control.unsavedChanges"),
             })
           : null;
-  const more = /** @type {HTMLDetailsElement} */ (h("details", { class: "detail-more-menu" }));
+  const more = h("details", { class: "detail-more-menu" });
   more.open = !!panel.detailMoreOpen;
   more.addEventListener("toggle", () => {
     panel.detailMoreOpen = more.open;
@@ -142,8 +127,8 @@ function summaryCard(panel) {
     ...(status ? [status] : []),
     h("div", { class: "detail-actions detail-primary-actions" }, [
       apply,
-      panel.button(t("preview"), () => panel.startPreview()),
-      panel.button(t("edit"), () => panel.enterEdit()),
+      withIcon(panel.button(t("preview"), () => panel.startPreview()), "play"),
+      withIcon(panel.button(t("edit"), () => panel.enterEdit()), "pencil"),
       more,
     ]),
   ]);
@@ -157,6 +142,7 @@ export function detailPage(panel, section) {
   const page = h("div", { class: "panel-page panel-detail-page" });
   const back = panel.button(t("back"), () => (panel.detail = false));
   back.className = "panel-back";
+  withIcon(back, "back");
   page.append(
     h("header", { class: "panel-topbar" }, [
       back,

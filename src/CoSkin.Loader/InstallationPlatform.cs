@@ -1,7 +1,4 @@
 using Microsoft.Win32;
-using System.Runtime.InteropServices;
-using System.Text.Json;
-using System.Text.Json.Nodes;
 
 namespace CoSkin;
 
@@ -34,9 +31,9 @@ internal sealed class WindowsInstallationPlatform : IInstallationPlatform
             return null;
         var kind = key.GetValueKind(name);
         var value = key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames)
-            ?? throw new InvalidDataException("설치 등록 값을 읽지 못했습니다.");
+            ?? throw Invalid("설치 등록 값을 읽지 못했습니다.");
         if (kind is not (RegistryValueKind.String or RegistryValueKind.ExpandString or RegistryValueKind.MultiString or RegistryValueKind.Binary or RegistryValueKind.DWord or RegistryValueKind.QWord))
-            throw new InvalidDataException("설치 등록 값 형식을 지원하지 않습니다.");
+            throw Invalid("설치 등록 값 형식을 지원하지 않습니다.");
         return new(kind.ToString(), JsonSerializer.SerializeToNode(value)!);
     }
 
@@ -56,7 +53,7 @@ internal sealed class WindowsInstallationPlatform : IInstallationPlatform
             RegistryValueKind.QWord => value.Data.GetValue<long>(),
             RegistryValueKind.Binary => Convert.FromBase64String(value.Data.GetValue<string>()),
             RegistryValueKind.MultiString => value.Data.AsArray().Select(node => node!.GetValue<string>()).ToArray(),
-            _ => throw new InvalidDataException("설치 등록 값 형식을 지원하지 않습니다.")
+            _ => throw Invalid("설치 등록 값 형식을 지원하지 않습니다.")
         };
         using var key = Registry.CurrentUser.CreateSubKey(path);
         key.SetValue(name, data, kind);

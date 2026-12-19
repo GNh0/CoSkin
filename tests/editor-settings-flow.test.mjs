@@ -145,6 +145,35 @@ const button = (root, text) =>
     (element) => element.tag === "button" && element.textContent === text,
   );
 
+test("failed theme creation and an incomplete snapshot preserve the previous editor document", async () => {
+  const { panel } = setup();
+  const { doc, selected, profile } = panel;
+  panel.c.update = async () => { throw Error("write failed"); };
+  await assert.rejects(panel.create({ name: "Test", author: "Test" }), /write failed/);
+  assert.equal(panel.doc, doc);
+  panel.c.request = async () => ({ revision: 2 });
+  await assert.rejects(panel.load("invalid"));
+  assert.equal(panel.doc, doc);
+  assert.equal(panel.profile, profile);
+  assert.equal(panel.selected, selected);
+});
+
+test("a superseded read cannot replace the current editor or trigger a stale action", async () => {
+  const { panel, original } = setup();
+  let resume;
+  panel.c.request = async (_, { id }) => {
+    if (id === "old") await new Promise(resolve => { resume = resolve; });
+    return { document: structuredClone(original), revision: id === "old" ? 1 : 2 };
+  };
+  const old = panel.load("old");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(await panel.load("new"), true);
+  resume();
+  assert.equal(await old, false);
+  assert.equal(panel.selected, "new");
+  assert.equal(panel.baseRevision, 2);
+});
+
 test("theme editing starts on the existing whole background instead of a stale row or body selection", () => {
   const { panel } = setup({
     target: "main.surface", targetItem: "old-item", pickedItem: "old-item",
@@ -505,7 +534,7 @@ test("editing runtime options immediately blocks update installation without req
   assert.equal(install.disabled, false);
   const option = all(root).find(
     (element) =>
-      element.attributes["aria-label"] === "Codex 종료 시 CoSkin 함께 종료",
+      element.attributes["aria-label"] === "Codex와 함께 종료",
   );
   option.checked = true;
   option.onchange();

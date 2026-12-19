@@ -1,5 +1,5 @@
 {
-  "$comment": "Shared size and media limits. Edit here, then run `node scripts/gen-protocol.mjs` to regenerate src/CoSkin.Loader/Protocol.g.cs and src/core/protocol.g.js. scripts/package-theme.py keeps its own copy; tests/protocol.test.mjs checks that it matches.",
+  "$comment": "Shared size and media limits. Edit here, then run `node scripts/gen-protocol.mjs` to regenerate dist/generated/Protocol.g.cs and dist/generated/protocol.g.js. scripts/package-theme.py keeps its own copy; tests/protocol.test.mjs checks that it matches.",
   "limits": {
     "imageBytes": { "value": 26214400, "description": "Largest stored image or GIF asset (25 MiB)." },
     "videoBytes": { "value": 536870912, "description": "Largest stored MP4 or WebM asset (512 MiB)." },

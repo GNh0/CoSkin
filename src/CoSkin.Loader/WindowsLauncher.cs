@@ -1,9 +1,5 @@
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json.Nodes;
 namespace CoSkin;
 
 internal sealed record CodexInstallation(string Family, string PackageVersion, string AppVersion, string AppDirectory);
@@ -82,21 +78,21 @@ internal static class WindowsLauncher
         if (File.Exists(metadata))
         {
             if (new FileInfo(metadata).Length > 4096 || File.GetAttributes(metadata).HasFlag(FileAttributes.ReparsePoint))
-                throw new InvalidDataException("Codex 버전 정보 파일을 확인하지 못했습니다.");
+                throw Invalid("Codex 버전 정보 파일을 확인하지 못했습니다.");
             appVersion = "";
             foreach (var line in File.ReadLines(metadata))
                 if (line.StartsWith("AppVersion=", StringComparison.Ordinal))
                 {
                     if (appVersion.Length > 0)
-                        throw new InvalidDataException("Codex 버전 정보가 중복되었습니다.");
+                        throw Invalid("Codex 버전 정보가 중복되었습니다.");
                     appVersion = line[11..].Trim();
                 }
         }
         if (!Version.TryParse(appVersion, out _))
-            throw new InvalidDataException("Codex 앱 버전 정보의 형식이 올바르지 않습니다.");
+            throw Invalid("Codex 앱 버전 정보의 형식이 올바르지 않습니다.");
         var archive = Path.Combine(app, "resources", "app.asar");
         if (!File.Exists(archive) || new FileInfo(archive).Length == 0 || File.GetAttributes(archive).HasFlag(FileAttributes.ReparsePoint))
-            throw new InvalidDataException("Codex 원본 앱 파일을 확인하지 못했습니다.");
+            throw Invalid("Codex 원본 앱 파일을 확인하지 못했습니다.");
         return new(family, version, appVersion, app);
     }
     internal static (string Family, string Version, string App) ValidateDiscovery(JsonObject package)
@@ -104,9 +100,9 @@ internal static class WindowsLauncher
         var family = JsonContract.String(package, "family");
         var version = JsonContract.String(package, "version");
         if (family != Family || !Version.TryParse(version, out var parsed) || parsed.Revision < 0)
-            throw new InvalidDataException("Codex 원본 패키지 정체성을 확인하지 못했습니다.");
+            throw Invalid("Codex 원본 패키지 정체성을 확인하지 못했습니다.");
         if (package["status"]?.GetValue<string>() != "Valid" || package["publisher"]?.GetValue<string>() != "OpenAI OpCo, LLC")
-            throw new InvalidDataException("Codex의 유효한 OpenAI 서명을 확인하지 못했습니다.");
+            throw Invalid("Codex의 유효한 OpenAI 서명을 확인하지 못했습니다.");
         var app = Path.GetFullPath(Path.Combine(JsonContract.String(package, "location"), "app"));
         return (family, version, app);
     }
@@ -122,7 +118,7 @@ internal static class WindowsLauncher
         var result = await PowerShell("$ErrorActionPreference='Stop'; Import-Module ($PSHOME+'\\Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop; $s=Get-AuthenticodeSignature -LiteralPath " + Literal(executable) + "; [pscustomobject]@{status=$s.Status.ToString();publisher=$s.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false)}|ConvertTo-Json -Compress");
         var signature = JsonNode.Parse(result)?.AsObject() ?? throw new IOException("실행 파일 서명 검사 실패");
         if (signature["status"]?.GetValue<string>() != "Valid" || signature["publisher"]?.GetValue<string>() != "OpenAI OpCo, LLC")
-            throw new InvalidDataException("Codex의 유효한 OpenAI 서명을 확인하지 못했습니다.");
+            throw Invalid("Codex의 유효한 OpenAI 서명을 확인하지 못했습니다.");
     }
     private static string HashFile(string path)
     {
@@ -147,10 +143,10 @@ internal static class WindowsLauncher
             return installation;
         await VerifySignature(executable);
         if (HashFile(executable) != HashFile(Path.Combine(installation.AppDirectory, "ChatGPT.exe")))
-            throw new InvalidDataException("실행 중인 Codex 버전이 지원 설치본과 다릅니다.");
+            throw Invalid("실행 중인 Codex 버전이 지원 설치본과 다릅니다.");
         var archive = Path.Combine(Path.GetDirectoryName(executable)!, "resources", "app.asar");
         if (HashFile(archive) != HashFile(Path.Combine(installation.AppDirectory, "resources", "app.asar")))
-            throw new InvalidDataException("실행 중인 Codex의 원본 무결성을 확인하지 못했습니다.");
+            throw Invalid("실행 중인 Codex의 원본 무결성을 확인하지 못했습니다.");
         return installation;
     }
     internal static (string Version, string App)? RunningOriginal(string executable, string programFiles)
@@ -233,15 +229,15 @@ internal static class WindowsLauncher
         if (!File.Exists(path))
             return null;
         if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
-            throw new InvalidDataException("실행 연결 기록이 안전하지 않습니다.");
+            throw Invalid("실행 연결 기록이 안전하지 않습니다.");
         var record = JsonContract.Read(File.ReadAllBytes(path), 4096);
         JsonContract.Fields(record, "formatVersion", "port", "executable");
         var expected = Path.GetFullPath(Path.Combine(store, "runtime", installation.PackageVersion, "ChatGPT.exe"));
         if (record["formatVersion"]?.GetValue<int>() != 1 || !Path.GetFullPath(JsonContract.String(record, "executable")).Equals(expected, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("실행 연결 기록과 관리 경로가 일치하지 않습니다.");
+            throw Invalid("실행 연결 기록과 관리 경로가 일치하지 않습니다.");
         var port = record["port"]?.GetValue<int>() ?? 0;
         if (port < 1024 || port > 65535)
-            throw new InvalidDataException("실행 연결 포트 기록 오류");
+            throw Invalid("실행 연결 포트 기록 오류");
         int owner;
         try
         {
@@ -249,7 +245,7 @@ internal static class WindowsLauncher
         }
         catch (IOException) { return null; }
         if (!NativeWindow.VerifyExecutable(owner).Equals(expected, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("실행 연결의 프로세스가 관리 복사본과 다릅니다.");
+            throw Invalid("실행 연결의 프로세스가 관리 복사본과 다릅니다.");
         await VerifyRunning(expected);
         return port;
     }

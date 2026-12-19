@@ -1,34 +1,31 @@
-const compare = new Intl.Collator(undefined, {
-  numeric: true,
-  sensitivity: "base",
-}).compare;
+export const compareText = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }).compare;
+export const normalize = value => String(value ?? "").normalize("NFKC").trim().toLocaleLowerCase();
+export const searchTerms = query => Array.from(normalize(query).matchAll(/"([^"]+)"|(\S+)/gu), m => m[1] || m[2]);
 
 // Older libraries have only groups:{id:name}. Missing or broken parents
 // remain browsable as roots; the host validates writes and prevents cycles.
 export function folderIndex(groups = {}, parents = {}) {
-  const safeParents = {};
-  for (const id of Object.keys(groups)) {
-    const parent = parents[id];
-    safeParents[id] =
-      parent && parent !== id && Object.hasOwn(groups, parent) ? parent : null;
-  }
-  for (const id of Object.keys(groups)) {
-    const seen = new Set([id]);
-    let parent = safeParents[id];
-    while (parent) {
-      if (seen.has(parent)) {
-        safeParents[id] = null;
-        break;
-      }
-      seen.add(parent);
-      parent = safeParents[parent];
-    }
-  }
+  const ids = Object.keys(groups);
+  const safeParents = Object.create(null);
   const children = new Map([[null, []]]);
-  for (const id of Object.keys(groups)) children.set(id, []);
-  for (const id of Object.keys(groups)) children.get(safeParents[id]).push(id);
+  for (const id of ids) {
+    const parent = parents[id];
+    safeParents[id] = parent && parent !== id && Object.hasOwn(groups, parent) ? parent : null;
+    children.set(id, []);
+  }
+  // Each parent chain is checked once. Break only the edge that closes a cycle.
+  const done = new Set();
+  for (const id of ids) {
+    const path = new Set();
+    for (let key = id; key && !done.has(key); key = safeParents[key]) {
+      path.add(key);
+      if (path.has(safeParents[key])) safeParents[key] = null;
+    }
+    for (const key of path) done.add(key);
+    children.get(safeParents[id]).push(id);
+  }
   for (const ids of children.values())
-    ids.sort((a, b) => compare(groups[a], groups[b]) || compare(a, b));
+    ids.sort((a, b) => compareText(groups[a], groups[b]) || compareText(a, b));
   return { parents: safeParents, children };
 }
 
@@ -53,50 +50,64 @@ export function folderPath(groups, parents, id) {
   return folderPaths(groups, parents)[id] || [];
 }
 
-export function folderPaths(groups = {}, parents = {}) {
-  const index = folderIndex(groups, parents);
-  const paths = {};
+export function folderPaths(groups = {}, parents = {}, index = folderIndex(groups, parents)) {
+  const paths = Object.create(null);
   const path = (id) => {
     if (paths[id]) return paths[id];
     const parent = index.parents[id];
-    paths[id] = [...(parent ? path(parent) : []), groups[id]];
+    paths[id] = parent ? path(parent).concat([groups[id]]) : [groups[id]];
     return paths[id];
   };
   for (const id of Object.keys(groups)) path(id);
   return paths;
 }
 
-export function folderOptions(groups = {}, parents = {}, exclude = new Set()) {
-  const paths = folderPaths(groups, parents);
-  const options = Object.keys(groups)
-    .filter((id) => !exclude.has(id))
-    .map((id) => [id, paths[id].join(" / ")]);
+function uniquePaths(paths, exclude) {
   const counts = new Map();
-  for (const [, label] of options)
+  const labels = new Map();
+  for (const [id, path] of Object.entries(paths)) {
+    if (exclude?.has(id)) continue;
+    const label = path.join(" / ");
+    labels.set(id, label);
     counts.set(label, (counts.get(label) || 0) + 1);
-  return options
-    .map(([id, label]) => [
-      id,
-      counts.get(label) > 1 ? label + " · " + id.slice(0, 8) : label,
-    ])
-    .sort((a, b) => compare(a[1], b[1]) || compare(a[0], b[0]));
+  }
+  for (const [id, label] of labels)
+    if (counts.get(label) > 1) labels.set(id, label + " · " + id.slice(0, 8));
+  return labels;
 }
 
-export function folderRows(
-  groups = {},
-  parents = {},
-  expanded = new Set(),
-  query = "",
-) {
-  const index = folderIndex(groups, parents);
-  const normalized = query.normalize("NFKC").trim().toLocaleLowerCase();
+export function folderOptions(groups = {}, parents = {}, exclude) {
+  return [...uniquePaths(folderPaths(groups, parents), exclude)]
+    .sort(([a, x], [b, y]) => compareText(x, y) || compareText(a, b));
+}
+
+// All folder views refer to the same host snapshot. A tree does not need the
+// sorted option list used by the picker.
+export function folderCatalog(themes, organization) {
+  const { groups = {}, groupParents = {} } = organization;
+  const index = folderIndex(groups, groupParents);
+  const paths = folderPaths(groups, groupParents, index);
+  const names = new Map(), duplicates = new Set(), seen = new Set();
+  for (const [id, path] of Object.entries(paths)) {
+    const key = normalize(path.join(" / "));
+    names.set(id, key);
+    if (seen.has(key)) duplicates.add(key);
+    seen.add(key);
+  }
+  return { ...index, paths, names, duplicates, counts: folderCounts(themes, organization, index),
+    options: uniquePaths(paths) };
+}
+
+export function folderRows(groups = {}, parents = {}, expanded = new Set(), query = "",
+  index = folderIndex(groups, parents)) {
+  const normalized = normalize(query);
   let visible;
   if (normalized) {
     visible = new Set();
     for (const [id, label] of Object.entries(groups)) {
-      if (!label.normalize("NFKC").toLocaleLowerCase().includes(normalized))
+      if (!normalize(label).includes(normalized))
         continue;
-      for (let key = id; key; key = index.parents[key]) visible.add(key);
+      for (let key = id; key && !visible.has(key); key = index.parents[key]) visible.add(key);
     }
   }
   const rows = [];
@@ -117,12 +128,12 @@ export function folderRows(
   return rows;
 }
 
-export function folderCounts(themes, organization = {}) {
+export function folderCounts(themes, organization = {}, index = folderIndex(organization.groups, organization.groupParents)) {
   const counts = {
     total: Object.keys(themes).length,
     ungrouped: 0,
-    groups: {},
-    subtree: {},
+    groups: Object.create(null),
+    subtree: Object.create(null),
   };
   for (const id of Object.keys(organization.groups || {}))
     counts.groups[id] = 0;
@@ -131,10 +142,6 @@ export function folderCounts(themes, organization = {}) {
     if (group && Object.hasOwn(counts.groups, group)) counts.groups[group]++;
     else counts.ungrouped++;
   }
-  const index = folderIndex(
-    organization.groups || {},
-    organization.groupParents || {},
-  );
   const sum = (id) => {
     const total =
       counts.groups[id] +

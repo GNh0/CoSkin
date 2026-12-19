@@ -1,4 +1,3 @@
-using System.Diagnostics;
 namespace CoSkin;
 
 internal sealed class NativeConnectionDiscovery(string store, int? requestedProcess = null)

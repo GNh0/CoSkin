@@ -1,5 +1,3 @@
-using System.Text.Json.Nodes;
-
 namespace CoSkin;
 
 /// <summary>Keeps completed responses until the same renderer acknowledges their pending request.</summary>
@@ -29,7 +27,7 @@ internal sealed class RendererReplies
     internal void Enqueue(string targetId, string requestId, JsonNode? result, JsonNode? error)
     {
         if (!TryEnqueue(targetId, requestId, result, error))
-            throw new InvalidDataException("미전달 응답 보관 한도를 초과했습니다. 기존 응답은 보존됩니다.");
+            throw Invalid("미전달 응답 보관 한도를 초과했습니다. 기존 응답은 보존됩니다.");
     }
 
     internal bool TryEnqueue(string targetId, string requestId, JsonNode? result, JsonNode? error)
@@ -98,7 +96,7 @@ internal sealed class RendererReplies
                 var acknowledged = await invoke(ResponseFunction,
                     new JsonArray(JsonValue.Create(reply.RequestId), reply.Result?.DeepClone(), reply.Error?.DeepClone()));
                 if (acknowledged is not JsonValue value || !value.TryGetValue<bool>(out var accepted))
-                    throw new InvalidDataException("미전달 응답 확인 값이 올바르지 않습니다.");
+                    throw Invalid("미전달 응답 확인 값이 올바르지 않습니다.");
                 if (!accepted) return;
                 lock (sync)
                 {
@@ -156,6 +154,6 @@ internal sealed class RendererReplies
 
     private static void ValidateId(string id)
     {
-        if (string.IsNullOrWhiteSpace(id)) throw new InvalidDataException("응답의 창과 요청 식별자가 필요합니다.");
+        if (string.IsNullOrWhiteSpace(id)) throw Invalid("응답의 창과 요청 식별자가 필요합니다.");
     }
 }

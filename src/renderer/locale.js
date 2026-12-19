@@ -43,3 +43,20 @@ export function observeApplicationLocale(document, navigator, onChange) {
   });
   return { current, dispose: () => observer.disconnect() };
 }
+
+/**
+ * Each catalog row contains Korean, English, Japanese and Simplified Chinese.
+ * @template {string} K
+ * @param {Record<K, string[]>} rows
+ * @returns {Record<Locale, Record<K, string>>}
+ */
+export function translations(rows) {
+  const result = /** @type {Record<Locale, Record<K, string>>} */ ({ ko: {}, en: {}, ja: {}, "zh-CN": {} });
+  for (const key of /** @type {K[]} */ (Object.keys(rows))) {
+    const row = rows[key];
+    if (row.length !== 4 || row.some(value => typeof value !== "string"))
+      throw new Error("Invalid locale row " + key);
+    [result.ko[key], result.en[key], result.ja[key], result["zh-CN"][key]] = row;
+  }
+  return result;
+}

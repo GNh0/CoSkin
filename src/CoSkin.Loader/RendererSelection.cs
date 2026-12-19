@@ -1,5 +1,3 @@
-using System.Text.Json.Nodes;
-
 namespace CoSkin;
 
 internal static class RendererSelection
@@ -77,7 +75,7 @@ internal static class RendererSelection
     /// <summary>Windows are connected, but none of them can show the library yet.</summary>
     internal static InvalidDataException MainShellUnavailable()
     {
-        var error = new InvalidDataException("테마 목록을 표시할 수 있는 Codex 메인 창을 찾지 못했습니다. 메인 창에서 로그인과 화면 로딩을 마친 뒤 다시 시도해 주세요. 테마와 이미지는 보존됩니다.");
+        var error = Invalid("테마 목록을 표시할 수 있는 Codex 메인 창을 찾지 못했습니다. 메인 창에서 로그인과 화면 로딩을 마친 뒤 다시 시도해 주세요. 테마와 이미지는 보존됩니다.");
         error.Data[WaitingForCodex] = true;
         return error;
     }

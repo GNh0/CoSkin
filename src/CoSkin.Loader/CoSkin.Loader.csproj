@@ -1,9 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <Version>0.1.21</Version>
-    <AssemblyVersion>0.1.21.0</AssemblyVersion>
-    <FileVersion>0.1.21.0</FileVersion>
+    <Version>0.1.22</Version>
+    <AssemblyVersion>0.1.22.0</AssemblyVersion>
+    <FileVersion>0.1.22.0</FileVersion>
     <Product>CoSkin</Product>
     <Description>Codex theme library and editor</Description>
     <ApplicationIcon>../../assets/coskin.ico</ApplicationIcon>
@@ -17,10 +17,12 @@
     <RepositoryRoot>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../..'))</RepositoryRoot>
     <PathMap>$(RepositoryRoot)=/_/CoSkin</PathMap>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
-    <!-- Halves the self-contained single file (74 MB to 38 MB) for about 50 ms more startup. -->
-    <EnableCompressionInSingleFile Condition="'$(PublishSingleFile)' == 'true' And '$(SelfContained)' == 'true'">true</EnableCompressionInSingleFile>
+    <!-- Map assemblies directly to reduce startup CPU and private memory. Override for smaller installs. -->
+    <EnableCompressionInSingleFile Condition="'$(PublishSingleFile)' == 'true' And '$(SelfContained)' == 'true'">false</EnableCompressionInSingleFile>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../assets/theme-preview.png" LogicalName="CoSkin.ThemePreview.png" />
+
     <EmbeddedResource Include="../../assets/native/CoSkin.Native.dll" LogicalName="CoSkin.Native.dll" Condition="Exists('../../assets/native/CoSkin.Native.dll')" />
     <EmbeddedResource Include="native-renderer-bridge.js" LogicalName="CoSkin.NativeRendererBridge.js" />
     <EmbeddedResource Include="../../assets/update-publisher.spki" LogicalName="CoSkin.UpdatePublisher.spki" Condition="Exists('../../assets/update-publisher.spki')" />

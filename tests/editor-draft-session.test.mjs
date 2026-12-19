@@ -44,3 +44,15 @@ test("a late restore cannot overwrite edits made while recovery is pending", asy
   assert.equal(session.latest.document.value, "current");
   assert.equal(calls.at(-1)[0], "draft-detach");
 });
+
+test("a failed restore does not poison a retry with no intervening edits", async () => {
+  let attempts = 0;
+  const session = new EditorDraftSession(async () => {
+    if (++attempts === 1) throw Error("offline");
+    return { draftId: "valid", generation: 3 };
+  });
+  const record = { id: "local.fixture", baseRevision: 1, draftId: "valid" };
+  await assert.rejects(session.restore(record), /offline/);
+  assert.equal((await session.restore(record)).draftId, "valid");
+  assert.equal(session.persisted, 3);
+});

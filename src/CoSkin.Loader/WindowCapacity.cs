@@ -19,12 +19,12 @@ internal sealed class WindowCapacity
     internal WindowCapacityPlan Select(IReadOnlyList<WindowCandidate> windows, int maxConnected, int maxPlaying)
     {
         if (maxConnected is < 1 or > Maximum || maxPlaying is < 1 or > Maximum || maxPlaying > maxConnected)
-            throw new InvalidDataException("연결 창 수와 영상 재생 창 수는 1~10이며 재생 창 수는 연결 창 수를 넘을 수 없습니다.");
+            throw Invalid("연결 창 수와 영상 재생 창 수는 1~10이며 재생 창 수는 연결 창 수를 넘을 수 없습니다.");
         ArgumentNullException.ThrowIfNull(windows);
         var present = new HashSet<string>(StringComparer.Ordinal);
         foreach (var window in windows)
             if (string.IsNullOrWhiteSpace(window.Id) || !present.Add(window.Id))
-                throw new InvalidDataException("창 ID는 비어 있거나 중복될 수 없습니다.");
+                throw Invalid("창 ID는 비어 있거나 중복될 수 없습니다.");
 
         foreach (var missing in activity.Keys.Where(id => !present.Contains(id)).ToArray())
             activity.Remove(missing);

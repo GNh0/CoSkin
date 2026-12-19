@@ -12,12 +12,16 @@ import { pageNumbers, paginationState } from "../core/library-pagination.js";
 export function restoreLibraryFocus(root, key) {
   if (!key) return;
   const target = [...root.querySelectorAll("[data-library-focus]")].find(
-    (element) => element.getAttribute("data-library-focus") === key,
+    element => element.getAttribute("data-library-focus") === key
   );
   const field = /** @type {HTMLInputElement | undefined} */ (target);
   field?.focus({ preventScroll: true });
   // A rebuilt text field gets focus back with the caret where typing continues.
-  if (field?.tagName === "INPUT" && /^(search|text)$/.test(field.type) && typeof field.setSelectionRange === "function") {
+  if (
+    field?.tagName === "INPUT" &&
+    /^(search|text)$/.test(field.type) &&
+    typeof field.setSelectionRange === "function"
+  ) {
     const end = field.value.length;
     field.setSelectionRange(end, end);
   }
@@ -37,22 +41,11 @@ export function restoreLibraryFocus(root, key) {
  */
 export function libraryPagination(
   panel,
-  {
-    total,
-    page,
-    pageSize,
-    onPage,
-    key = "library",
-    label = t("pages"),
-    compact = false,
-  },
+  { total, page, pageSize, onPage, key = "library", label = t("pages"), compact = false }
 ) {
   const state = paginationState(total, page, pageSize);
   const root = h("nav", {
-    class:
-      "pagination" +
-      (compact ? " compact-pagination" : "") +
-      (state.pages <= 1 ? " single-page" : ""),
+    class: "pagination" + (compact ? " compact-pagination" : "") + (state.pages <= 1 ? " single-page" : ""),
     "aria-label": label,
   });
   /**
@@ -87,7 +80,7 @@ export function libraryPagination(
   }
   root.append(
     button(t("firstPage"), 0, "first", state.page === 0),
-    button(t("previous"), state.page - 1, "previous", state.page === 0),
+    button(t("previous"), state.page - 1, "previous", state.page === 0)
   );
   if (!compact)
     for (const value of pageNumbers(state.pages, state.page)) {
@@ -103,12 +96,7 @@ export function libraryPagination(
     }
   root.append(
     button(t("next"), state.page + 1, "next", state.page === state.pages - 1),
-    button(
-      t("lastPage"),
-      state.pages - 1,
-      "last",
-      state.page === state.pages - 1,
-    ),
+    button(t("lastPage"), state.pages - 1, "last", state.page === state.pages - 1),
     h("span", {
       class: "page-status muted",
       text: t("pageStatus", {
@@ -116,7 +104,7 @@ export function libraryPagination(
         pages: state.pages,
         count: state.total,
       }),
-    }),
+    })
   );
   // Typing a page number only helps when there are more pages than buttons.
   if (!compact && state.pages > 5) {
@@ -132,10 +120,9 @@ export function libraryPagination(
     });
     jump.disabled = !!(panel.busy || !state.total);
     const submit = () => {
-      if (jump.value.trim() && Number.isFinite(Number(jump.value)))
-        go(Number(jump.value) - 1, jumpKey);
+      if (jump.value.trim() && Number.isFinite(Number(jump.value))) go(Number(jump.value) - 1, jumpKey);
     };
-    jump.addEventListener("keydown", (event) => {
+    jump.addEventListener("keydown", event => {
       if (event.key !== "Enter") return;
       event.preventDefault();
       submit();
@@ -148,7 +135,7 @@ export function libraryPagination(
     submitButton.disabled = jump.disabled;
     root.append(h("div", { class: "page-jump" }, [jump, submitButton]));
   }
-  root.addEventListener("keydown", (event) => {
+  root.addEventListener("keydown", event => {
     if (/** @type {Element | null} */ (event.target)?.tagName === "INPUT") return;
     const page = /** @type {Record<string, number>} */ ({
       ArrowLeft: state.page - 1,
@@ -158,10 +145,7 @@ export function libraryPagination(
     })[event.key];
     if (page === undefined) return;
     event.preventDefault();
-    go(
-      page,
-      key + "-page-" + paginationState(state.total, page, state.pageSize).page,
-    );
+    go(page, key + "-page-" + paginationState(state.total, page, state.pageSize).page);
   });
   return root;
 }
@@ -192,7 +176,7 @@ export function searchablePicker(
     onChange,
     // Beside a visible <label>, repeating "Folder:" inside the box is noise.
     inlineLabel = true,
-  },
+  }
 ) {
   let selected = value;
   const root = h("details", { class: "library-picker" });
@@ -216,19 +200,18 @@ export function searchablePicker(
     const rect = root.getBoundingClientRect?.();
     const boundary = root.closest?.("section")?.getBoundingClientRect?.();
     const width = content.getBoundingClientRect?.().width;
-    const alignRight =
-      rect && boundary && rect.left + width > boundary.right - 12;
+    const alignRight = rect && boundary && rect.left + width > boundary.right - 12;
     content.style.left = alignRight ? "auto" : "0";
     content.style.right = alignRight ? "0" : "auto";
   });
-  root.addEventListener("keydown", (event) => {
+  root.addEventListener("keydown", event => {
     if (event.key !== "Escape") return;
     root.open = state.open = false;
     summary.focus();
     event.stopPropagation();
   });
   /** @param {string} id */
-  const choose = (id) => {
+  const choose = id => {
     if (panel.busy || panel.c.externalApplying) return;
     selected = id;
     root.open = state.open = false;
@@ -240,13 +223,8 @@ export function searchablePicker(
     const current = options.find(([id]) => id === selected)?.[1] || emptyLabel;
     summary.textContent = inlineLabel ? label + ": " + current : current;
     summary.setAttribute("aria-label", label + ": " + current);
-    const query = (state.query || "")
-      .normalize("NFKC")
-      .trim()
-      .toLocaleLowerCase();
-    const matches = options.filter(([, name]) =>
-      name.normalize("NFKC").toLocaleLowerCase().includes(query),
-    );
+    const query = (state.query || "").normalize("NFKC").trim().toLocaleLowerCase();
+    const matches = options.filter(([, name]) => name.normalize("NFKC").toLocaleLowerCase().includes(query));
     const page = paginationState(matches.length, state.page, 12);
     state.page = page.page;
     results.replaceChildren();
@@ -265,10 +243,8 @@ export function searchablePicker(
       return button;
     };
     results.append(option("", emptyLabel));
-    for (const [id, name] of matches.slice(page.start, page.end))
-      results.append(option(id, name));
-    if (!matches.length)
-      results.append(h("span", { class: "muted", text: t("noOptions") }));
+    for (const [id, name] of matches.slice(page.start, page.end)) results.append(option(id, name));
+    if (!matches.length) results.append(h("span", { class: "muted", text: t("noOptions") }));
     footer.replaceChildren(
       libraryPagination(panel, {
         total: matches.length,
@@ -282,7 +258,7 @@ export function searchablePicker(
           paint();
           restoreLibraryFocus(root, focus);
         },
-      }),
+      })
     );
   };
   search.addEventListener("input", () => {
@@ -290,12 +266,10 @@ export function searchablePicker(
     state.page = 0;
     paint();
   });
-  search.addEventListener("keydown", (event) => {
+  search.addEventListener("keydown", event => {
     if (event.key !== "Enter") return;
     event.preventDefault();
-    /** @type {HTMLElement | null} */ (
-      results.querySelector("button:nth-child(2)")
-    )?.focus();
+    /** @type {HTMLElement | null} */ (results.querySelector("button:nth-child(2)"))?.focus();
   });
   paint();
   return root;

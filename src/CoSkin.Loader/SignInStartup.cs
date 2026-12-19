@@ -15,14 +15,14 @@ internal sealed class SignInStartup(ISignInRegistration registration)
         var command = Command(executable);
         var existing = registration.Read();
         if (existing is not null && !existing.Equals(command, StringComparison.Ordinal))
-            throw new InvalidDataException("다른 자동 시작 등록이 있어 덮어쓰지 않습니다.");
+            throw Invalid("다른 자동 시작 등록이 있어 덮어쓰지 않습니다.");
         registration.Write(enabled ? command : null);
     }
     internal static string Command(string executable)
     {
         var path = Path.GetFullPath(executable);
         if (!Path.GetFileName(path).Equals("CoSkin.Loader.exe", StringComparison.OrdinalIgnoreCase) || path.Contains('"'))
-            throw new InvalidDataException("자동 시작 실행 파일 경로가 올바르지 않습니다.");
+            throw Invalid("자동 시작 실행 파일 경로가 올바르지 않습니다.");
         return "\"" + path + "\" --resident";
     }
 }

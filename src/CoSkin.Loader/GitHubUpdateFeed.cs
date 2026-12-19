@@ -30,7 +30,7 @@ internal sealed class GitHubUpdateFeed : IUpdateFeed, IDisposable
             return new(null, response.Headers.ETag?.ToString() ?? etag);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentLength > maximumBytes)
-            throw new InvalidDataException("업데이트 안내 파일 제한을 초과했습니다.");
+            throw Invalid("업데이트 안내 파일 제한을 초과했습니다.");
         await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var bytes = new MemoryStream();
         var buffer = new byte[4096];
@@ -38,7 +38,7 @@ internal sealed class GitHubUpdateFeed : IUpdateFeed, IDisposable
         while ((count = await input.ReadAsync(buffer, cancellationToken)) > 0)
         {
             if (bytes.Length + count > maximumBytes)
-                throw new InvalidDataException("업데이트 안내 파일 제한을 초과했습니다.");
+                throw Invalid("업데이트 안내 파일 제한을 초과했습니다.");
             bytes.Write(buffer, 0, count);
         }
         return new(bytes.ToArray(), response.Headers.ETag?.ToString());
@@ -47,13 +47,13 @@ internal sealed class GitHubUpdateFeed : IUpdateFeed, IDisposable
     public async Task<Stream> Download(Uri url, CancellationToken cancellationToken)
     {
         if (url.Host != "github.com" || !url.AbsolutePath.StartsWith("/GNh0/CoSkin/releases/download/", StringComparison.Ordinal))
-            throw new InvalidDataException("업데이트 다운로드 저장소가 다릅니다.");
+            throw Invalid("업데이트 다운로드 저장소가 다릅니다.");
         var response = await Send(url, null, cancellationToken);
         try
         {
             response.EnsureSuccessStatusCode();
             if (response.Content.Headers.ContentLength is > UpdateContract.MaximumPayload)
-                throw new InvalidDataException("업데이트 다운로드 제한을 초과했습니다.");
+                throw Invalid("업데이트 다운로드 제한을 초과했습니다.");
             return new OwnedResponseStream(await response.Content.ReadAsStreamAsync(cancellationToken), response);
         }
         catch { response.Dispose(); throw; }
@@ -74,17 +74,17 @@ internal sealed class GitHubUpdateFeed : IUpdateFeed, IDisposable
             var location = response.Headers.Location;
             response.Dispose();
             if (location is null)
-                throw new InvalidDataException("업데이트 리디렉션 주소가 없습니다.");
+                throw Invalid("업데이트 리디렉션 주소가 없습니다.");
             current = location.IsAbsoluteUri ? location : new Uri(current, location);
         }
-        throw new InvalidDataException("업데이트 리디렉션 횟수를 초과했습니다.");
+        throw Invalid("업데이트 리디렉션 횟수를 초과했습니다.");
     }
 
     private static void ValidateTransport(Uri url, bool compatibility = false)
     {
         if (url.Scheme != Uri.UriSchemeHttps || url.Port != 443 || url.UserInfo.Length != 0 || url.Fragment.Length != 0 ||
             (url.Host is not ("github.com" or "release-assets.githubusercontent.com" or "objects.githubusercontent.com") && !(compatibility && url.Host == "raw.githubusercontent.com")))
-            throw new InvalidDataException("업데이트 전송 주소가 안전하지 않습니다.");
+            throw Invalid("업데이트 전송 주소가 안전하지 않습니다.");
     }
 
     public void Dispose() => client.Dispose();

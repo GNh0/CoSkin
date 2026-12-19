@@ -12,14 +12,14 @@ internal static class AtomicFile
             try { attributes = File.GetAttributes(current); }
             catch (FileNotFoundException) { continue; }
             catch (DirectoryNotFoundException) { continue; }
-            if (attributes.HasFlag(FileAttributes.ReparsePoint)) throw new InvalidDataException(message);
+            if (attributes.HasFlag(FileAttributes.ReparsePoint)) throw Invalid(message);
         }
     }
 
     internal static byte[] Read(string path, int maximumBytes)
     {
         using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        if (source.Length > maximumBytes) throw new InvalidDataException("파일 크기 제한을 초과했습니다.");
+        if (source.Length > maximumBytes) throw Invalid("파일 크기 제한을 초과했습니다.");
         var bytes = new byte[checked((int)source.Length)];
         source.ReadExactly(bytes);
         return bytes;

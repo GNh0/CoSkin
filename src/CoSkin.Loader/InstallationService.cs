@@ -1,8 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
-using System.Text.Json.Nodes;
-
 namespace CoSkin;
 
 internal sealed record RegistrationChange(string Key, string Name, RegistrationValue? Before, RegistrationValue? After);
@@ -41,7 +36,7 @@ internal sealed class InstallationService(string root, IInstallationPlatform pla
         var actual = platform.Read(StartupKey, StartupName);
         var command = new RegistrationValue("String", JsonValue.Create(SignInStartup.Command(record.Executable))!);
         if (actual is not null && !Equal(actual, command))
-            throw new InvalidDataException("자동 시작 등록 소유권이 다릅니다.");
+            throw Invalid("자동 시작 등록 소유권이 다릅니다.");
         var old = record.Registrations.FirstOrDefault(change => change.Key == StartupKey && change.Name == StartupName);
         var change = new RegistrationChange(StartupKey, StartupName, old?.Before, enabled ? command : null);
         var next = record with
@@ -91,7 +86,7 @@ internal sealed class InstallationService(string root, IInstallationPlatform pla
         RejectLinks(shortcut);
         var target = platform.ShortcutTarget(shortcut);
         if (target is not null && !OwnsExecutable(previous, target))
-            throw new InvalidDataException("같은 이름의 다른 바로가기가 있어 설치하지 않았습니다.");
+            throw Invalid("같은 이름의 다른 바로가기가 있어 설치하지 않았습니다.");
         var shortcutBytes = File.Exists(shortcut) ? File.ReadAllBytes(shortcut) : null;
         var desktop = desktopShortcut || previous?.DesktopShortcut is not null ? Path.GetFullPath(platform.DesktopShortcutPath) : null;
         byte[]? desktopBytes = null;
@@ -100,7 +95,7 @@ internal sealed class InstallationService(string root, IInstallationPlatform pla
             RejectLinks(desktop);
             var desktopTarget = platform.ShortcutTarget(desktop);
             if (desktopTarget is not null && (!OwnsExecutable(previous, desktopTarget) || (previous!.DesktopShortcut != desktop && platform.ShortcutArguments(desktop) is not ("--with-codex" or "--resident"))))
-                throw new InvalidDataException("같은 이름의 다른 바탕화면 바로가기가 있어 덮어쓰지 않습니다.");
+                throw Invalid("같은 이름의 다른 바탕화면 바로가기가 있어 덮어쓰지 않습니다.");
             desktopBytes = File.Exists(desktop) ? File.ReadAllBytes(desktop) : null;
         }
         var retained = previous?.Files.Where(file => !files.Any(next => next.Path.Equals(file.Path, StringComparison.OrdinalIgnoreCase))) ?? [];
@@ -108,7 +103,7 @@ internal sealed class InstallationService(string root, IInstallationPlatform pla
         var record = new InstallationRecord(1, executable, files.Concat(retained).ToArray(), ownedChanges, shortcut, previous is null ? shortcutBytes : previous.PreviousShortcut,
             desktopShortcut ? desktop : null, desktopShortcut ? previous?.PreviousDesktopShortcut : null);
         if (record.Files.Length > 4096)
-            throw new InvalidDataException("보존 중인 설치 버전이 많습니다. 설치 등록 해제 후 다시 설치해 주세요.");
+            throw Invalid("보존 중인 설치 버전이 많습니다. 설치 등록 해제 후 다시 설치해 주세요.");
         Validate(record);
         if (!existed)
         {
@@ -129,7 +124,7 @@ internal sealed class InstallationService(string root, IInstallationPlatform pla
         }
         foreach (var file in files)
             if (!File.Exists(file.Path) || Hash(file.Path) != file.Hash)
-                throw new InvalidDataException("설치 폴더의 배포 파일이 변경되었습니다.");
+                throw Invalid("설치 폴더의 배포 파일이 변경되었습니다.");
         var rollback = changes.Select(change => change with { Before = platform.Read(change.Key, change.Name) }).ToArray();
         // The rollback journal retains paths/registrations being released; the committed marker retains only current ownership.
         var journalRecord = record with { Registrations = changes, DesktopShortcut = desktop };
@@ -195,7 +190,7 @@ internal sealed class InstallationService(string root, IInstallationPlatform pla
         using var ownership = new FileStream(Path.Combine(Bin, "installation.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         Recover();
         if (!File.Exists(Marker))
-            throw new InvalidDataException("CoSkin 설치 기록을 찾지 못했습니다.");
+            throw Invalid("CoSkin 설치 기록을 찾지 못했습니다.");
         var record = Read<InstallationRecord>(File.ReadAllBytes(Marker));
         Validate(record);
         var rollback = record.Registrations.Where(change => Equal(platform.Read(change.Key, change.Name), change.After))
@@ -231,12 +226,12 @@ internal sealed class InstallationService(string root, IInstallationPlatform pla
         void Add(string key, string name, string value) => values.Add((key, name, Text(value)));
         var current = platform.Read(UninstallKey, "UninstallString");
         if (current is not null && (previous is null || !Equal(current, Text(Quote(previous.Executable) + " --uninstall"))))
-            throw new InvalidDataException("기존 설치 등록의 소유권을 확인하지 못했습니다.");
+            throw Invalid("기존 설치 등록의 소유권을 확인하지 못했습니다.");
         var startup = platform.Read(StartupKey, StartupName);
         if (startup is not null)
         {
             if (previous is null || !Equal(startup, Text(SignInStartup.Command(previous.Executable))))
-                throw new InvalidDataException("자동 시작 등록의 소유권을 확인하지 못했습니다.");
+                throw Invalid("자동 시작 등록의 소유권을 확인하지 못했습니다.");
             values.Add((StartupKey, StartupName, startAtSignIn == false ? null : Text(SignInStartup.Command(executable))));
         }
         else if (startAtSignIn == true)
@@ -253,7 +248,7 @@ internal sealed class InstallationService(string root, IInstallationPlatform pla
             var commandKey = @"Software\Classes\" + ProgramId + @"\shell\open\command";
             var existing = platform.Read(commandKey, "");
             if (existing is not null && (previous is null || !Equal(existing, Text(Quote(previous.Executable) + " --import " + Quote("%1")))))
-                throw new InvalidDataException("테마 파일 연결 등록의 소유권을 확인하지 못했습니다.");
+                throw Invalid("테마 파일 연결 등록의 소유권을 확인하지 못했습니다.");
             Add(@"Software\Classes\.coskin", "", ProgramId);
             Add(@"Software\Classes\" + ProgramId, "", "CoSkin theme package");
             Add(commandKey, "", Quote(executable) + " --import " + Quote("%1"));
@@ -281,7 +276,7 @@ internal sealed class InstallationService(string root, IInstallationPlatform pla
         var transaction = Read<InstallationJournal>(File.ReadAllBytes(Journal));
         Validate(transaction.Proposed);
         if (transaction.Rollback.Any(change => !transaction.Proposed.Registrations.Any(proposed => proposed.Key == change.Key && proposed.Name == change.Name)))
-            throw new InvalidDataException("설치 복구 기록이 일치하지 않습니다.");
+            throw Invalid("설치 복구 기록이 일치하지 않습니다.");
         foreach (var change in transaction.Rollback.Reverse())
             if (Equal(platform.Read(change.Key, change.Name), change.After))
                 platform.Write(change.Key, change.Name, change.Before);
@@ -297,32 +292,32 @@ internal sealed class InstallationService(string root, IInstallationPlatform pla
     private void Validate(InstallationRecord record)
     {
         if (record.FormatVersion != 1 || record.Files.Length is < 3 or > 4096)
-            throw new InvalidDataException("설치 기록 형식을 지원하지 않습니다.");
+            throw Invalid("설치 기록 형식을 지원하지 않습니다.");
         Managed(record.Executable);
         if (Path.GetFileName(record.Executable) != "CoSkin.Loader.exe")
-            throw new InvalidDataException("설치 실행 파일 경로 오류");
+            throw Invalid("설치 실행 파일 경로 오류");
         foreach (var file in record.Files)
         {
             Managed(file.Path);
             var version = Path.GetFileName(Path.GetDirectoryName(file.Path));
             var separator = version?.LastIndexOf('-') ?? -1;
             if (version is null || separator < 1 || version.Length - separator - 1 != 20 || version[(separator + 1)..].Any(character => !Uri.IsHexDigit(character)))
-                throw new InvalidDataException("설치 버전 폴더 기록 오류");
+                throw Invalid("설치 버전 폴더 기록 오류");
             ReleaseVersion.Parse(version[..separator]);
             if (!BundleFiles.Contains(Path.GetFileName(file.Path)) || file.Hash.Length != 64 || file.Hash.Any(character => !Uri.IsHexDigit(character)))
-                throw new InvalidDataException("설치 파일 기록 오류");
+                throw Invalid("설치 파일 기록 오류");
         }
         if (Path.GetFullPath(record.Shortcut) != Path.GetFullPath(platform.ShortcutPath))
-            throw new InvalidDataException("바로가기 기록 경로 오류");
+            throw Invalid("바로가기 기록 경로 오류");
         if (record.DesktopShortcut is not null && Path.GetFullPath(record.DesktopShortcut) != Path.GetFullPath(platform.DesktopShortcutPath))
-            throw new InvalidDataException("바탕화면 바로가기 기록 경로 오류");
+            throw Invalid("바탕화면 바로가기 기록 경로 오류");
         foreach (var change in record.Registrations)
         {
             var allowed = change.Key == StartupKey && change.Name == StartupName || (change.Key == UninstallKey
                 ? new[] { "DisplayName", "DisplayVersion", "Publisher", "InstallLocation", "UninstallString", "NoModify", "NoRepair" }.Contains(change.Name)
                 : change.Name == "" && new[] { @"Software\Classes\.coskin", @"Software\Classes\CoSkin.ThemeFile", @"Software\Classes\CoSkin.ThemeFile\shell\open\command" }.Contains(change.Key));
             if (!allowed)
-                throw new InvalidDataException("설치 등록 경로 오류");
+                throw Invalid("설치 등록 경로 오류");
         }
     }
 
@@ -355,11 +350,11 @@ internal sealed class InstallationService(string root, IInstallationPlatform pla
     private void Managed(string path)
     {
         if (!Path.GetFullPath(path).StartsWith(Bin + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("설치 관리 경로 밖의 파일입니다.");
+            throw Invalid("설치 관리 경로 밖의 파일입니다.");
         RejectLinks(path);
     }
     private static void RejectLinks(string path) => AtomicFile.RejectLinks(path, "연결된 경로에서는 설치 파일을 관리할 수 없습니다.");
-    private static T Read<T>(byte[] bytes) => JsonSerializer.Deserialize<T>(JsonContract.Read(bytes).ToJsonString()) ?? throw new InvalidDataException("설치 기록을 읽지 못했습니다.");
+    private static T Read<T>(byte[] bytes) => JsonSerializer.Deserialize<T>(JsonContract.Read(bytes).ToJsonString()) ?? throw Invalid("설치 기록을 읽지 못했습니다.");
     private static bool Equal(RegistrationValue? left, RegistrationValue? right) => left?.Kind == right?.Kind && JsonNode.DeepEquals(left?.Data, right?.Data);
     private static string Quote(string path) => "\"" + path + "\"";
     private static string Hash(string path)

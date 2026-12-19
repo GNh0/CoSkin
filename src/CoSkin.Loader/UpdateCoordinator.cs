@@ -1,5 +1,3 @@
-using System.Diagnostics;
-using System.Text.Json.Nodes;
 namespace CoSkin;
 
 /// <summary>Updates only CoSkin. A verified worker takes over after the resident releases its library.</summary>
@@ -104,7 +102,7 @@ internal sealed class UpdateCoordinator : IAsyncDisposable
             await UpdatePreparation.WaitForReady(readyPath, () => started.HasExited, PrepareTimeout, stop.Token);
             var ready = JsonContract.Read(AtomicFile.Read(readyPath, 4096), 4096);
             if (ready["pid"]?.GetValue<int>() != worker.Id || ready["origin"]?.GetValue<int>() != Environment.ProcessId)
-                throw new InvalidDataException("업데이트 준비 응답이 다릅니다.");
+                throw Invalid("업데이트 준비 응답이 다릅니다.");
             switching = handoff = true;
             failedHash = null; failedAttempts = 0;
             _ = Task.Run(async () => { await Task.Delay(1500); stopHost(); });

@@ -1,10 +1,6 @@
 using System.Net.WebSockets;
-using System.Text;
-using System.Text.Json.Nodes;
-using System.Collections.Concurrent;
 using System.IO.Pipes;
 using System.Buffers.Binary;
-using System.Runtime.InteropServices;
 namespace CoSkin;
 
 internal sealed class Cdp : IAsyncDisposable
@@ -112,9 +108,9 @@ internal sealed class Cdp : IAsyncDisposable
         {
             if (worldContext is int ready) return ready;
             var tree = await Send("Page.getFrameTree", null, timeout);
-            var frame = tree["frameTree"]?["frame"]?["id"]?.GetValue<string>() ?? throw new InvalidDataException("Codex 화면 프레임을 찾지 못했습니다.");
+            var frame = tree["frameTree"]?["frame"]?["id"]?.GetValue<string>() ?? throw Invalid("Codex 화면 프레임을 찾지 못했습니다.");
             var world = await Send("Page.createIsolatedWorld", new JsonObject { ["frameId"] = frame, ["worldName"] = WorldName, ["grantUniveralAccess"] = false }, timeout);
-            var id = world["executionContextId"]?.GetValue<int>() ?? throw new InvalidDataException("CoSkin 실행 공간을 만들지 못했습니다.");
+            var id = world["executionContextId"]?.GetValue<int>() ?? throw Invalid("CoSkin 실행 공간을 만들지 못했습니다.");
             lock (worldSync)
             {
                 worlds.Add(id);
@@ -198,20 +194,20 @@ internal sealed class Cdp : IAsyncDisposable
     internal async Task ConnectPipe(NativeConnection connection)
     {
         if (!System.Text.RegularExpressions.Regex.IsMatch(connection.PipeName, $"^CoSkin-{connection.ProcessId}-[a-f0-9]{{32}}$"))
-            throw new InvalidDataException("Codex 파이프 이름 오류");
+            throw Invalid("Codex 파이프 이름 오류");
         pipe = new NamedPipeClientStream(".", connection.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous, System.Security.Principal.TokenImpersonationLevel.Anonymous);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(TimeSpan.FromSeconds(5));
         await pipe.ConnectAsync(deadline.Token);
         if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var owner) || owner != connection.ProcessId)
-            throw new InvalidDataException("Codex 파이프 소유자 오류");
+            throw Invalid("Codex 파이프 소유자 오류");
         using var target = System.Diagnostics.Process.GetProcessById(connection.ProcessId);
         if (target.HasExited || target.StartTime.ToUniversalTime().Ticks != connection.Started)
-            throw new InvalidDataException("Codex 프로세스 정체성 오류");
+            throw Invalid("Codex 프로세스 정체성 오류");
         receiveTask = ReceivePipe();
         var response = await Send("CoSkin.authenticate", new JsonObject { ["nonce"] = connection.Nonce, ["ownerPid"] = Environment.ProcessId }, TimeSpan.FromSeconds(5));
         if (response["contractVersion"]?.GetValue<int>() != 2 || response["pid"]?.GetValue<int>() != connection.ProcessId || response["ownerPid"]?.GetValue<int>() != Environment.ProcessId)
-            throw new InvalidDataException("Codex 파이프 인증 오류");
+            throw Invalid("Codex 파이프 인증 오류");
         // An older native bridge announces nothing; every feature stays off.
         if (response["features"] is JsonArray features)
             Features = features.Select(feature => feature is JsonValue text && text.TryGetValue<string>(out var name) ? name : null)
@@ -236,7 +232,7 @@ internal sealed class Cdp : IAsyncDisposable
         {
             if (obj["error"] is not null) completion.TrySetException(new IOException(obj["error"]!.ToJsonString()));
             else if (obj["result"] is JsonObject) completion.TrySetResult(obj);
-            else completion.TrySetException(new InvalidDataException("Codex 응답 형식 오류"));
+            else completion.TrySetException(Invalid("Codex 응답 형식 오류"));
             return;
         }
         try { Event?.Invoke(obj); }
@@ -251,7 +247,7 @@ internal sealed class Cdp : IAsyncDisposable
             {
                 await pipe!.ReadExactlyAsync(header, cancellation);
                 var length = BinaryPrimitives.ReadUInt32LittleEndian(header);
-                if (length < 2 || length > 8 * 1024 * 1024) throw new InvalidDataException("파이프 응답 크기 제한");
+                if (length < 2 || length > 8 * 1024 * 1024) throw Invalid("파이프 응답 크기 제한");
                 var message = new byte[length];
                 await pipe.ReadExactlyAsync(message, cancellation);
                 if (JsonNode.Parse(message) is JsonObject parsed) Deliver(parsed);
@@ -277,7 +273,7 @@ internal sealed class Cdp : IAsyncDisposable
                         return;
                     message.Write(buffer, 0, result.Count);
                     if (message.Length > 8 * 1024 * 1024)
-                        throw new InvalidDataException("응답 크기 제한");
+                        throw Invalid("응답 크기 제한");
                 } while (!result.EndOfMessage);
                 if (JsonNode.Parse(message.ToArray()) is JsonObject parsed) Deliver(parsed);
                 else DiagnosticLog.Record("cdp-receive", reason: "non-object message");
@@ -318,7 +314,7 @@ internal sealed class Cdp : IAsyncDisposable
         var completion = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
         pending[id] = completion;
         var data = Encoding.UTF8.GetBytes(new JsonObject { ["id"] = id, ["method"] = method, ["params"] = parameters ?? new JsonObject() }.ToJsonString());
-        if (data.Length > 8 * 1024 * 1024) { pending.TryRemove(id, out _); throw new InvalidDataException("파이프 요청 크기 제한"); }
+        if (data.Length > 8 * 1024 * 1024) { pending.TryRemove(id, out _); throw Invalid("파이프 요청 크기 제한"); }
         try
         {
             if (!await sendLock.WaitAsync(Remaining(), cancellation))
@@ -373,7 +369,7 @@ internal sealed class Cdp : IAsyncDisposable
             // A document guard failed: the page navigated during a multi-step setup.
             if (details.Contains(RendererScript.DocumentChanged, StringComparison.Ordinal))
                 throw new RendererDocumentChangedException();
-            throw new InvalidDataException(details);
+            throw Invalid(details);
         }
         return result["result"]?["value"];
     }
@@ -381,7 +377,7 @@ internal sealed class Cdp : IAsyncDisposable
     internal async Task<JsonNode?> EvaluateMainWorld(string expression, TimeSpan? timeout = null)
     {
         var result = await Send("Runtime.evaluate", new JsonObject { ["expression"] = expression, ["awaitPromise"] = true, ["returnByValue"] = true }, timeout);
-        if (result["exceptionDetails"] is not null) throw new InvalidDataException(result["exceptionDetails"]!.ToJsonString());
+        if (result["exceptionDetails"] is not null) throw Invalid(result["exceptionDetails"]!.ToJsonString());
         return result["result"]?["value"];
     }
     internal async Task<JsonObject> SetBackgroundView(bool active)
@@ -460,7 +456,7 @@ internal sealed class Cdp : IAsyncDisposable
                 continue;
             }
             // An executed function's exception is never retried.
-            if (result["exceptionDetails"] is not null) throw new InvalidDataException(result["exceptionDetails"]!.ToJsonString());
+            if (result["exceptionDetails"] is not null) throw Invalid(result["exceptionDetails"]!.ToJsonString());
             return result["result"]?["value"];
         }
         throw new IOException("Codex 함수 연결을 복구하지 못했습니다.");

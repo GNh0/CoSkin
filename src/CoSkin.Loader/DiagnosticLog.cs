@@ -1,4 +1,3 @@
-using System.Text.Json;
 namespace CoSkin;
 
 /// <summary>Bounded local diagnostics; no chat text, media or remote upload.</summary>

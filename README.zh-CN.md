@@ -2,17 +2,13 @@
 
 # CoSkin
 
-**把 Codex 变成自己的空间。**
-
-动态背景、配套图标与侧栏装饰，以及清晰易读的聊天界面。在 Codex 中预览主题，再应用到整个应用、项目或聊天。
+CoSkin 是适用于 Windows 版 Codex 的主题编辑器。你可以自定义背景、图标、字体和聊天界面，预览效果后再将主题应用到整个应用、项目或单个聊天。
 
 [한국어](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
 
 [Windows 下载](https://github.com/GNh0/CoSkin/releases/latest) · [主题格式](docs/theme-package-spec.md) · [需求模板](docs/theme-request-template.md) · [自定义效果](docs/custom-effects.md) · [兼容性](docs/support-matrix.md)
 
-![爱弥斯·雨夜回忆 — 动态背景与侧栏效果](docs/media/current/aemeath-rainy-memories.webp)
-
-*鸣潮爱弥斯 2D 视频主题：在示例工作区中使用真实 CoSkin 渲染器。[截图说明](docs/media/current/README.md)*
+![主题库中的内置主题 Slate、Aurora 和 Paper](docs/preview/library-zh-CN.png)
 
 ## 开始使用
 
@@ -23,7 +19,7 @@
 
 先启动 CoSkin 时，它会在托盘等待 Codex。通过桌面 **CoSkin** 独立启动，或在开始菜单选择 **Codex + CoSkin** 同时启动。不需要开发工具。
 
-在 **Windows x64** 中以相同 Windows 权限运行两者。连接会检查原应用签名和实际连接能力。当前源码为 **CoSkin 0.1.21**，截图版本见[素材说明](docs/media/current/README.md)，独立界面兼容热修复见[兼容性设计](docs/app-compatibility.md)，验证环境见[支持说明](docs/support-matrix.md)。
+在 **Windows x64** 中以相同 Windows 权限运行两者。连接会检查原应用签名和实际连接能力。当前源码为 **CoSkin 0.1.22**，截图版本见[素材说明](docs/media/current/README.md)，独立界面兼容热修复见[兼容性设计](docs/app-compatibility.md)，验证环境见[支持说明](docs/support-matrix.md)。
 
 ## 可以自定义什么？
 
@@ -38,7 +34,7 @@
 | 分享与保存 | 导入、复制、导出；原背景提取、转换、下载队列 |
 | 运行管理 | 连接与播放窗口数量、共享媒体目录、启动、退出、更新 |
 
-## 同一角色，不同氛围
+## 主题示例
 
 每个示例都设计了配套图标与行装饰。**项目为有轮廓的卡片**，**聊天为装饰更少的简洁行**。
 
@@ -50,7 +46,11 @@
 ![三款主题的图标及项目、聊天行](docs/media/current/aemeath-signatures.png)
 
 <details>
-<summary>查看天空与星夜的动态示例</summary>
+<summary>查看动态主题示例</summary>
+
+![爱弥斯·雨夜回忆 — 动态背景与侧栏效果](docs/media/current/aemeath-rainy-memories.webp)
+
+*鸣潮爱弥斯 2D 视频主题：在示例工作区中使用真实 CoSkin 渲染器。[截图说明](docs/media/current/README.md)*
 
 **天空泡泡**
 

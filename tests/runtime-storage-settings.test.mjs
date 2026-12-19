@@ -20,7 +20,7 @@ const initial = () => ({
   assetStorage: { currentPath: "C:\\CoSkin\\assets", defaultPath: "C:\\CoSkin\\assets", usedBytes: 3 * 1024 ** 3, assetCount: 12, available: true },
 });
 function setup(request, preferences = initial(), picker = true) {
-  globalThis.document = { createElement: (tag) => new Element(tag), documentElement: { lang: "ko" }, querySelector: () => null };
+  globalThis.document = { createElementNS: (_, tag) => new Element(tag), createElement: (tag) => new Element(tag), documentElement: { lang: "ko" }, querySelector: () => null };
   const panel = Object.create(Panel.prototype);
   Object.assign(panel, { busy: false, runtimeSettings: preferences, runtimeSettingsDraft: null, c: { externalApplying: false, request, summary: { startupSettingsAvailable: true, assetStoragePickerAvailable: picker } }, render() {}, notify() {} });
   const section = new Element("section");
@@ -39,7 +39,7 @@ test("one global storage path and usage are shown; saving retains lifecycle edit
   assert.ok(all(section).some((e) => e.textContent === "테마 파일 사용량: 3 GiB"));
   path.value = "D:\\AllThemes";
   path.oninput();
-  const exit = all(section).find((e) => e.attributes["aria-label"] === "Codex 종료 시 CoSkin 함께 종료");
+  const exit = all(section).find((e) => e.attributes["aria-label"] === "Codex와 함께 종료");
   exit.checked = true;
   exit.onchange();
   assert.equal(panel.runtimeSettingsDraft.assetStoragePath, "D:\\AllThemes");
@@ -106,4 +106,32 @@ test("an unchanged path is omitted so a lifecycle-only save cannot undo another 
   const { form } = setup(async (op, data) => { requests.push({ op, data }); return initial(); }, { ...initial(), assetStoragePath: "D:\\Existing" });
   await save(form);
   assert.equal(Object.hasOwn(requests[0].data.settings, "assetStoragePath"), false);
+});
+
+test("patch writes send just the changes, including after a host refresh and a tab switch", async () => {
+  const requests = [];
+  const { panel, section, form } = setup(async (op, data) => {
+    requests.push([op, data]);
+    return { ...panel.runtimeSettings, ...data.settings };
+  });
+  panel.c.summary.runtimeSettingsPatchAvailable = true;
+  const exit = all(section).find(e => e.attributes["aria-label"] === "Codex와 함께 종료");
+  exit.checked = true;
+  exit.onchange();
+  assert.deepEqual(panel.runtimeSettingsDraft, { exitWithCodex: true });
+  exit.checked = false;
+  exit.onchange();
+  assert.equal(panel.runtimeSettingsDraft, null);
+  await save(form);
+  assert.equal(requests.length, 0);
+  exit.checked = true;
+  exit.onchange();
+  all(section).find(e => e.tag === "button" && e.attributes["data-symbol"] === "storage").listeners.click();
+  panel.runtimeSettings = { ...initial(), launchWithCodex: false };
+  const next = new Element("section");
+  settingsPage(panel, next);
+  assert.equal(panel.settingsTab, "Storage");
+  await save(all(next).find(e => e.tag === "form"));
+  assert.deepEqual(requests, [["runtime-settings-write", { partial: true, settings: { exitWithCodex: true } }]]);
+  assert.equal(panel.runtimeSettings.launchWithCodex, false);
 });

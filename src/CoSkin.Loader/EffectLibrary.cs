@@ -1,5 +1,3 @@
-using System.Text.Json.Nodes;
-
 namespace CoSkin;
 
 /// <summary>Persists validated definitions; referenced themes own independent copies.</summary>
@@ -34,8 +32,8 @@ internal static class EffectLibrary
         var file = JsonContract.Read(bytes, 64 * 1024);
         JsonContract.Fields(file, "format", "formatVersion", "definition");
         if (JsonContract.String(file, "format") != "coskin.effect" || file["formatVersion"]?.GetValue<int>() != 1)
-            throw new InvalidDataException("사용자 효과 파일 형식 오류");
-        return file["definition"]?.DeepClone() as JsonObject ?? throw new InvalidDataException("사용자 효과 정의가 필요합니다.");
+            throw Invalid("사용자 효과 파일 형식 오류");
+        return file["definition"]?.DeepClone() as JsonObject ?? throw Invalid("사용자 효과 정의가 필요합니다.");
     }
 
     internal static async Task<JsonObject> Register(JsonObject state, JsonObject definition,

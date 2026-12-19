@@ -1,43 +1,22 @@
 // @ts-check
 import { sortLibrary } from "../core/library-filter.js";
-import { applicationLocale } from "./locale.js";
+import { applicationLocale, translations } from "./locale.js";
 import { h, icon } from "./components.js";
 import { t } from "./messages.js";
 
-const messages = {
-  ko: {
-    navigation: "테마 이동",
-    previous: "이전 테마",
-    next: "다음 테마",
-    position: "테마 {current} / {total}",
-    save: "저장 후 이동",
-    discard: "변경 버리고 이동",
-  },
-  en: {
-    navigation: "Theme navigation",
-    previous: "Previous theme",
-    next: "Next theme",
-    position: "Theme {current} of {total}",
-    save: "Save and continue",
-    discard: "Discard and continue",
-  },
-  ja: {
-    navigation: "テーマの移動",
-    previous: "前のテーマ",
-    next: "次のテーマ",
-    position: "テーマ {current} / {total}",
-    save: "保存して移動",
-    discard: "変更を破棄して移動",
-  },
-  "zh-CN": {
-    navigation: "主题导航",
-    previous: "上一个主题",
-    next: "下一个主题",
-    position: "第 {current} 个主题，共 {total} 个",
-    save: "保存并继续",
-    discard: "放弃更改并继续",
-  },
-};
+const messages = translations({
+  navigation: ["테마 이동", "Theme navigation", "テーマの移動", "主题导航"],
+  previous: ["이전 테마", "Previous theme", "前のテーマ", "上一个主题"],
+  next: ["다음 테마", "Next theme", "次のテーマ", "下一个主题"],
+  position: [
+    "테마 {current} / {total}",
+    "Theme {current} of {total}",
+    "テーマ {current} / {total}",
+    "第 {current} 个主题，共 {total} 个",
+  ],
+  save: ["저장 후 이동", "Save and continue", "保存して移動", "保存并继续"],
+  discard: ["변경 버리고 이동", "Discard and continue", "変更を破棄して移動", "放弃更改并继续"],
+});
 /** @typedef {import("./panel.js").Panel} Panel */
 /** @typedef {"previous" | "next"} Direction */
 /**
@@ -45,42 +24,35 @@ const messages = {
  * @param {Record<string, unknown>} [values]
  */
 const label = (key, values = {}) =>
-  messages[applicationLocale(document, navigator)][key].replace(
-    /\{(\w+)\}/g,
-    (_, /** @type {string} */ name) => String(values[name] ?? ""),
+  messages[applicationLocale(document, navigator)][key].replace(/\{(\w+)\}/g, (_, /** @type {string} */ name) =>
+    String(values[name] ?? "")
   );
 
 // Capture the explorer model before pagination. Folder rows also occupy page
 // slots, so the return page cannot be calculated from the theme index alone.
 /**
- * @param {Panel} panel
  * @param {import("../core/library-explorer.js").ExplorerContents<unknown>} model
  * @param {number} pageSize
  */
-export function rememberDetailList(panel, model, pageSize) {
-  panel.detailNavigation = {
-    ids: model.themes.map(([id]) => id),
-    pages: new Map(
-      model.items
-        .map((item, index) => /** @type {const} */ ([item, index]))
-        .filter(([item]) => item.kind === "theme")
-        .map(([item, index]) => [item.id, Math.floor(index / pageSize)]),
-    ),
-  };
+export function detailList(model, pageSize) {
+  // Only keep the ordered IDs and page numbers in card event handlers.
+  // Retaining the entire explorer model would pin every filtered row.
+  const ids = [], pages = [];
+  for (let i = 0; i < model.items.length; i++) {
+    const item = model.items[i];
+    if (item.kind !== "theme") continue;
+    ids.push(item.id);
+    pages.push(Math.floor(i / pageSize));
+  }
+  return { ids, pages };
 }
 
 /** @param {Panel} panel */
 export function detailNavigationState(panel) {
   const themes = panel.c.summary.themes;
-  let ids = panel.detailNavigation?.ids.filter((id) =>
-    Object.hasOwn(themes, id),
-  );
+  let ids = panel.detailNavigation?.ids.filter(id => Object.hasOwn(themes, id));
   if (!ids?.includes(/** @type {string} */ (panel.selected)))
-    ids = sortLibrary(
-      Object.entries(themes),
-      panel.c.summary.organization,
-      panel.librarySort,
-    ).map(([id]) => id);
+    ids = sortLibrary(Object.entries(themes), panel.c.summary.organization, panel.librarySort).map(([id]) => id);
   const index = ids.indexOf(/** @type {string} */ (panel.selected));
   return {
     ids,
@@ -111,8 +83,7 @@ export function detailDraft(panel, key) {
  */
 export function updateDetailDraft(panel, key, values, baseline, save) {
   panel.detailDrafts ??= new Map();
-  if (JSON.stringify(values) === JSON.stringify(baseline))
-    panel.detailDrafts.delete(key);
+  if (JSON.stringify(values) === JSON.stringify(baseline)) panel.detailDrafts.delete(key);
   else
     panel.detailDrafts.set(key, {
       id: panel.selected,
@@ -126,20 +97,14 @@ export function updateDetailDraft(panel, key, values, baseline, save) {
  * @param {unknown} [savedValues]
  */
 export function clearDetailDraft(panel, key, savedValues) {
-  if (
-    savedValues === undefined ||
-    JSON.stringify(panel.detailDrafts?.get(key)?.values) ===
-      JSON.stringify(savedValues)
-  )
+  if (savedValues === undefined || JSON.stringify(panel.detailDrafts?.get(key)?.values) === JSON.stringify(savedValues))
     panel.detailDrafts?.delete(key);
 }
 /** @param {Panel} panel */
-const draftsForTheme = (panel) =>
-  [...(panel.detailDrafts?.entries() || [])].filter(
-    ([, draft]) => draft.id === panel.selected,
-  );
+const draftsForTheme = panel =>
+  [...(panel.detailDrafts?.entries() || [])].filter(([, draft]) => draft.id === panel.selected);
 /** @param {Panel} panel */
-const busy = (panel) =>
+const busy = panel =>
   !!(
     panel.busy ||
     panel.externalApplying ||
@@ -163,11 +128,8 @@ const readOperations = new Set([
   "asset-media-release",
 ]);
 /** @param {Panel} panel */
-const blocked = (panel) =>
-  busy(panel) ||
-  [...(panel.c.pending?.values() || [])].some(
-    (request) => !readOperations.has(request?.op),
-  );
+const blocked = panel =>
+  busy(panel) || [...(panel.c.pending?.values() || [])].some(request => !readOperations.has(request?.op));
 
 /**
  * @param {Panel} panel
@@ -182,25 +144,19 @@ async function switchTheme(panel, id) {
     panel.endPreview();
   } else panel.c.stopReplay(false);
   const previous = Object.fromEntries(
-    /** @type {(keyof Panel)[]} */ ([
-      "selected",
-      "doc",
-      "baseRevision",
-      "dirty",
-      "history",
-      "redo",
-      "profile",
-    ]).map((key) => [key, panel[key]]),
+    /** @type {(keyof Panel)[]} */ (["selected", "doc", "baseRevision", "dirty", "history", "redo", "profile"]).map(
+      key => [key, panel[key]]
+    )
   );
   try {
-    await panel.load(id);
+    if ((await panel.load(id)) === false) return;
   } catch (error) {
-    // Panel.load assigns selected before the request finishes. A failed read
-    // must not leave the old document labelled as the new theme.
-    Object.assign(panel, previous);
+    // Keep a later selection if it won the race with the failed read.
+    if (panel.selected === id) Object.assign(panel, previous);
     throw error;
   }
-  const page = panel.detailNavigation?.pages.get(id);
+  const order = panel.detailNavigation;
+  const page = order?.pages[order.ids.indexOf(id)];
   if (page !== undefined && page !== panel.page) {
     panel.page = page;
     panel.libraryScrollTop = 0;
@@ -251,8 +207,7 @@ export async function resolveDetailNavigation(panel, choice) {
       for (const [key, draft] of draftsForTheme(panel)) {
         if ((await draft.save(structuredClone(draft.values))) === false) return;
         const drafts = /** @type {NonNullable<Panel["detailDrafts"]>} */ (panel.detailDrafts);
-        if (drafts.get(key) === draft)
-          drafts.delete(key);
+        if (drafts.get(key) === draft) drafts.delete(key);
       }
       if (panel.dirty) await panel.save();
       // An input changed while a save was in flight. Preserve that newer draft
@@ -260,7 +215,8 @@ export async function resolveDetailNavigation(panel, choice) {
       if (draftsForTheme(panel).length) return;
     } else if (choice === "discard") {
       await panel.cancel();
-      for (const [key] of draftsForTheme(panel)) /** @type {NonNullable<Panel["detailDrafts"]>} */ (panel.detailDrafts).delete(key);
+      for (const [key] of draftsForTheme(panel))
+        /** @type {NonNullable<Panel["detailDrafts"]>} */ (panel.detailDrafts).delete(key);
       if (panel.session.previewing || panel.c.preview) panel.endPreview();
     } else return;
     await switchTheme(panel, pending.id);
@@ -275,26 +231,23 @@ export function detailNavigationBar(panel) {
    * @param {"back" | "forward"} iconName
    */
   const button = (direction, iconName) => {
-    const result = /** @type {HTMLButtonElement} */ (h(
+    const result = h(
       "button",
       {
         type: "button",
         class: "detail-theme-step",
         "aria-label": label(direction),
         title: state[direction]
-          ? label(direction) +
-            " · " +
-            panel.c.summary.themes[/** @type {string} */ (state[direction])].name
+          ? label(direction) + " · " + panel.c.summary.themes[/** @type {string} */ (state[direction])].name
           : label(direction),
         "data-detail-navigation": direction,
         onclick: () => navigateDetail(panel, direction),
       },
-      [icon(iconName), h("span", { text: label(direction) })],
-    ));
+      [icon(iconName), h("span", { text: label(direction) })]
+    );
     // Pending reads may finish without a panel rerender. Check them on click
     // instead of leaving a stale disabled attribute after a preview finishes.
-    result.disabled =
-      busy(panel) || !!panel.detailNavigationPending || !state[direction];
+    result.disabled = busy(panel) || !!panel.detailNavigationPending || !state[direction];
     return result;
   };
   return h(
@@ -313,7 +266,7 @@ export function detailNavigationBar(panel) {
         "aria-label": label("position", state),
       }),
       button("next", "forward"),
-    ],
+    ]
   );
 }
 
@@ -326,11 +279,11 @@ export function detailNavigationPrompt(panel) {
    * @param {"save" | "discard" | "continue"} choice
    */
   const button = (text, choice) => {
-    const result = /** @type {HTMLButtonElement} */ (h("button", {
+    const result = h("button", {
       type: "button",
       text,
       onclick: () => resolveDetailNavigation(panel, choice),
-    }));
+    });
     result.disabled = busy(panel);
     return result;
   };

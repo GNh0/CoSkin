@@ -1,5 +1,4 @@
 using System.Reflection.PortableExecutable;
-using System.Text;
 namespace CoSkin;
 
 /// <summary>Read-only x64 export-contract probe; does not load or execute chrome.dll.</summary>
@@ -22,7 +21,7 @@ internal static class NativeAbi
     internal static void Verify(string path)
     {
         if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
-            throw new InvalidDataException("Codex 런타임에 파일 연결을 사용할 수 없습니다.");
+            throw Invalid("Codex 런타임에 파일 연결을 사용할 수 없습니다.");
         using var input = File.OpenRead(path);
         Verify(input);
     }

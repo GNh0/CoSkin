@@ -1,4 +1,5 @@
 // @ts-check
+import { libraryIndex } from "../core/library-filter.js";
 import { probeDom } from "./dom-probe.js";
 import { assetRetryDelay } from "./asset-retry.js";
 import {
@@ -23,11 +24,8 @@ import {
 } from "../core/default-themes.ts";
 import { localizedFailure } from "./error-messages.js";
 import { applicationLocale, observeApplicationLocale } from "./locale.js";
-import {
-  validateTheme,
-  validateManifest,
-  capabilities,
-} from "../core/engine.ts";
+import { capabilities } from "../core/engine.ts";
+import { validateThemeDocument } from "../core/theme-document.ts";
 import { CodexAdapter } from "./adapter.js";
 import { McpAppBackground } from "./mcp-app-background.js";
 import { guestBridgeSource } from "./guest-bridge.js";
@@ -79,6 +77,11 @@ import { ResourceQueue } from "./resource-queue.js";
  */
 
 const SCROLL_MAX_WAIT_MS = 1000;
+const extendedRequests = new Set([
+  "runtime-settings-write", "asset-storage-pick", "background-export-start",
+  "background-export-converter-pick", "theme-export-save", "asset-write",
+  "import", "apply", "enable", "inherit", "export", "save", "create",
+]);
 /**
  * @param {Parameters<typeof decodeMedia>[0]} data
  * @param {string} mime
@@ -90,76 +93,8 @@ export async function decodeImage(data, mime) {
 }
 /** @param {ThemeDocument} doc */
 export async function validateDocument(doc) {
-  const m = validateManifest(doc.manifest);
-  validateTheme(
-    doc.theme,
-    Object.keys(doc.assets || {}),
-    false,
-    new Set(m.requirements.optional),
-  );
-  if (doc.localOverrides) {
-    for (const [profile, rules] of Object.entries(doc.localOverrides)) {
-      if (!doc.theme.profiles.some((p) => p.id === profile))
-        throw Error("개별 항목의 프로필 오류");
-      validateTheme(
-        {
-          profiles: [{ id: profile, name: "개별 항목", rules }],
-          customEffects: doc.theme.customEffects,
-        },
-        Object.keys(doc.assets),
-        true,
-      );
-    }
-  }
-  if (
-    m.format !== "coskin.theme" ||
-    m.formatVersion !== 1 ||
-    m.entry !== "theme.json" ||
-    !doc.theme.profiles.some((p) => p.id === m.defaultProfile)
-  )
-    throw Error("테마 형식 또는 기본 프로필 오류");
-  const minimum = m.engine.minVersion.split(".").map(Number);
-  const engineVersion =
-    typeof window !== "undefined" ? window.__coskinEngineVersion : undefined;
-  const current =
-    typeof engineVersion === "string" && /^\d+\.\d+\.\d+$/.test(engineVersion)
-      ? engineVersion.split(".").map(Number)
-      : [0, 1, 9];
-  const difference = minimum.findIndex(
-    (part, index) => part !== current[index],
-  );
-  if (difference >= 0 && minimum[difference] > current[difference])
-    throw Error("이 테마에 필요한 엔진 버전을 지원하지 않습니다.");
-  const used = new Set();
-  for (const p of doc.theme.profiles)
-    for (const r of p.rules) {
-      used.add("target:" + r.target);
-      for (const s of Object.values(r.states))
-        for (const effects of Object.values(s.motion?.events || {}))
-          for (const e of effects)
-            used.add("effect:" + e.effect + "@" + e.effectVersion);
-    }
-  const declared = [...m.requirements.required, ...m.requirements.optional];
-  if (
-    new Set(declared).size !== declared.length ||
-    [...used].some((c) => !declared.includes(c)) ||
-    declared.some((c) => !used.has(c))
-  )
-    throw Error("지원 기능 선언과 사용한 기능이 일치하지 않습니다.");
-  const supported = [
-    ...capabilities,
-    ...(doc.theme.customEffects || []).map(
-      (definition) => "effect:" + definition.id + "@" + definition.version,
-    ),
-  ];
-  if (m.requirements.required.some((c) => !supported.includes(c)))
-    throw Error("필수 지원 기능을 사용할 수 없습니다.");
-  for (const [path, hash] of Object.entries(doc.assets)) {
-    if (!/\.(png|jpe?g|gif|mp4|webm)$/.test(path))
-      throw Error("PNG·JPEG·GIF 이미지와 MP4·WebM 영상을 지원합니다.");
-    if (!/^[a-f0-9]{64}$/.test(hash)) throw Error("자산 해시 오류");
-  }
-  return true;
+  const version = typeof window !== "undefined" && window.__coskinEngineVersion;
+  return validateThemeDocument(doc, version && /^\d+\.\d+\.\d+$/.test(version) ? version : "0.1.9");
 }
 export class Controller {
   /** @returns {MediaRepository} */
@@ -199,6 +134,11 @@ export class Controller {
     validateCustomEffects(value.effects);
     /** @type {HostSummary} */
     this._summary = value;
+    /** @type {import("../core/library-filter.js").LibraryIndex | undefined} */
+    this.catalog = undefined;
+  }
+  get libraryIndex() {
+    return this.catalog ??= libraryIndex(this.summary.themes, this.summary.organization);
   }
   /**
    * @param {string | undefined} appVersion
@@ -294,7 +234,10 @@ export class Controller {
     const changed = repository.resetBackend(id);
     this.assetQueue = repository.assetQueue;
     this.assetAbort = repository.assetAbort;
-    if (changed) this.render();
+    if (changed) {
+      this.assetFailures?.clear();
+      this.render();
+    }
     return changed;
   }
   observeNativeSurfaces() {
@@ -376,66 +319,33 @@ export class Controller {
         timing.state = state;
         timing.elapsedMs = Math.round(performance.now() - timing.clock);
       };
-      const timer = setTimeout(
-        () => {
-          finishTiming("timeout");
-          this.pending.delete(id);
-          reject(Error("연결 요청 시간이 초과되었습니다."));
-          if (this.decorationRefreshPending) this.schedule();
-        },
-        [
-          "runtime-settings-write",
-          "asset-storage-pick",
-          "background-export-start",
-          "background-export-converter-pick",
-          "theme-export-save",
-        ].includes(op)
-          ? 15 * 60 * 1000
-          : [
-                "asset-write",
-                "import",
-                "apply",
-                "enable",
-                "inherit",
-                "export",
-                "save",
-                "create",
-              ].includes(op)
-            ? 15 * 60 * 1000
-            : 30000,
-      );
+      const timer = setTimeout(() => {
+        this.finishRequest(id, "timeout")?.reject(Error("연결 요청 시간이 초과되었습니다."));
+      }, extendedRequests.has(op) ? 15 * 60 * 1000 : 30_000);
       this.pending.set(id, { op, resolve, reject, timer, finishTiming });
-      try {
-        send();
-      } catch (error) {
-        finishTiming("send-failed");
-        clearTimeout(timer);
-        this.pending.delete(id);
-        reject(error);
-        if (this.decorationRefreshPending) this.schedule();
-      }
+      try { send(); }
+      catch (error) { this.finishRequest(id, "send-failed")?.reject(error); }
     });
   }
-  /**
-   * @param {string} id
-   * @param {unknown} value
-   * @param {any} [error] host failure: a message or a localizable `{ code }`
-   */
-  response(id, value, error) {
-    const p = this.pending.get(id);
-    if (!p) return;
-    p.finishTiming?.(error ? "failed" : "ready");
-    clearTimeout(p.timer);
+
+  /** @param {string} id @param {string} state */
+  finishRequest(id, state) {
+    const pending = this.pending.get(id);
+    if (!pending) return;
     this.pending.delete(id);
-    if (error)
-      p.reject(
-        Object.assign(
-          Error(typeof error === "string" ? error : localizedFailure(error)),
-          { code: error.code || "unknown" },
-        ),
-      );
-    else p.resolve(value);
-    if (this.decorationRefreshPending) this.schedule();
+    clearTimeout(pending.timer);
+    pending.finishTiming?.(state);
+    if (!this.disposed && this.decorationRefreshPending) this.schedule();
+    return pending;
+  }
+
+  /** @param {string} id @param {unknown} value @param {any} [error] */
+  response(id, value, error) {
+    const pending = this.finishRequest(id, error ? "failed" : "ready");
+    if (!pending) return;
+    if (!error) return pending.resolve(value);
+    const message = typeof error === "string" ? error : localizedFailure(error);
+    pending.reject(Object.assign(Error(message), { code: error.code || "unknown" }));
   }
   /**
    * One request through the binding and its reply: proves that the host hears
@@ -485,7 +395,7 @@ export class Controller {
         locale: applicationLocale(document, navigator),
       }).catch(() => {});
     this.localeObserver = observeApplicationLocale(document, navigator, () => {
-      this.panel.render();
+      if (!this.panel.host.hidden) this.panel.render();
       syncLocale();
     });
     this.summary = await this.request("list");
@@ -495,13 +405,12 @@ export class Controller {
         documents: defaultThemes,
         legacyDocuments: previousDefaultThemes,
       });
-    this.panel.render();
     this.events = new AbortController();
     this.greetingVisibility = new GreetingVisibility();
     this.backgroundView = new BackgroundView(this);
     this.mcpAppBackground = new McpAppBackground(document);
     if (this.summary.runtimeSettingsAvailable)
-      this.receiveRuntimeSettings(await this.request("runtime-settings-read"));
+      this.receiveRuntimeSettings(await this.request("runtime-settings-read", { includeStorage: false }));
     const signal = this.events.signal;
     this.reduced.addEventListener(
       "change",
@@ -735,8 +644,36 @@ export class Controller {
   storeMedia(hash, media) { return this.mediaRepository.storeMedia(hash, media); }
   /** @param {string} hash */
   loadMedia(hash) { return this.mediaRepository.loadMedia(hash); }
+  // Sample only our players, on request. No per-frame listeners, URLs or theme IDs.
+  playbackDiagnostics() {
+    const clips = [];
+    let total = 0, playing = 0, errors = 0;
+    for (const decoration of this.decorations.values()) {
+      for (const { video } of decoration.players?.values() ?? []) {
+        if (!video) continue;
+        total++;
+        if (video.error) errors++;
+        if (!video.paused && !video.ended) playing++;
+        if (clips.length >= 2 && decoration.target.target !== "app.background") continue;
+        const quality = video.getVideoPlaybackQuality?.();
+        const sample = {
+          background: decoration.target.target === "app.background",
+          width: video.videoWidth, height: video.videoHeight,
+          paused: video.paused, ready: video.readyState, error: video.error?.code ?? 0,
+          timeMs: Math.round(video.currentTime * 1000),
+          durationMs: Number.isFinite(video.duration) ? Math.round(video.duration * 1000) : null,
+          frames: quality?.totalVideoFrames ?? null, dropped: quality?.droppedVideoFrames ?? null,
+        };
+        if (sample.background) clips.unshift(sample);
+        else clips.push(sample);
+        if (clips.length > 2) clips.pop();
+      }
+    }
+    return { total, playing, errors, clips };
+  }
   previewDiagnostics() {
     return {
+      playback: this.playbackDiagnostics(),
       previewing: !!this.preview,
       pendingMedia: this.assetPending.size,
       pendingRequests: this.pending.size,
@@ -802,14 +739,11 @@ export class Controller {
     const hash = path.startsWith("sha256:") ? path.slice(7) : null;
     if (!hash) return "";
     const cached = this.mediaRepository.get(hash);
-    if (cached) {
-      this.assetCache.delete(hash);
-      this.assetCache.set(hash, cached);
-      return cached;
-    }
+    if (cached) return cached;
     // A failed load is not retried on every render (pointer/focus/mutation)
     // until its backoff passes, and its error is announced once per backoff.
     const failure = this.assetFailures?.get(hash);
+    const backend = this.mediaRepository.backendId;
     if (!this.assetPending.has(hash) && !(failure && failure.retryAt > performance.now()))
       this.loadMedia(hash)
         .then(() => {
@@ -817,7 +751,7 @@ export class Controller {
           this.renderMediaTargets(hash);
         })
         .catch((error) => {
-          if (this.disposed || error?.name === "AbortError") return;
+          if (this.disposed || backend !== this.mediaRepository.backendId || error?.name === "AbortError") return;
           this.assetFailures ??= new Map();
           const attempts = (this.assetFailures.get(hash)?.attempts || 0) + 1;
           this.assetFailures.set(hash, {
@@ -971,7 +905,7 @@ export class Controller {
     this.greetingVisibility?.refresh(
       this.panel.runtimeSettings.hideStartGreeting !== false,
     );
-    if (this.panel.settingsOpen) this.panel.render();
+    if (this.panel.settingsOpen && !this.panel.busy && !this.panel.host?.hidden) this.panel.render();
   }
   openLibrary() {
     this.backgroundView?.toggle(false);
@@ -996,8 +930,9 @@ export class Controller {
     if (!this.adapter.pageAnchor()) return false;
     if (this.panel.editing || this.panel.dirty || this.panel.session.previewing)
       return false;
-    this.panel.runtimeSettings = await this.request("runtime-settings-read");
-    this.panel.runtimeSettingsDraft = null;
+    const settings = await this.request("runtime-settings-read");
+    if (this.disposed || this.panel.editing || this.panel.dirty || this.panel.session.previewing) return false;
+    this.panel.runtimeSettings = settings;
     this.panel.settingsOpen = true;
     this.panel.openPage();
     return true;
@@ -1291,11 +1226,8 @@ export class Controller {
     this.backgroundInfo?.dispose();
     this.themeRenderer.clear();
     this.panel?.dispose();
-    for (const p of this.pending.values()) {
-      clearTimeout(p.timer);
-      p.reject(Error("연결이 종료되었습니다."));
-    }
-    this.pending.clear();
+    for (const id of this.pending.keys())
+      this.finishRequest(id, "cancelled")?.reject(Error("연결이 종료되었습니다."));
     this.mediaRepository.dispose();
     delete window.__coskin;
     return mcpCleanup;

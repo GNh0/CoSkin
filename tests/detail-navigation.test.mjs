@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  rememberDetailList,
+  detailList,
   detailNavigationState,
   navigateDetail,
   resolveDetailNavigation,
@@ -60,8 +60,7 @@ function fixture() {
       };
     },
   };
-  rememberDetailList(
-    panel,
+  panel.detailNavigation = detailList(
     {
       themes: [["a"], ["b"], ["c"]],
       items: [

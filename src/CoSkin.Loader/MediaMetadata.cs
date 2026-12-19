@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Text;
 
 namespace CoSkin;
 
@@ -31,7 +30,7 @@ internal static class MediaMetadata
 
     internal static Info Read(Stream source)
     {
-        if (!source.CanSeek || source.Length < 4) throw new InvalidDataException("미디어 헤더를 읽지 못했습니다.");
+        if (!source.CanSeek || source.Length < 4) throw Invalid("미디어 헤더를 읽지 못했습니다.");
         var header = new byte[(int)Math.Min(64 * 1024, source.Length)];
         source.Position = 0;
         source.ReadExactly(header);
@@ -86,14 +85,14 @@ internal static class MediaMetadata
     private static (string Type, long End) Box(Stream source, long parentEnd)
     {
         var start = source.Position;
-        if (parentEnd - start < 8) throw new InvalidDataException();
+        if (parentEnd - start < 8) throw Invalid();
         Span<byte> bytes = stackalloc byte[8]; source.ReadExactly(bytes);
         ulong size = BinaryPrimitives.ReadUInt32BigEndian(bytes[..4]);
         var type = Encoding.ASCII.GetString(bytes[4..]);
         var header = 8;
         if (size == 1) { source.ReadExactly(bytes); size = BinaryPrimitives.ReadUInt64BigEndian(bytes); header = 16; }
         if (size == 0) size = (ulong)(parentEnd - start);
-        if (size < (ulong)header || size > (ulong)(parentEnd - start)) throw new InvalidDataException();
+        if (size < (ulong)header || size > (ulong)(parentEnd - start)) throw Invalid();
         return (type, start + (long)size);
     }
     private static double? Webm(Stream source)
@@ -184,17 +183,17 @@ internal static class MediaMetadata
         ulong Vint(bool id, out int width)
         {
             if (source.Position >= parentEnd) throw new EndOfStreamException();
-            var first = source.ReadByte(); if (first <= 0) throw new InvalidDataException();
+            var first = source.ReadByte(); if (first <= 0) throw Invalid();
             width = 1; var marker = 0x80;
             while ((first & marker) == 0) { width++; marker >>= 1; }
-            if (width > (id ? 4 : 8)) throw new InvalidDataException();
+            if (width > (id ? 4 : 8)) throw Invalid();
             ulong result = (ulong)(id ? first : first & (marker - 1));
             for (var index = 1; index < width; index++) { if (source.Position >= parentEnd) throw new EndOfStreamException(); var b = source.ReadByte(); if (b < 0) throw new EndOfStreamException(); result = (result << 8) | (uint)b; }
             return result;
         }
         var name = Vint(true, out _); var size = Vint(false, out var width);
         var unknown = size == (1UL << (width * 7)) - 1;
-        if (!unknown && size > (ulong)(parentEnd - source.Position)) throw new InvalidDataException();
+        if (!unknown && size > (ulong)(parentEnd - source.Position)) throw Invalid();
         return new(name, unknown ? parentEnd : source.Position + (long)size, unknown);
     }
     private static bool GifAnimated(Stream source)
@@ -211,7 +210,7 @@ internal static class MediaMetadata
                 if (source.Length - source.Position < size) throw new EndOfStreamException();
                 source.Seek(size, SeekOrigin.Current);
             }
-            throw new InvalidDataException();
+            throw Invalid();
         }
         while (source.Position < source.Length && ++blocks < 65536)
         {
@@ -224,7 +223,7 @@ internal static class MediaMetadata
                     source.ReadExactly(descriptor);
                     if ((descriptor[8] & 0x80) != 0) source.Seek(3 * (1 << ((descriptor[8] & 7) + 1)), SeekOrigin.Current);
                     if (source.ReadByte() < 0) throw new EndOfStreamException(); SkipSubblocks(); break;
-                default: throw new InvalidDataException();
+                default: throw Invalid();
             }
         }
         return false;

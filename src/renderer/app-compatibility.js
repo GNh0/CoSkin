@@ -1,6 +1,6 @@
 // @ts-check
 import { latestAppProfile, profileVerified, selectAppProfile } from "./app-profiles.js";
-import { APP_TARGETS } from "../core/app-targets.g.js";
+import { APP_TARGETS } from "../../dist/generated/app-targets.g.js";
 import { CARDINALITIES, selectorAttributes, specAttributes } from "./locator.js";
 import { documentGeneration } from "./document-generation.js";
 const FORMAT = "coskin.app-compatibility";

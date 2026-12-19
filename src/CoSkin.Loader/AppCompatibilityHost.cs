@@ -1,4 +1,3 @@
-using System.Text.Json.Nodes;
 using System.Runtime.CompilerServices;
 
 namespace CoSkin;
@@ -68,7 +67,7 @@ internal sealed class AppCompatibilityHost
         await changes.WaitAsync(cancellationToken);
         try
         {
-        var candidate = rollback ? store.Previous() : AppCompatibilityStore.ReadFile(path ?? throw new InvalidDataException("핫픽스 파일이 필요합니다."));
+        var candidate = rollback ? store.Previous() : AppCompatibilityStore.ReadFile(path ?? throw Invalid("핫픽스 파일이 필요합니다."));
         return await ApplyCore(candidate, windows, false, cancellationToken);
         }
         finally { changes.Release(); }

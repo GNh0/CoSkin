@@ -1,0 +1,13 @@
+<Project>
+  <PropertyGroup>
+    <CoSkinHost Condition="'$(MSBuildProjectName)' == 'CoSkin.Loader' or '$(MSBuildProjectName)' == 'CoSkin.HostTests' or '$(MSBuildProjectName)' == 'CoSkin.AssetStorageTests'">true</CoSkinHost>
+    <CoSkinProtocols Condition="'$(CoSkinHost)' == 'true' or '$(MSBuildProjectName)' == 'CoSkin.Publisher'">true</CoSkinProtocols>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CoSkinProtocols)' == 'true'">
+    <Compile Include="$(MSBuildThisFileDirectory)dist/generated/AppTargets.g.cs" Link="Generated/AppTargets.g.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)dist/generated/Protocol.g.cs" Link="Generated/Protocol.g.cs" Condition="'$(CoSkinHost)' == 'true'" />
+  </ItemGroup>
+  <Target Name="CoSkinGenerateProtocols" BeforeTargets="CoreCompile" Condition="'$(CoSkinProtocols)' == 'true'">
+    <Exec Command="node scripts/gen-protocol.mjs" WorkingDirectory="$(MSBuildThisFileDirectory)" />
+  </Target>
+</Project>

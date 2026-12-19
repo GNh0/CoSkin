@@ -1,0 +1,14 @@
+{
+  "hideGreeting": ["시작 화면 안내 숨기기","Hide start screen greeting","開始画面の案内を非表示","隐藏开始页面提示"],
+  "hideGreetingHelp": ["새 채팅과 프로젝트에서 인사말, 장식, 추천 작업을 숨깁니다.","Hide the greeting, decorative icon and Home suggestions on new chats and projects. Keep the composer visible.","新しいチャットとプロジェクトの案内・装飾アイコン・作業提案を隠します。入力欄は残ります。","隐藏新聊天和项目的提示、装饰图标与主页任务建议，保留输入框。"],
+  "backgroundOnly": ["배경만 보기","Background only","背景のみ表示","仅显示背景"],
+  "restore": ["화면 복구","Restore interface","画面を復元","恢复界面"],
+  "restoreHelp": ["화면 복구 · Esc","Restore interface · Esc","画面を復元 · Esc","恢复界面 · Esc"],
+  "image": ["이미지","Image","画像","图片"],
+  "animated": ["움짤","Animated GIF","アニメーションGIF","动图"],
+  "video": ["동영상","Video","動画","视频"],
+  "none": ["배경 미디어 없음","No background media","背景メディアなし","无背景媒体"],
+  "unknown": ["배경 정보 확인 불가","Background info unavailable","背景情報を確認できません","背景信息不可用"],
+  "durationUnknown": ["길이 확인 불가","Duration unavailable","長さ不明","时长未知"],
+  "assets": ["미디어 파일 {count}개","{count} media files","メディアファイル {count}個","{count}个媒体文件"]
+}

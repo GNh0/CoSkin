@@ -18,16 +18,14 @@ export function mediaMemoryBytes(media) {
 }
 
 export function mediaCacheBudget(incoming, active) {
-  const large = (media) =>
-    !!media?.videoUrl && media.encodedBytes > MEDIA_LIMITS.bytes;
-  if (large(incoming) || [...active].some(large))
-    return mediaCacheLimits.largeVideo;
-  // Reserve room for a 4K video's poster, compressed bytes and native buffers,
-  // plus the current 1080p video while its replacement is prepared.
-  // Animated images keep their existing limit; unused videos do not raise it.
-  const uhd = (media) =>
-    !!media?.videoUrl && media.width * media.height >= 3840 * 2160;
-  return uhd(incoming) || [...active].some(uhd)
-    ? mediaCacheLimits.uhdVideo
-    : mediaCacheLimits.standard;
+  // Only current or incoming videos can raise the cap during a transition.
+  const budget = media => !media?.videoUrl ? mediaCacheLimits.standard
+    : media.encodedBytes > MEDIA_LIMITS.bytes ? mediaCacheLimits.largeVideo
+    : media.width * media.height >= 3840 * 2160 ? mediaCacheLimits.uhdVideo : mediaCacheLimits.standard;
+  let limit = budget(incoming);
+  for (const media of active) {
+    if (limit === mediaCacheLimits.largeVideo) break;
+    limit = Math.max(limit, budget(media));
+  }
+  return limit;
 }

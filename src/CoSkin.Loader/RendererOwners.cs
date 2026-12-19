@@ -7,7 +7,7 @@ internal sealed class RendererOwners(Func<string, Task> release)
     private readonly Dictionary<string, string> owners = new(StringComparer.Ordinal);
     internal async Task Register(string target, string epoch)
     {
-        if (!System.Text.RegularExpressions.Regex.IsMatch(epoch, "^[a-f0-9]{32}$")) throw new InvalidDataException("화면 요청 세대 오류");
+        if (!System.Text.RegularExpressions.Regex.IsMatch(epoch, "^[a-f0-9]{32}$")) throw Invalid("화면 요청 세대 오류");
         string? previous;
         lock (sync)
         {

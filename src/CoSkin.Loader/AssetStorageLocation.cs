@@ -1,6 +1,3 @@
-using System.Security.Cryptography;
-using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 namespace CoSkin;
 
 internal sealed record AssetStorageStatus(string CurrentPath, string DefaultPath, long UsedBytes, int AssetCount, bool IsDefault, bool Available)
@@ -54,9 +51,9 @@ internal sealed class AssetStorageLocation
         if (string.IsNullOrWhiteSpace(requestedPath)) return null;
         var full = Syntax(requestedPath);
         if (IsNetwork(full))
-            throw new InvalidDataException("테마 전체 보관 폴더는 이 PC의 드라이브에 있어야 합니다.");
+            throw Invalid("테마 전체 보관 폴더는 이 PC의 드라이브에 있어야 합니다.");
         RejectLinks(full);
-        if (File.Exists(full)) throw new InvalidDataException("테마 전체 보관 위치는 폴더여야 합니다.");
+        if (File.Exists(full)) throw Invalid("테마 전체 보관 위치는 폴더여야 합니다.");
         return SamePath(full, DefaultPath) ? null : full;
     }
 
@@ -65,7 +62,7 @@ internal sealed class AssetStorageLocation
         var value = requestedPath.Trim();
         if (value.Length > 2048 || value.Any(char.IsControl) || !Path.IsPathFullyQualified(value) ||
             value.IndexOf(':', 2) >= 0)
-            throw new InvalidDataException("테마 전체 보관 폴더의 절대 경로를 입력해 주세요.");
+            throw Invalid("테마 전체 보관 폴더의 절대 경로를 입력해 주세요.");
         return Path.TrimEndingDirectorySeparator(Path.GetFullPath(value));
     }
 
@@ -83,7 +80,7 @@ internal sealed class AssetStorageLocation
         else
             try { RejectLinks(full); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        if (File.Exists(full)) throw new InvalidDataException("테마 전체 보관 위치는 폴더여야 합니다.");
+        if (File.Exists(full)) throw Invalid("테마 전체 보관 위치는 폴더여야 합니다.");
         return SamePath(full, DefaultPath) ? DefaultPath : full;
     }
 
@@ -92,7 +89,7 @@ internal sealed class AssetStorageLocation
     internal string PathForHash(string hash)
     {
         if (!Regex.IsMatch(hash, "^[a-f0-9]{64}$", RegexOptions.CultureInvariant))
-            throw new InvalidDataException("자산 해시 오류");
+            throw Invalid("자산 해시 오류");
         var path = Path.Combine(CurrentPath, hash + ".bin");
         RejectLinks(path);
         return path;
@@ -121,7 +118,7 @@ internal sealed class AssetStorageLocation
         lock (gate)
         {
             if (preferences.Read() != expected)
-                throw new InvalidDataException("설정이 변경되었습니다. 현재 설정을 다시 확인해 주세요.");
+                throw Invalid("설정이 변경되었습니다. 현재 설정을 다시 확인해 주세요.");
             var next = requested with { AssetStoragePath = Normalize(requested.AssetStoragePath) };
             var source = Resolve(expected.AssetStoragePath);
             var destination = Resolve(next.AssetStoragePath);
@@ -184,7 +181,7 @@ internal sealed class AssetStorageLocation
             backups.Add((stamp, file, target, hash));
         }
         if (!files.SequenceEqual(Assets(source), StringComparer.OrdinalIgnoreCase))
-            throw new InvalidDataException("복사 중 테마 파일 목록이 변경되었습니다. 다시 시도해 주세요.");
+            throw Invalid("복사 중 테마 파일 목록이 변경되었습니다. 다시 시도해 주세요.");
         // Recheck source and target before changing the pointer. Originals and completed copies are retained on failure.
         foreach (var file in files)
         {
@@ -243,7 +240,7 @@ internal sealed class AssetStorageLocation
                 return Describe().Document();
             case "asset-storage-pick":
                 JsonContract.Fields(request, "op", "initialPath");
-                if (pickFolder is null) throw new InvalidDataException("폴더 선택을 사용할 수 없습니다. 경로를 직접 입력해 주세요.");
+                if (pickFolder is null) throw Invalid("폴더 선택을 사용할 수 없습니다. 경로를 직접 입력해 주세요.");
                 // The starting folder is new input too: the dialog never opens on a
                 // network path, not even the one an older CoSkin stored.
                 var initial = request["initialPath"]?.GetValue<string>();
@@ -254,7 +251,7 @@ internal sealed class AssetStorageLocation
                 return selected is null ? new JsonObject { ["path"] = null, ["cancelled"] = true }
                     : new JsonObject { ["path"] = NormalizeNew(selected) ?? DefaultPath, ["cancelled"] = false };
             default:
-                throw new InvalidDataException("지원하지 않는 테마 보관 폴더 요청입니다.");
+                throw Invalid("지원하지 않는 테마 보관 폴더 요청입니다.");
         }
     }
 
@@ -287,14 +284,14 @@ internal sealed class AssetStorageLocation
         RejectLinks(directory);
         if (!Directory.Exists(directory)) return [];
         return Directory.EnumerateFileSystemEntries(directory).Where(path => AssetName.IsMatch(Path.GetFileName(path)))
-            .Select(path => { RejectLinks(path); if (Directory.Exists(path)) throw new InvalidDataException("자산 파일 이름과 같은 폴더가 있습니다."); return path; })
+            .Select(path => { RejectLinks(path); if (Directory.Exists(path)) throw Invalid("자산 파일 이름과 같은 폴더가 있습니다."); return path; })
             .Order(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     private static void CopyVerified(string source, string destination, string hash)
     {
         RejectLinks(destination);
-        if (Directory.Exists(destination)) throw new InvalidDataException("자산 파일 이름과 같은 폴더가 있습니다.");
+        if (Directory.Exists(destination)) throw Invalid("자산 파일 이름과 같은 폴더가 있습니다.");
         if (File.Exists(destination)) { Verify(destination, hash); return; }
         var temporary = destination + ".coskin-copy-" + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -306,7 +303,7 @@ internal sealed class AssetStorageLocation
                 input.CopyTo(output);
                 output.Flush(true);
                 output.Position = 0;
-                if (Hash(output) != hash) throw new InvalidDataException("복사한 테마 파일의 SHA256이 원본과 일치하지 않습니다.");
+                if (Hash(output) != hash) throw Invalid("복사한 테마 파일의 SHA256이 원본과 일치하지 않습니다.");
             }
             RejectLinks(destination);
             try { File.Move(temporary, destination, false); }
@@ -320,7 +317,7 @@ internal sealed class AssetStorageLocation
     {
         RejectLinks(path);
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (Hash(file) != hash) throw new InvalidDataException("테마 파일의 SHA256이 일치하지 않습니다. 기존 파일과 설정을 보존했습니다.");
+        if (Hash(file) != hash) throw Invalid("테마 파일의 SHA256이 일치하지 않습니다. 기존 파일과 설정을 보존했습니다.");
     }
     private static string Hash(Stream stream) => Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
     private static bool SamePath(string a, string b) => string.Equals(Path.TrimEndingDirectorySeparator(a), Path.TrimEndingDirectorySeparator(b), StringComparison.OrdinalIgnoreCase);

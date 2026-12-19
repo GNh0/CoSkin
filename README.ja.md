@@ -2,17 +2,13 @@
 
 # CoSkin
 
-**Codexを自分だけの空間に。**
-
-動く背景、テーマに合うアイコンとサイドバー、読みやすい会話画面。Codexでプレビューして、アプリ全体・プロジェクト・チャットごとに適用できます。
+CoSkin は Windows 版 Codex のテーマエディターです。背景やアイコン、フォント、チャット画面をカスタマイズできます。テーマをプレビューして、アプリ全体、プロジェクト、チャットごとに適用できます。
 
 [한국어](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
 
 [Windows版](https://github.com/GNh0/CoSkin/releases/latest) · [テーマ形式](docs/theme-package-spec.md) · [依頼テンプレート](docs/theme-request-template.md) · [カスタム効果](docs/custom-effects.md) · [互換性](docs/support-matrix.md)
 
-![エイメス・雨の夜 — 動画背景と行の効果](docs/media/current/aemeath-rainy-memories.webp)
-
-*鳴潮エイメスの2D動画テーマ。実際のCoSkinレンダラーをサンプルの作業画面に適用しています。[画面について](docs/media/current/README.md)*
+![テーマ一覧で標準テーマの Slate、Aurora、Paper を比較](docs/preview/library-ja.png)
 
 ## はじめに
 
@@ -23,7 +19,7 @@
 
 CoSkinを先に起動するとトレイでCodexを待機します。デスクトップの**CoSkin**で単独起動するか、スタートメニューの**Codex + CoSkin**で両方を起動できます。開発ツールは不要です。
 
-**Windows x64**で同じWindows権限を使用してください。原本の署名と実際の接続機能を確認します。現在のソースは**CoSkin 0.1.21**です。画面例のバージョンは[素材情報](docs/media/current/README.md)、独立した画面互換ホットフィックスは[互換性の設計](docs/app-compatibility.md)を参照してください。[対応環境](docs/support-matrix.md)もご確認ください。
+**Windows x64**で同じWindows権限を使用してください。原本の署名と実際の接続機能を確認します。現在のソースは**CoSkin 0.1.22**です。画面例のバージョンは[素材情報](docs/media/current/README.md)、独立した画面互換ホットフィックスは[互換性の設計](docs/app-compatibility.md)を参照してください。[対応環境](docs/support-matrix.md)もご確認ください。
 
 ## カスタマイズできること
 
@@ -38,7 +34,7 @@ CoSkinを先に起動するとトレイでCodexを待機します。デスクト
 | 共有と保存 | 読み込み・複製・書き出し、背景の原本保存・変換・ダウンロードキュー |
 | 実行管理 | 接続・再生ウィンドウ数、共通メディア保存先、起動・終了・更新 |
 
-## 同じキャラクター、異なる雰囲気
+## テーマの使用例
 
 背景ごとにアイコンと行をデザインしました。**プロジェクトは枠付きカード**、**チャットは装飾を抑えた行**で見分けられます。
 
@@ -50,7 +46,11 @@ CoSkinを先に起動するとトレイでCodexを待機します。デスクト
 ![3つのアイコンとプロジェクト・チャット行](docs/media/current/aemeath-signatures.png)
 
 <details>
-<summary>空と星の動く例を見る</summary>
+<summary>動くテーマの例を見る</summary>
+
+![エイメス・雨の夜 — 動画背景と行の効果](docs/media/current/aemeath-rainy-memories.webp)
+
+*鳴潮エイメスの2D動画テーマ。実際のCoSkinレンダラーをサンプルの作業画面に適用しています。[画面について](docs/media/current/README.md)*
 
 **空とシャボン玉**
 

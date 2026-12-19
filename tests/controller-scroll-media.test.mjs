@@ -1,8 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
-import fs from "node:fs";
-import path from "node:path";
+import { workspaceBundle } from "./workspace-bundle.mjs";
 import { build } from "esbuild";
 
 test("실제 Controller·Decoration·GIF는 휠 범위와 숨김을 분리하고 소유한 효과만 재개한다", async () => {
@@ -37,32 +36,9 @@ test("실제 Controller·Decoration·GIF는 휠 범위와 숨김을 분리하고
             contents: 'export default ""',
             loader: "js",
           }));
-          builder.onResolve({ filter: /.*/ }, (args) => ({
-            path: path.posix.normalize(
-              path.posix.join(
-                args.namespace === "source"
-                  ? path.posix.dirname(args.importer)
-                  : "",
-                args.path,
-              ),
-            ),
-            namespace: "source",
-          }));
-          builder.onLoad({ filter: /.*/, namespace: "source" }, (args) => ({
-            contents: fs.readFileSync(
-              path.join(process.cwd(), args.path),
-              "utf8",
-            ),
-            loader: args.path.endsWith(".css")
-              ? "text"
-              : args.path.endsWith(".ts")
-                ? "ts"
-                : args.path.endsWith(".json")
-                  ? "json"
-                  : "js",
-          }));
         },
       },
+      workspaceBundle(),
     ],
   });
   let now = 0,

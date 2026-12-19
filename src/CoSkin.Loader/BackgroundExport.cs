@@ -1,7 +1,4 @@
-using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Globalization;
-using System.Text.Json.Nodes;
 
 namespace CoSkin;
 
@@ -25,9 +22,9 @@ internal sealed class BackgroundExport(string storePath) : IDisposable
                 width is < 2 or > 8192 || height is < 2 or > 8192 || (long)width * height > 33554432 ||
                 !double.IsFinite(time) || time < 0 || time > 604800 ||
                 source.DurationSeconds is double duration && time >= duration)
-                throw new InvalidDataException("배경 추출 형식·해상도·시점 설정을 확인해 주세요.");
+                throw Invalid("배경 추출 형식·해상도·시점 설정을 확인해 주세요.");
             if (source.Kind == "image" && format is "mp4" or "webm" or "gif")
-                throw new InvalidDataException("이미지 배경은 원본·JPG·PNG로 저장할 수 있습니다.");
+                throw Invalid("이미지 배경은 원본·JPG·PNG로 저장할 수 있습니다.");
             return new(format, resolution, width, height, resolution != "custom" || (request["keepAspect"]?.GetValue<bool>() ?? true), quality, time);
         }
     }
@@ -82,7 +79,7 @@ internal sealed class BackgroundExport(string storePath) : IDisposable
     {
         path = System.IO.Path.GetFullPath(path);
         if (!File.Exists(path) || !string.Equals(System.IO.Path.GetFileName(path), "ffmpeg.exe", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("FFmpeg의 ffmpeg.exe를 선택해 주세요.");
+            throw Invalid("FFmpeg의 ffmpeg.exe를 선택해 주세요.");
         using var process = new Process { StartInfo = StartInfo(path, ["-version"]) };
         process.Start();
         var output = process.StandardOutput.ReadToEndAsync();
@@ -90,7 +87,7 @@ internal sealed class BackgroundExport(string storePath) : IDisposable
         try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10)); }
         catch { if (!process.HasExited) process.Kill(true); throw; }
         if (process.ExitCode != 0 || !(await output).StartsWith("ffmpeg version ", StringComparison.Ordinal))
-            throw new InvalidDataException("FFmpeg 변환기를 확인하지 못했습니다.");
+            throw Invalid("FFmpeg 변환기를 확인하지 못했습니다.");
         await error;
         lock (startGate) { configuredConverter = path; SaveConfiguration(); }
     }
@@ -112,7 +109,7 @@ internal sealed class BackgroundExport(string storePath) : IDisposable
     internal static string Extension(string format, string mime) => format == "original" ? mime switch
     {
         "image/png" => "png", "image/jpeg" => "jpg", "image/gif" => "gif",
-        "video/mp4" => "mp4", "video/webm" => "webm", _ => throw new InvalidDataException("배경 형식을 확인하지 못했습니다.")
+        "video/mp4" => "mp4", "video/webm" => "webm", _ => throw Invalid("배경 형식을 확인하지 못했습니다.")
     } : format;
 
     internal string Start(string owner, string source, MediaMetadata.Info info, Options options, string destination)
@@ -124,15 +121,15 @@ internal sealed class BackgroundExport(string storePath) : IDisposable
             string.Equals(source, destination, StringComparison.OrdinalIgnoreCase) ||
             destination.StartsWith(System.IO.Path.GetDirectoryName(source) + System.IO.Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
             !Directory.Exists(System.IO.Path.GetDirectoryName(destination)))
-            throw new InvalidDataException("배경 보관 폴더와 다른 저장 위치 및 선택한 확장자를 사용해 주세요.");
+            throw Invalid("배경 보관 폴더와 다른 저장 위치 및 선택한 확장자를 사용해 주세요.");
         lock (startGate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             if (Existing(owner, source, options) is string duplicate) return duplicate;
             if (options.Format != "original" && FindConverter() is null)
-                throw new InvalidDataException("배경 변환에 사용할 FFmpeg를 먼저 선택해 주세요.");
+                throw Invalid("배경 변환에 사용할 FFmpeg를 먼저 선택해 주세요.");
             if (jobs.Values.Any(j => j.Destination.Equals(destination, StringComparison.OrdinalIgnoreCase) && j.State is "queued" or "running"))
-                throw new InvalidDataException("이 저장 위치로 받는 작업이 이미 진행 중입니다.");
+                throw Invalid("이 저장 위치로 받는 작업이 이미 진행 중입니다.");
             var key = Guid.NewGuid().ToString("N");
             var job = new Job(++nextSequence, owner, source, info, options, destination);
             jobs[key] = job;
@@ -176,7 +173,7 @@ internal sealed class BackgroundExport(string storePath) : IDisposable
     }
     internal JsonObject List(int offset)
     {
-        if (offset < 0) throw new InvalidDataException("다운로드 목록 위치 오류");
+        if (offset < 0) throw Invalid("다운로드 목록 위치 오류");
         lock (startGate)
         {
             var values = jobs.OrderBy(pair => pair.Value.Sequence).ToArray(); var rows = new JsonArray();
@@ -205,7 +202,7 @@ internal sealed class BackgroundExport(string storePath) : IDisposable
     }
     internal void SetConcurrency(int limit)
     {
-        if (limit is < 1 or > 4) throw new InvalidDataException("동시 다운로드는 1~4개로 설정해 주세요.");
+        if (limit is < 1 or > 4) throw Invalid("동시 다운로드는 1~4개로 설정해 주세요.");
         lock (startGate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
@@ -215,19 +212,19 @@ internal sealed class BackgroundExport(string storePath) : IDisposable
             Dispatch();
         }
     }
-    internal void CancelListed(string key) => CancelJob(jobs.TryGetValue(key, out var job) ? job : throw new InvalidDataException("다운로드 작업을 찾지 못했습니다."));
+    internal void CancelListed(string key) => CancelJob(jobs.TryGetValue(key, out var job) ? job : throw Invalid("다운로드 작업을 찾지 못했습니다."));
     internal void Retry(string owner, string key)
     {
         lock (startGate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            if (!jobs.TryGetValue(key, out var job)) throw new InvalidDataException("다운로드 작업을 찾지 못했습니다.");
+            if (!jobs.TryGetValue(key, out var job)) throw Invalid("다운로드 작업을 찾지 못했습니다.");
             if (jobs.Values.Any(other => other != job && other.Destination.Equals(job.Destination, StringComparison.OrdinalIgnoreCase) && other.State is "queued" or "running"))
-                throw new InvalidDataException("이 저장 위치로 받는 작업이 이미 진행 중입니다.");
+                throw Invalid("이 저장 위치로 받는 작업이 이미 진행 중입니다.");
             lock (job.Gate)
             {
-                if (job.State is not ("failed" or "canceled")) throw new InvalidDataException("실패하거나 취소한 다운로드만 다시 시도할 수 있습니다.");
-                if (job.Options.Format != "original" && FindConverter() is null) throw new InvalidDataException("FFmpeg 변환기를 먼저 선택해 주세요.");
+                if (job.State is not ("failed" or "canceled")) throw Invalid("실패하거나 취소한 다운로드만 다시 시도할 수 있습니다.");
+                if (job.Options.Format != "original" && FindConverter() is null) throw Invalid("FFmpeg 변환기를 먼저 선택해 주세요.");
                 // A retry keeps the same list item and the original native-approved save location.
                 job.Cancellation.Dispose(); job.Cancellation = new(); job.Owners.Add(owner);
                 job.Progress = null; job.Path = null; job.Error = null; job.State = "queued";
@@ -264,7 +261,7 @@ internal sealed class BackgroundExport(string storePath) : IDisposable
     private Job Owned(string owner, string key)
     {
         if (jobs.TryGetValue(key, out var job)) lock (job.Gate) if (job.Owners.Contains(owner)) return job;
-        throw new InvalidDataException("배경 추출 작업을 찾지 못했습니다.");
+        throw Invalid("배경 추출 작업을 찾지 못했습니다.");
     }
 
     private async Task Run(Job job, string source, MediaMetadata.Info info, Options options, string destination, string? converter)
@@ -276,7 +273,7 @@ internal sealed class BackgroundExport(string storePath) : IDisposable
         try
         {
             token.ThrowIfCancellationRequested();
-            if (options.Format != "original" && converter is null) throw new InvalidDataException("FFmpeg 변환기를 찾지 못했습니다.");
+            if (options.Format != "original" && converter is null) throw Invalid("FFmpeg 변환기를 찾지 못했습니다.");
             if (converter is null)
             {
                 await using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, 1048576, true);
@@ -305,17 +302,17 @@ internal sealed class BackgroundExport(string storePath) : IDisposable
                 await process.WaitForExitAsync(token);
                 var error = await stderr;
                 if (process.ExitCode != 0)
-                    throw new InvalidDataException("배경 변환에 실패했습니다. " + error.Trim());
+                    throw Invalid("배경 변환에 실패했습니다. " + error.Trim());
             }
             token.ThrowIfCancellationRequested();
             if (!File.Exists(temporary) || new FileInfo(temporary).Length == 0)
-                throw new InvalidDataException("추출된 배경 파일이 비어 있습니다.");
+                throw Invalid("추출된 배경 파일이 비어 있습니다.");
             using (var file = File.OpenRead(temporary))
             {
                 var header = new byte[(int)Math.Min(65536, file.Length)]; file.ReadExactly(header);
                 if (ImageProbe.Mime(header) != (options.Format == "original" ? info.Mime : options.Format switch
                     { "jpg" => "image/jpeg", "png" => "image/png", "gif" => "image/gif", "mp4" => "video/mp4", "webm" => "video/webm", _ => "" }))
-                    throw new InvalidDataException("저장 형식과 결과 파일이 일치하지 않습니다.");
+                    throw Invalid("저장 형식과 결과 파일이 일치하지 않습니다.");
             }
             File.Move(temporary, destination, true);
             lock (job.Gate) { job.Path = destination; job.Progress = 1; }

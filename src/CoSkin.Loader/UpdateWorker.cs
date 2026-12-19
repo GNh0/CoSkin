@@ -1,12 +1,10 @@
-using System.Diagnostics;
-using System.Text.Json.Nodes;
 namespace CoSkin;
 
 internal static class UpdateWorker
 {
     internal static async Task Run(string store, string requestPath)
     {
-        var key = UpdateTrust.PublisherKey() ?? throw new InvalidDataException("업데이트 게시자 설정이 필요합니다.");
+        var key = UpdateTrust.PublisherKey() ?? throw Invalid("업데이트 게시자 설정이 필요합니다.");
         var ticket = UpdateTickets.Read(store, requestPath, key);
         // Held for the whole job: the next resident's cleanup never deletes a folder in use.
         using var claim = UpdateStorage.Claim(ticket.Directory);
@@ -15,11 +13,11 @@ internal static class UpdateWorker
         using var origin = Process.GetProcessById(ticket.OriginProcess);
         if (origin.StartTime.ToUniversalTime().Ticks != ticket.OriginStarted ||
             !string.Equals(origin.MainModule?.FileName, previous.Executable, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("업데이트 원본 프로세스와 설치본이 다릅니다.");
+            throw Invalid("업데이트 원본 프로세스와 설치본이 다릅니다.");
         var archive = Path.Combine(ticket.Directory, "payload.zip");
         var stage = UpdateStaging.Extract(archive, ticket.Update, ticket.Directory);
         if (FileVersionInfo.GetVersionInfo(Path.Combine(stage, "CoSkin.Loader.exe")).ProductVersion?.Split('+')[0] != ticket.Update.Version.ToString())
-            throw new InvalidDataException("업데이트 실행 파일과 서명된 버전이 다릅니다.");
+            throw Invalid("업데이트 실행 파일과 서명된 버전이 다릅니다.");
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         using var hosts = new WindowsUpdateHostLifecycle(store, origin);
         var acknowledgement = Path.Combine(ticket.Directory, "worker-ready.json");
@@ -34,7 +32,7 @@ internal sealed class WindowsUpdateHostLifecycle(string store, Process origin) :
     private readonly List<Process> started = [];
     public Task WaitForExit(int originProcess, CancellationToken token)
     {
-        if (originProcess != origin.Id) throw new InvalidDataException("업데이트 프로세스가 바뀌었습니다.");
+        if (originProcess != origin.Id) throw Invalid("업데이트 프로세스가 바뀌었습니다.");
         return origin.WaitForExitAsync(token);
     }
     public async Task<bool> StartAndConfirm(string executable, CancellationToken token)

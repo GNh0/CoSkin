@@ -18,9 +18,7 @@ import { openAssetSource, decodeAssetSource } from "./media-source.js";
  */
 export async function drawPreviewScene(context, controller, document, signal) {
   throwIfAborted(signal);
-  const profile = document.theme.profiles.find(
-    (p) => p.id === document.manifest.defaultProfile,
-  );
+  const profile = document.theme.profiles.find(p => p.id === document.manifest.defaultProfile);
   /** @type {Map<string, SceneStyle>} */
   const styles = new Map();
   /** @type {Map<string, ImageBitmap>} */
@@ -50,8 +48,8 @@ export async function drawPreviewScene(context, controller, document, signal) {
         applyThemeTypography(
           final,
           [/** @type {import("./theme-typography.js").TypographyProfile} */ (styledProfile)],
-          (image) => previewMedia.get(document.assets[image]),
-          target,
+          image => previewMedia.get(document.assets[image]),
+          target
         );
       styles.set(key, final.style || {});
     }
@@ -112,11 +110,7 @@ export async function drawPreviewScene(context, controller, document, signal) {
             videos.push(media);
             images.set(hash, media.frames[0].image);
             storePosterLater(controller, hash, media.frames[0].image, signal);
-          } else
-            images.set(
-              hash,
-              await createImageBitmap(new Blob([bytes], { type: mime })),
-            );
+          } else images.set(hash, await createImageBitmap(new Blob([bytes], { type: mime })));
           throwIfAborted(signal);
         }
     throwIfAborted(signal);
@@ -125,8 +119,7 @@ export async function drawPreviewScene(context, controller, document, signal) {
         width: image.width,
         height: image.height,
         frames: [{ image }],
-        videoUrl: videos.find((media) => media.frames[0].image === image)
-          ?.videoUrl,
+        videoUrl: videos.find(media => media.frames[0].image === image)?.videoUrl,
         animated: animatedAssets.has(hash),
       });
     loaded = true;
@@ -184,7 +177,7 @@ export async function drawPreviewScene(context, controller, document, signal) {
             x + (w - iw) * (layer.position?.x ?? 0.5),
             y + (h - ih) * (layer.position?.y ?? 0.5),
             iw,
-            ih,
+            ih
           );
         }
       }
@@ -210,35 +203,35 @@ export async function drawPreviewScene(context, controller, document, signal) {
      */
     const label = (value, x, y, size = 11, color = "#aeb5c5", weight = 400) => {
       context.fillStyle = color;
-      context.font =
-        weight +
-        " " +
-        size +
-        'px "' +
-        (document.theme.fontFamily || "Segoe UI") +
-        '",sans-serif';
+      context.font = "" + weight + " " + size + 'px "' + (document.theme.fontFamily || "Segoe UI") + '",sans-serif';
       context.fillText(value, x, y);
     };
     const mainInk = style("main.surface").text?.color || "#eff2f9";
     const sidebarInk = style("sidebar.surface").text?.color || "#aeb5c5";
     const projectInk = style("sidebar.project-row").text?.color || sidebarInk;
-    context.fillStyle = "#12141a";
+    const compact = context.canvas?.width <= 640;
+    /** @param {string} text @param {number} x @param {number} y @param {number} width @param {string} color */
+    const sample = (text, x, y, width, color) => {
+      if (!compact) return label(text, x, y, 11, color);
+      context.save();
+      context.globalAlpha = 0.42;
+      context.fillStyle = color;
+      rounded(x, y - 7, width, 6, 3);
+      context.fill();
+      context.restore();
+    };
+    context.fillStyle = "#15171c";
     context.fillRect(0, 0, 640, 400);
     surface("app.background", 8, 8, 624, 384, "#1c2029", 12);
     context.fillStyle = "#ffffff09";
     context.fillRect(8, 8, 624, 25);
-    for (let i = 0; i < 3; i++) {
-      context.beginPath();
-      context.arc(21 + i * 12, 20, 3, 0, Math.PI * 2);
-      context.fillStyle = ["#ec7772", "#e9c06c", "#7ab998"][i];
-      context.fill();
-    }
-    label("Codex", 72, 24, 10, "#a9afbd");
+    label("◫", 20, 25, 14, sidebarInk);
+    label("−    □    ×", 549, 25, 14, mainInk);
     // Codex 26.1209 layout: one sidebar with its own header and destination
     // list; the separate icon rail is gone.
     surface("sidebar.surface", 8, 33, 186, 359, "#191d26");
     surface("main.surface", 194, 33, 438, 359, "transparent");
-    label("Codex", 20, 58, 12, sidebarInk, 600);
+    sample("Codex", 20, 58, 48, sidebarInk);
     label("⌕", 156, 58, 12, sidebarInk);
     label("✦", 174, 58, 11, sidebarInk);
     for (const [glyph, width, y] of /** @type {[string, number, number][]} */ ([
@@ -251,47 +244,40 @@ export async function drawPreviewScene(context, controller, document, signal) {
       rounded(38, y - 7, width, 5, 2);
       context.fill();
     }
-    label(t("sampleProject"), 20, 160, 10, sidebarInk, 500);
+    sample(t("sampleProject"), 20, 160, 55, sidebarInk);
     surface("sidebar.project-row", 15, 170, 172, 25, "#ffffff04", 6);
     label("▱", 24, 187, 12, projectInk);
-    label(t("sampleProject"), 41, 186, 10, projectInk);
-    const selected = surface(
-      "sidebar.thread-row",
-      15,
-      203,
-      172,
-      27,
-      "#363b51",
-      7,
-      { selected: true },
-    );
-    label(t("sampleChat"), 30, 221, 10, selected.text?.color || sidebarInk);
+    sample(t("sampleProject"), 41, 186, 76, projectInk);
+    const selected = surface("sidebar.thread-row", 15, 203, 172, 27, "#363b51", 7, { selected: true });
+    sample(t("sampleChat"), 30, 221, 108, selected.text?.color || sidebarInk);
     for (let i = 0; i < 3; i++) {
       surface("sidebar.thread-row", 15, 238 + i * 31, 172, 25, "#ffffff02", 6);
       context.fillStyle = "#69758b33";
       rounded(30, 247 + i * 31, 96 - i * 16, 5, 2);
       context.fill();
     }
-    label("✦", 397, 131, 27, mainInk);
-    label(t("samplePrompt"), 265, 167, 20, mainInk, 600);
-    const composer = surface(
-      "composer.surface",
-      228,
-      227,
-      370,
-      104,
-      "#2c3341",
-      15,
-    );
-    label(t("sampleComposer"), 244, 254, 11, composer.text?.color || "#aeb8ce");
+    context.save();
+    context.textAlign = "center";
+    label("✦", 413, 131, 27, mainInk);
+    label(t("samplePrompt"), 413, 170, 24, mainInk, 600);
+    context.restore();
+    const composer = surface("composer.surface", 228, 227, 370, 104, "#2c3341", 15);
+    sample(t("sampleComposer"), 244, 254, 94, composer.text?.color || "#aeb8ce");
     label("+", 245, 310, 19, "#c1cadc");
     surface("composer.send", 563, 292, 24, 24, "#c6d1e9", 12);
     label("↑", 570, 309, 15, "#252b3a", 600);
-    label("CoSkin", 375, 361, 10, "#8e99b2");
+    if (!compact) label("CoSkin", 390, 361, 10, "#8e99b2");
+    // The gallery can show the effective colors without another host read or sampling pixels.
+    const palette = [
+      style("sidebar.surface").background?.color,
+      style("main.surface").background?.color,
+      selected.background?.color,
+      composer.border?.color,
+      mainInk,
+    ];
+    return [...new Set(palette.filter(/** @returns {v is string} */ v => !!v))];
   } finally {
-    for (const image of images.values())
-      if (!videos.some((media) => media.frames[0].image === image))
-        image.close();
+    for (const image of images.values()) if (!videos.some(media => media.frames[0].image === image)) image.close();
     for (const media of videos) disposeMedia(media);
   }
 }

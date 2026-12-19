@@ -1,4 +1,3 @@
-using System.Text.Json.Nodes;
 namespace CoSkin;
 
 /// <summary>Only the transactional installation service owns registration and shortcut mutations.</summary>
@@ -25,10 +24,10 @@ internal static class WindowsInstaller
     internal static void Install(bool associate)
     {
         if (!string.Equals(Path.GetFileName(Environment.ProcessPath), "CoSkin.Loader.exe", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Windows 독립 실행 패키지에서 설치해 주세요.");
+            throw Invalid("Windows 독립 실행 패키지에서 설치해 주세요.");
         foreach (var name in new[] { "CoSkin.Loader.exe", "renderer.js", "THIRD-PARTY-NOTICES.txt" })
             if (!File.Exists(Path.Combine(AppContext.BaseDirectory, name)))
-                throw new InvalidDataException("배포 파일이 누락되었습니다.");
+                throw Invalid("배포 파일이 누락되었습니다.");
         var preferences = new RuntimePreferenceStore(Root);
         var previous = preferences.Read();
         var choice = SetupDialog.Show(previous, associate);

@@ -7,7 +7,7 @@ import { t } from "./messages.js";
 // Completed PNGs and pending work have separate bounds. A gallery page has
 // at most 96 entries; disappearing containers relinquish their pending work.
 export const previewLimits = Object.freeze({ cache: 48, pending: 96 });
-/** @typedef {import("./file-transfer.js").HostRequester} HostRequester */
+/** @typedef {import("./file-transfer.js").LibraryRequester} HostRequester */
 /**
  * One preview render, shared by every caller that wants the same key.
  * @typedef {object} PreviewJob
@@ -22,6 +22,7 @@ export const previewLimits = Object.freeze({ cache: 48, pending: 96 });
  * @property {(url: string) => void} resolve
  * @property {(reason?: unknown) => void} reject
  * @property {string} [url]
+ * @property {string[]} [palette]
  * @property {boolean} [keepAlive]
  * @property {boolean} [finished]
  * @property {boolean} [cancelled]
@@ -71,14 +72,14 @@ function subscribe(job, signal) {
     };
     signal.addEventListener("abort", abort, { once: true });
     job.promise.then(
-      (url) => {
+      url => {
         release();
         signal.aborted ? reject(signal.reason) : resolve(url);
       },
-      (error) => {
+      error => {
         release();
         reject(error);
-      },
+      }
     );
   });
 }
@@ -103,12 +104,15 @@ async function startNext() {
     canvas.height = job.width * 0.625;
     const context = /** @type {CanvasRenderingContext2D} */ (canvas.getContext("2d"));
     context.scale(job.width / 640, job.width / 640);
-    await drawPreviewScene(context, job.controller, doc, signal);
-    throwIfAborted(signal);
     /** @type {Blob | null} */
-    const blob = await new Promise((resolve) =>
-      canvas.toBlob(resolve, "image/png"),
-    );
+    let blob;
+    try {
+      job.palette = await drawPreviewScene(context, job.controller, doc, signal);
+      throwIfAborted(signal);
+      blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+    } finally {
+      canvas.width = canvas.height = 0;
+    }
     throwIfAborted(signal);
     if (!blob) throw Error(t("previewFailed"));
     url = URL.createObjectURL(blob);
@@ -116,11 +120,7 @@ async function startNext() {
     job.url = url;
     cache.set(job.key, job);
     retained = true;
-    while (cache.size > previewLimits.cache) {
-      const oldest = /** @type {string} */ (cache.keys().next().value);
-      URL.revokeObjectURL(/** @type {string} */ (/** @type {PreviewJob} */ (cache.get(oldest)).url));
-      cache.delete(oldest);
-    }
+    trimPreviews(previewLimits.cache);
     job.resolve(url);
   } catch (error) {
     job.reject(error);
@@ -134,6 +134,14 @@ async function startNext() {
 }
 
 /**
+ * @param {HostRequester} controller @param {string} id @param {number} revision @param {number} width
+ */
+function previewKey(controller, id, revision, width) {
+  // A removed theme can be imported with the same public id and revision 1.
+  return JSON.stringify([controller.summary?.themes[id]?.key, id, revision, width, applicationLocale(document, navigator)]);
+}
+
+/**
  * Synthetic previews never read or capture the current chat DOM.
  * @param {HostRequester} controller
  * @param {string} id
@@ -142,22 +150,9 @@ async function startNext() {
  * @param {{ signal?: AbortSignal }} [options]
  * @returns {Promise<string>}
  */
-export function previewUrl(
-  controller,
-  id,
-  revision,
-  width = 640,
-  { signal } = {},
-) {
+export function previewUrl(controller, id, revision, width = 640, { signal } = {}) {
   if (signal?.aborted) return Promise.reject(signal.reason);
-  const key =
-    id +
-    ":" +
-    revision +
-    ":" +
-    width +
-    ":" +
-    applicationLocale(document, navigator);
+  const key = previewKey(controller, id, revision, width);
   if (cache.has(key)) {
     const job = /** @type {PreviewJob} */ (cache.get(key));
     cache.delete(key);
@@ -195,38 +190,33 @@ export function previewUrl(
  * @param {string} id
  * @param {number} revision
  * @param {number} [width]
- * @param {{ onVisible?: () => void }} [options]
+ * @param {{ onVisible?: () => void, swatches?: HTMLElement }} [options]
  */
-export function mountPreview(
-  panel,
-  container,
-  id,
-  revision,
-  width = 640,
-  { onVisible } = {},
-) {
+export function mountPreview(panel, container, id, revision, width = 640, { onVisible, swatches } = {}) {
   const owner = new AbortController();
-  const observer = new IntersectionObserver((entries) => {
-    if (owner.signal.aborted || !entries.some((entry) => entry.isIntersecting))
-      return;
+  const observer = new IntersectionObserver(entries => {
+    if (owner.signal.aborted || !entries.some(entry => entry.isIntersecting)) return;
     observer.disconnect();
     onVisible?.();
     previewUrl(panel.c, id, revision, width, { signal: owner.signal })
-      .then((url) => {
+      .then(url => {
         if (owner.signal.aborted || !container.isConnected) return;
         const image = document.createElement("img");
         image.src = url;
         image.alt = t("previewAlt");
-        image.style.cssText =
-          "width:100%;height:100%;object-fit:contain;border-radius:8px";
+        image.style.cssText = "width:100%;height:100%;object-fit:contain;border-radius:8px";
         container.replaceChildren(image);
+        if (swatches) {
+          const palette = cache.get(previewKey(panel.c, id, revision, width))?.palette ?? [];
+          for (const color of palette) {
+            const dot = document.createElement("i");
+            dot.style.backgroundColor = color;
+            swatches.append(dot);
+          }
+        }
       })
-      .catch((error) => {
-        if (
-          !owner.signal.aborted &&
-          error.name !== "AbortError" &&
-          container.isConnected
-        )
+      .catch(error => {
+        if (!owner.signal.aborted && error.name !== "AbortError" && container.isConnected)
           container.textContent = error.message;
       });
   });
@@ -236,8 +226,16 @@ export function mountPreview(
     observer.disconnect();
   });
 }
+/** @param {number} keep */
+export function trimPreviews(keep) {
+  while (cache.size > keep && cache.size) {
+    const key = /** @type {string} */ (cache.keys().next().value);
+    const url = cache.get(key)?.url;
+    if (url) URL.revokeObjectURL(url);
+    cache.delete(key);
+  }
+}
 export function disposePreviews() {
   for (const job of [...jobs.values()]) cancel(job);
-  for (const job of cache.values()) URL.revokeObjectURL(/** @type {string} */ (job.url));
-  cache.clear();
+  trimPreviews(0);
 }

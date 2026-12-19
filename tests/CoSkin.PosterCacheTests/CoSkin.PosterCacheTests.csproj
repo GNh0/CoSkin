@@ -9,4 +9,5 @@
   <ItemGroup>
     <Compile Include="../../src/CoSkin.Loader/PosterCache.cs;../../src/CoSkin.Loader/AtomicFile.cs" Link="%(Filename)%(Extension)" />
   </ItemGroup>
+  <ItemGroup><Compile Include="../../src/CoSkin.Loader/Validation.cs" Link="Validation.cs" /></ItemGroup>
 </Project>

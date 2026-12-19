@@ -1,6 +1,3 @@
-using System.Text;
-using System.Text.Json.Nodes;
-
 namespace CoSkin;
 
 internal interface ICompatibilityUpdateFeed
@@ -51,7 +48,7 @@ internal sealed class CompatibilityUpdateService
                 JsonContract.Fields(applied, "formatVersion", "revision", "appVersion", "rejected");
                 if (applied["formatVersion"]?.GetValue<int>() != 1 || applied["revision"]?.GetValue<long>() is not > 0 ||
                     !Version.TryParse(JsonContract.String(applied, "appVersion"), out _) || applied["rejected"] is not JsonValue flag || !flag.TryGetValue<bool>(out _))
-                    throw new InvalidDataException("화면 호환 수정 기록 오류");
+                    throw Invalid("화면 호환 수정 기록 오류");
             }
         }
         catch (Exception error) when (error is IOException or InvalidDataException or System.Text.Json.JsonException or InvalidOperationException or FormatException or UnauthorizedAccessException)
@@ -78,7 +75,7 @@ internal sealed class CompatibilityUpdateService
                     var next = CompatibilityUpdateContract.Verify(response.Manifest, publisherKey);
                     if (catalog is not null && (next.Revision < catalog.Revision ||
                         (next.Revision == catalog.Revision && !next.Envelope.SequenceEqual(catalog.Envelope))))
-                        throw new InvalidDataException("이전 또는 같은 번호로 바뀐 화면 호환 수정 거절");
+                        throw Invalid("이전 또는 같은 번호로 바뀐 화면 호환 수정 거절");
                     if (catalog is null || next.Revision > catalog.Revision) Atomic(CatalogPath, next.Envelope);
                     catalog = next;
                     etag = response.ETag;
@@ -137,7 +134,7 @@ internal sealed class CompatibilityUpdateService
     {
         RejectLinks(path);
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (file.Length is < 2 || file.Length > maximum) throw new InvalidDataException("화면 호환 수정 캐시 크기 제한");
+        if (file.Length is < 2 || file.Length > maximum) throw Invalid("화면 호환 수정 캐시 크기 제한");
         var bytes = new byte[file.Length]; file.ReadExactly(bytes); return bytes;
     }
     private static void RejectLinks(string path) => AtomicFile.RejectLinks(path, "화면 호환 수정 캐시에 파일 연결을 사용할 수 없습니다.");

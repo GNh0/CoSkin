@@ -1,6 +1,6 @@
 import type {
   FolderCounts,
-  FolderIndex,
+  FolderCatalog,
   LibraryOrganization,
 } from "./library-folders.js";
 export interface ExplorerOptions<T> {
@@ -39,7 +39,7 @@ export interface ExplorerContents<T> {
   /** "all", "ungrouped", a folder id, or "" for the root. */
   location: string;
   items: ExplorerItem<T>[];
-  index: FolderIndex;
+  index: FolderCatalog;
   counts: FolderCounts;
   themes: [string, T][];
   folders: number;
@@ -48,6 +48,7 @@ export function explorerContents<T>(
   themes: Record<string, T>,
   organization: LibraryOrganization,
   options?: ExplorerOptions<T>,
+  index?: FolderCatalog,
 ): ExplorerContents<T>;
 
 /** One back/forward history entry: library view fields plus scroll offset. */

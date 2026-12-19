@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadProtocol, staleOutputs } from "../scripts/gen-protocol.mjs";
-import { LIMITS, RENDERER_METHODS, REQUEST_OPERATIONS } from "../src/core/protocol.g.js";
+import { LIMITS, RENDERER_METHODS, REQUEST_OPERATIONS } from "../dist/generated/protocol.g.js";
 import { MEDIA_LIMITS } from "../src/core/media-limits.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -107,7 +107,7 @@ test("the standalone Python packager uses the protocol limits", () => {
 });
 
 test("the C# host reads limits from the generated file", () => {
-  const generated = read("src/CoSkin.Loader/Protocol.g.cs");
+  const generated = read("dist/generated/Protocol.g.cs");
   for (const [name, limit] of Object.entries(model.limits)) {
     const constant = name[0].toUpperCase() + name.slice(1);
     assert.match(generated, new RegExp(`internal const long ${constant} = ${limit.value};`));

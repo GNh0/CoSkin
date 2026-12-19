@@ -270,6 +270,13 @@ test("a cancelled static decode closes its late bitmap exactly once", async () =
   assert.equal(api.ops("transfer-cancel").length, 1);
 });
 
+test("the library reads effective theme swatches without a second read or a pixel capture", async () => {
+  const api = runtime();
+  const palette = await api.drawPreviewScene(api.drawContext, api.controller, api.defaultThemes[0]);
+  assert.deepEqual([...palette], ["#191c24", "#20232c", "#3a3d55", "#515974", "#e6eaf3"]);
+  assert.deepEqual(api.requests, []);
+});
+
 test("successful scene drawing shares one video within its targets and releases all decoded media afterwards", async () => {
   const api = runtime();
   await api.drawPreviewScene(api.drawContext, api.controller, api.doc);

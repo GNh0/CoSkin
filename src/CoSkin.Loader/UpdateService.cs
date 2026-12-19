@@ -1,7 +1,3 @@
-using System.Text.RegularExpressions;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json.Nodes;
 namespace CoSkin;
 
 internal sealed record TrustedUpdate(StableVersion Version, Uri Payload, long Bytes, string Hash, byte[]? Manifest = null);
@@ -13,24 +9,24 @@ internal static class UpdateContract
         var document = JsonContract.Read(bytes, 8192);
         JsonContract.Fields(document, "formatVersion", "version", "payload", "bytes", "sha256", "signature");
         if (document["formatVersion"]?.GetValue<int>() != 1)
-            throw new InvalidDataException("업데이트 형식을 지원하지 않습니다.");
+            throw Invalid("업데이트 형식을 지원하지 않습니다.");
         var version = StableVersion.Parse(JsonContract.String(document, "version"));
         var url = JsonContract.String(document, "payload");
         var expected = $"https://github.com/GNh0/CoSkin/releases/download/v{version}/coskin-win-x64.zip";
         if (url != expected)
-            throw new InvalidDataException("업데이트 주소가 게시자 저장소와 일치하지 않습니다.");
+            throw Invalid("업데이트 주소가 게시자 저장소와 일치하지 않습니다.");
         var size = document["bytes"]?.GetValue<long>() ?? 0;
         if (size <= 0 || size > MaximumPayload)
-            throw new InvalidDataException("업데이트 파일 용량 제한을 초과했습니다.");
+            throw Invalid("업데이트 파일 용량 제한을 초과했습니다.");
         var hash = JsonContract.String(document, "sha256");
         if (!Regex.IsMatch(hash, "^[a-f0-9]{64}$"))
-            throw new InvalidDataException("업데이트 해시 형식이 올바르지 않습니다.");
+            throw Invalid("업데이트 해시 형식이 올바르지 않습니다.");
         byte[] signature;
         try
         {
             signature = Convert.FromBase64String(JsonContract.String(document, "signature"));
         }
-        catch (FormatException error) { throw new InvalidDataException("업데이트 서명 형식이 올바르지 않습니다.", error); }
+        catch (FormatException error) { throw Invalid("업데이트 서명 형식이 올바르지 않습니다.", error); }
         var canonical = Encoding.UTF8.GetBytes($"coskin-update-v1\n{version}\n{url}\n{size}\n{hash}\n");
         using var publisher = ECDsa.Create();
         try
@@ -39,9 +35,9 @@ internal static class UpdateContract
             if (consumed != publisherKey.Length || publisher.KeySize != 256)
                 throw new CryptographicException();
         }
-        catch (CryptographicException error) { throw new InvalidDataException("업데이트 게시자 키가 올바르지 않습니다.", error); }
+        catch (CryptographicException error) { throw Invalid("업데이트 게시자 키가 올바르지 않습니다.", error); }
         if (signature.Length != 64 || !publisher.VerifyData(canonical, signature, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
-            throw new InvalidDataException("업데이트 게시자 서명을 확인하지 못했습니다.");
+            throw Invalid("업데이트 게시자 서명을 확인하지 못했습니다.");
         return new(version, new Uri(url), size, hash, bytes.ToArray());
     }
 }
@@ -105,10 +101,10 @@ internal sealed class UpdateService(IUpdateFeed feed, byte[]? publisherKey, Rele
         cancellationToken = deadline.Token;
         var destination = Path.GetFullPath(output);
         if (File.Exists(destination))
-            throw new InvalidDataException("업데이트 임시 파일이 이미 있습니다.");
+            throw Invalid("업데이트 임시 파일이 이미 있습니다.");
         for (var parent = Path.GetDirectoryName(destination); parent is not null; parent = Path.GetDirectoryName(parent))
             if (Directory.Exists(parent) && File.GetAttributes(parent).HasFlag(FileAttributes.ReparsePoint))
-                throw new InvalidDataException("업데이트 임시 경로가 안전하지 않습니다.");
+                throw Invalid("업데이트 임시 경로가 안전하지 않습니다.");
         var created = false;
         try
         {
@@ -123,13 +119,13 @@ internal sealed class UpdateService(IUpdateFeed feed, byte[]? publisherKey, Rele
             {
                 count += read;
                 if (count > update.Bytes || count > UpdateContract.MaximumPayload)
-                    throw new InvalidDataException("업데이트 파일 용량이 선언과 다릅니다.");
+                    throw Invalid("업데이트 파일 용량이 선언과 다릅니다.");
                 digest.AppendData(buffer, 0, read);
                 await file.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                 progress?.Report(count);
             }
             if (count != update.Bytes || !Convert.ToHexString(digest.GetHashAndReset()).Equals(update.Hash, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("업데이트 파일 무결성을 확인하지 못했습니다.");
+                throw Invalid("업데이트 파일 무결성을 확인하지 못했습니다.");
             await file.FlushAsync(cancellationToken);
         }
         catch { if (created && File.Exists(destination)) File.Delete(destination); throw; }

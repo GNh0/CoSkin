@@ -1,6 +1,3 @@
-using System.Diagnostics;
-using System.Text.Json.Nodes;
-
 namespace CoSkin;
 
 /// <summary>
@@ -284,7 +281,7 @@ internal sealed class WindowSession
                 {
                     uri = new Uri(target["webSocketDebuggerUrl"]!.GetValue<string>());
                     if (uri.Host != "127.0.0.1" || uri.Port != pass.Port || uri.Scheme != "ws" || uri.UserInfo.Length != 0)
-                        throw new InvalidDataException("잘못된 연결 주소");
+                        throw Invalid("잘못된 연결 주소");
                 }
                 // The attach belongs to this pass's connection generation. A
                 // Detach or owner change cancels it, and so does its own deadline;

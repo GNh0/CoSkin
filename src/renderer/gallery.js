@@ -1,11 +1,9 @@
 // @ts-check
 import { t } from "./messages.js";
 import { draftRecovery } from "./draft-recovery.js";
-import { rememberDetailList } from "./detail-navigation.js";
-import { h, busyImage, icon } from "./components.js";
-import { mountPreview } from "./previews.js";
+import { themeCards, themeFacets } from "./theme-card.js";
+import { h, icon, withIcon, iconButton } from "./components.js";
 import { internalClick } from "./trusted-input.js";
-import { mediaBadge } from "./theme-media-info.js";
 import { appearanceText } from "./appearance-messages.js";
 import { themeMetadata } from "./theme-metadata.js";
 import { backgroundExportText } from "./background-export.js";
@@ -17,14 +15,11 @@ import {
 import {
   explorerToolbar,
   explorerFolder,
-  explorerIcon,
   explorerKeyboard,
-  attachThemeDrag,
 } from "./library-explorer.js";
 import {
   filterLibrary,
-  libraryFacets,
-  libraryLabels,
+  libraryIndex,
   sortLibrary,
 } from "../core/library-filter.js";
 import {
@@ -38,7 +33,6 @@ import {
 } from "./library-controls.js";
 import {
   organization,
-  favoriteButton,
   groupManager,
   openGroupManager,
   libraryDialog,
@@ -46,7 +40,6 @@ import {
   batchOrganization,
 } from "./library-organization.js";
 /** @typedef {import("./panel.js").Panel} Panel */
-/** @typedef {keyof import("../core/library-filter.js").LibraryLabels} Facet */
 /**
  * Panel fields the library filters write by name.
  * @typedef {"filter" | "favoriteFilter" | "tagFilter" | "characterFilter" | "skinFilter" | "typeFilter" | "librarySort" | "groupFilter"} FilterKey
@@ -60,128 +53,17 @@ export function galleryPage(panel, section) {
     section.append(themeMetadata(panel, true));
     return;
   }
-  const importer = /** @type {HTMLInputElement} */ (h("input", {
-    type: "file",
-    accept: ".coskin",
-    id: "coskin-import",
-    class: "visually-hidden",
-    "aria-label": ".coskin " + t("import"),
-  }));
-  importer.onchange = panel.action(
-    () => importer.files?.[0] && panel.importFile(importer.files[0]),
-  );
-  const create = panel.button(t("create"), () => panel.create());
-  create.className = "primary";
-  const request = panel.button(t("requestTheme"), () => {
-    panel.requestPromptOpen = !panel.requestPromptOpen;
-  });
-  request.setAttribute("aria-expanded", String(!!panel.requestPromptOpen));
-  const close = panel.button("", () => panel.closePage());
-  close.className = "icon-button";
-  close.setAttribute("aria-label", t("close"));
-  close.append(icon("close"));
-  // Settings were only reachable inside the options menu; keep them one click away.
-  let settings = null;
-  if (panel.c.summary.runtimeSettingsAvailable) {
-    settings = panel.button("", () => panel.c.openSettings());
-    settings.className = "icon-button";
-    settings.setAttribute("aria-label", t("control.runtimeTitle"));
-    settings.setAttribute("title", t("control.runtimeTitle"));
-    settings.append(icon("settings"));
-  }
-  const optionsMenu = /** @type {HTMLDetailsElement} */ (h("details", { class: "library-options-menu" }));
-  optionsMenu.open = !!panel.libraryOptionsOpen;
-  const optionsSummary = h(
-    "summary",
-    {
-      "aria-label": t("libraryOptions"),
-      "data-library-focus": "library-options",
-    },
-    [icon("sliders")],
-  );
-  const optionsContent = h("div", { class: "library-options-panel" });
-  optionsMenu.append(optionsSummary, optionsContent);
-  optionsMenu.addEventListener("toggle", () => {
-    panel.libraryOptionsOpen = optionsMenu.open;
-  });
-  section.append(
-    h("header", { class: "page-header library-header" }, [
-      h("div", {}, [
-        h("span", { class: "brand", text: "✦ CoSkin" }),
-        h("h1", { text: t("library") }),
-      ]),
-      h("div", { class: "row" }, [
-        create,
-        panel.button(t("import"), () => internalClick(importer)),
-        importer,
-        ...(panel.c.summary.backgroundExportAvailable
-          ? [
-              panel.button(backgroundExportText("downloads"), () => {
-                panel.downloadsOpen = true;
-              }),
-            ]
-          : []),
-        optionsMenu,
-        ...(settings ? [settings] : []),
-        close,
-      ]),
-    ]),
-  );
-  const recovery = draftRecovery(panel);
-  if (recovery) section.append(recovery);
-  if (panel.requestPromptOpen) {
-    const prompt = /** @type {HTMLTextAreaElement} */ (h("textarea", {
-      "aria-label": t("requestPromptLabel"),
-      spellcheck: "false",
-    }));
-    prompt.value = panel.requestPromptDraft ?? t("requestPromptTemplate");
-    prompt.addEventListener("input", () => {
-      panel.requestPromptDraft = prompt.value;
-    });
-    const status = h("span", { role: "status", class: "muted" });
-    const copy = h("button", { type: "button", text: t("copyPrompt") });
-    copy.addEventListener("click", async () => {
-      try {
-        if (!navigator.clipboard?.writeText)
-          throw new Error("Clipboard unavailable");
-        await navigator.clipboard.writeText(prompt.value);
-        status.textContent = t("copiedPrompt");
-      } catch {
-        prompt.focus();
-        prompt.select();
-        let copied = false;
-        try {
-          copied = document.execCommand?.("copy") === true;
-        } catch {
-          // Leave the text selected so the user can copy it manually.
-        }
-        status.textContent = copied ? t("copiedPrompt") : t("copyPromptFailed");
-      }
-    });
-    const reset = h("button", { type: "button", text: t("resetPrompt") });
-    reset.addEventListener("click", () => {
-      prompt.value = t("requestPromptTemplate");
-      panel.requestPromptDraft = prompt.value;
-      status.textContent = "";
-    });
-    section.append(
-      h("div", { class: "request-prompt" }, [
-        h("h2", { text: t("requestTheme") }),
-        h("p", { text: t("requestPromptHint") }),
-        prompt,
-        h("div", { class: "row" }, [copy, reset, status]),
-      ]),
-    );
-  }
   const data = organization(panel);
   const themes = panel.c.summary.themes;
   panel.folderIncludeChildren ??= false;
   panel.libraryView ??= "folders";
   panel.libraryDisplay ??= "preview";
   panel.explorerExpanded ??= new Set();
-  panel.explorerSidebarOpen ??=
-    !globalThis.matchMedia?.("(max-width: 600px)").matches;
-  const facets = libraryFacets(themes, data);
+  const catalog = panel.c.libraryIndex ?? libraryIndex(themes, data);
+  const { facets, folders } = catalog;
+  const hasFolders = folders.children.get(null)?.length;
+  const empty = !catalog.labels.size && !hasFolders;
+  const { optionsMenu, optionsSummary, optionsContent, request, createActions } = galleryHeader(panel, section, empty);
   panel.librarySelection ??= new Set();
   for (const id of panel.librarySelection)
     if (!Object.hasOwn(themes, id)) panel.librarySelection.delete(id);
@@ -207,9 +89,10 @@ export function galleryPage(panel, section) {
       character: panel.characterFilter,
       skin: panel.skinFilter,
       type: panel.typeFilter,
-    }),
+    }, catalog),
     data,
     panel.librarySort,
+    folders,
   );
   const faceted = !!(
     panel.favoriteFilter ||
@@ -227,7 +110,7 @@ export function galleryPage(panel, section) {
     query: panel.filter,
     faceted,
     filtered: faceted || !!panel.filter,
-  });
+  }, folders);
   const entries = model.themes;
   const pageSize = libraryPageSizes.includes(/** @type {number} */ (panel.libraryPageSize))
     ? /** @type {number} */ (panel.libraryPageSize)
@@ -246,40 +129,48 @@ export function galleryPage(panel, section) {
     panel.libraryFocus = focus;
     panel.render();
   };
-  const search = /** @type {HTMLInputElement} */ (h("input", {
+  const search = h("input", {
     type: "search",
     class: "search",
-    placeholder: t("librarySearch"),
+    placeholder: t("searchHint"),
     "aria-label": t("librarySearch"),
     "data-library-focus": "filter",
     value: panel.filter || "",
-  }));
+  });
+  // A timer from the previous syllable must not replace a live IME input.
+  let composing = false;
+  const cancelSearch = () => clearTimeout(panel.searchTimer);
   const commitSearch = () => {
-    if (panel.filter !== search.value) filter("filter", search.value);
+    cancelSearch();
+    if (!composing && search.isConnected && panel.filter !== search.value) filter("filter", search.value);
   };
+  const searchSoon = () => {
+    cancelSearch();
+    if (!composing) panel.searchTimer = setTimeout(commitSearch, 90);
+  };
+  panel.pageResources.push(cancelSearch);
   search.onchange = commitSearch;
   search.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.isComposing) return;
+    if (event.key !== "Enter" || event.isComposing || composing) return;
     event.preventDefault();
-    clearTimeout(panel.searchTimer);
     commitSearch();
   });
-  // Filter while typing. Rebuilding the page during Hangul/IME composition
-  // would drop the syllable being composed, so wait for it to finish.
-  const searchSoon = () => {
-    clearTimeout(panel.searchTimer);
-    panel.searchTimer = setTimeout(() => {
-      if (search.isConnected && panel.filter !== search.value) commitSearch();
-    }, 300);
-  };
-  search.addEventListener("input", (event) => {
-    if (!(/** @type {InputEvent} */ (event).isComposing)) searchSoon();
+  search.addEventListener("compositionstart", () => {
+    composing = true;
+    cancelSearch();
   });
-  search.addEventListener("compositionend", searchSoon);
-  const sort = /** @type {HTMLSelectElement} */ (h("select", {
+  search.addEventListener("input", (event) => {
+    if (/** @type {InputEvent} */ (event).isComposing) cancelSearch();
+    else searchSoon();
+  });
+  search.addEventListener("compositionend", () => {
+    composing = false;
+    searchSoon();
+  });
+  const sort = h("select", {
     "aria-label": t("sortThemes"),
     "data-library-focus": "librarySort",
-  }));
+  });
   for (const [value, key] of [
     ["library", "sortLibrary"],
     ["name-asc", "sortNameAsc"],
@@ -290,10 +181,10 @@ export function galleryPage(panel, section) {
     sort.append(h("option", { value, text: t(key) }));
   sort.value = panel.librarySort || "library";
   sort.onchange = () => filter("librarySort", sort.value);
-  const size = /** @type {HTMLSelectElement} */ (h("select", {
+  const size = h("select", {
     "aria-label": t("pageSize"),
     "data-library-focus": "libraryPageSize",
-  }));
+  });
   for (const value of libraryPageSizes)
     size.append(
       h("option", { value, text: t("pageSizeOption", { count: value }) }),
@@ -359,7 +250,7 @@ export function galleryPage(panel, section) {
     panel.page = 0;
     panel.libraryScrollTop = 0;
   };
-  const filters = /** @type {HTMLDetailsElement} */ (h("details", { class: "library-filter-menu" }));
+  const filters = h("details", { class: "library-filter-menu" });
   filters.open = !!panel.libraryFiltersOpen;
   const filterSummary = h(
     "summary",
@@ -404,11 +295,7 @@ export function galleryPage(panel, section) {
       h("div", { class: "library-filters" }, [
         favorites,
         tag,
-        .../** @type {[Facet, string][]} */ ([
-          ["character", "characterLabel"],
-          ["skin", "skinLabel"],
-          ["type", "themeTypeLabel"],
-        ])
+        ...themeFacets
           .filter(([facet]) => facets[facet].length)
           .map(([facet, label]) =>
             picker(
@@ -449,25 +336,30 @@ export function galleryPage(panel, section) {
   const pageThemes = page.entries
     .filter((item) => item.kind === "theme")
     .map(({ id, entry }) => /** @type {[string, typeof entry]} */ ([id, entry]));
+  const sidebar = !empty && (panel.explorerSidebarOpen ??
+    (!!hasFolders && !globalThis.matchMedia?.("(max-width: 600px)").matches));
   const shell = h("div", {
     class: "library-explorer-shell",
-    "data-sidebar": String(panel.explorerSidebarOpen !== false),
+    "data-sidebar": String(sidebar),
+    "data-empty": String(empty),
   });
-  if (panel.explorerSidebarOpen !== false)
+  if (sidebar)
     shell.append(
       h(
         "aside",
         { class: "explorer-sidebar", "aria-label": t("folderNavigation") },
         [
-          folderBrowser(panel, (/** @type {string} */ value, /** @type {string} */ focus) =>
+          folderBrowser(panel, folders, (/** @type {string} */ value, /** @type {string} */ focus) =>
             navigateExplorer(panel, value, focus),
           ),
         ],
       ),
     );
-  const content = h("div", { class: "explorer-content" });
+  const simple = !hasFolders && !model.location && !panel.explorerBack?.length && !panel.explorerForward?.length;
+  const content = h("div", { class: "explorer-content", "data-simple": String(simple) });
   shell.append(content);
-  content.append(explorerToolbar(panel, model), tools);
+  content.append(explorerToolbar(panel, model, sidebar));
+  if (!empty) content.append(tools);
   if (panel.librarySelectionMode)
     content.append(batchSelection(panel, pageThemes, entries));
   if (activeFilters.length || panel.filter || panel.favoriteFilter) {
@@ -526,7 +418,7 @@ export function galleryPage(panel, section) {
   /** @param {"top" | "bottom"} position */
   const pager = (position) =>
     libraryPagination(panel, {
-      total: model.items.length,
+      total: page.total,
       page: page.page,
       pageSize,
       key: "library-" + position,
@@ -537,15 +429,15 @@ export function galleryPage(panel, section) {
         panel.render();
       },
     });
-  content.append(
+  if (!empty) content.append(
     h("p", {
       class: "explorer-result muted",
-      text: t("explorerResultCount", {
+      text: !model.folders ? t("control.folderThemes", { total: entries.length }) : t("explorerResultCount", {
         folders: model.folders,
         themes: entries.length,
       }),
     }),
-    pager("top"),
+    ...(page.total > pageSize ? [pager("top")] : []),
   );
   const grid = h("div", {
     class:
@@ -556,187 +448,25 @@ export function galleryPage(panel, section) {
     ...(panel.libraryView === "tree" ? { role: "tree" } : {}),
   });
   explorerKeyboard(grid);
+  const addTheme = themeCards(panel, model, pageSize, data, catalog, panel.librarySelection);
   for (const item of page.entries) {
-    if (item.kind === "folder") {
-      grid.append(explorerFolder(panel, item));
-      continue;
-    }
-    const { id, entry } = item;
-    const previewVisible = panel.libraryDisplay !== "list";
-    const open = panel.action(async () => {
-      await panel.load(id);
-      rememberDetailList(panel, model, pageSize);
-      panel.detail = true;
-    });
-    const scope = panel.scopeData();
-    const scopeKey =
-      scope.scope === "global" ? "global" : scope.scope + ":" + scope.contextId;
-    const applied =
-      panel.c.summary.enabled && panel.c.summary.bindings[scopeKey]?.id === id;
-    const thumbnail = previewVisible ? busyImage() : null;
-    const media = previewVisible ? mediaBadge(panel, id, entry.revision) : null;
-    const metadata = data.themes[id] || {};
-    const labels = libraryLabels(entry, metadata);
-    const body = h(
-      "button",
-      {
-        type: "button",
-        class: "card-body",
-        onclick: open,
-        "data-explorer-item": id,
-        "data-library-focus": "theme-" + id,
-        "aria-label": t("detail", { name: entry.name }),
-      },
-      [
-        previewVisible ? /** @type {HTMLElement} */ (thumbnail) : explorerIcon(),
-        h("div", { class: "card-info" }, [
-          h("h3", { text: entry.name }),
-          ...(media ? [media.element] : []),
-          h("span", {
-            class: "muted",
-            text: applied
-              ? t("applied")
-              : previewVisible
-                ? t("skin")
-                : labels.type.join(" · ") || t("skin"),
-          }),
-          ...(previewVisible
-            ? [
-                h(
-                  "div",
-                  { class: "theme-labels" },
-                  /** @type {[Facet, string][]} */ ([
-                    ["character", "characterLabel"],
-                    ["skin", "skinLabel"],
-                    ["type", "themeTypeLabel"],
-                  ])
-                    .filter(([key]) => labels[key].length)
-                    .map(([key, message]) =>
-                      h("span", {
-                        text: t(message) + ": " + labels[key].join(" · "),
-                      }),
-                    ),
-                ),
-                h("div", { class: "theme-chips" }, [
-                  ...(metadata.groupId && data.groups[metadata.groupId]
-                    ? [
-                        h("span", {
-                          class: "group-chip",
-                          text: data.groups[metadata.groupId],
-                        }),
-                      ]
-                    : []),
-                  ...(metadata.tags || [])
-                    .slice(0, 3)
-                    .map((name) => h("span", { text: name })),
-                  ...((metadata.tags || []).length > 3
-                    ? [h("span", { text: "+" + (/** @type {string[]} */ (metadata.tags).length - 3) })]
-                    : []),
-                ]),
-              ]
-            : []),
-        ]),
-      ],
-    );
-    const apply = panel.button(t("apply"), async () => {
-      await panel.load(id);
-      await panel.apply();
-    });
-    apply.className = applied ? "secondary" : "primary";
-    const preview = panel.button(t("preview"), async () => {
-      await panel.load(id);
-      rememberDetailList(panel, model, pageSize);
-      panel.startPreview();
-    });
-    preview.className = "secondary";
-    const remove = panel.button("", () => (panel.deleteConfirm = id));
-    remove.className = "icon-button";
-    remove.append(icon("trash"));
-    remove.setAttribute("aria-label", entry.name + " · " + t("delete"));
-    const card = h(
-      "article",
-      {
-        class:
-          "skin-card" +
-          (!previewVisible
-            ? " explorer-row"
-            : panel.libraryView === "tree"
-              ? " explorer-tree-card"
-              : ""),
-        "aria-selected": String(panel.selected === id),
-        "data-batch-selected": String(/** @type {Set<string>} */ (panel.librarySelection).has(id)),
-        ...(panel.libraryView === "tree"
-          ? { role: "treeitem", "aria-level": item.depth + 1 }
-          : {}),
-      },
-      [
-        favoriteButton(panel, id, entry.name),
-        body,
-        ...(previewVisible
-          ? [h("div", { class: "card-actions" }, [apply, preview, remove])]
-          : []),
-      ],
-    );
-    if (panel.libraryView === "tree")
-      card.style.paddingInlineStart = Math.min(item.depth, 12) * 14 + "px";
-    attachThemeDrag(panel, card, id);
-    if (panel.librarySelectionMode) {
-      const check = /** @type {HTMLInputElement} */ (h("input", {
-        type: "checkbox",
-        "aria-label": t("selectTheme", { name: entry.name }),
-        "data-library-focus": "select-" + id,
-      }));
-      const selection = /** @type {Set<string>} */ (panel.librarySelection);
-      check.checked = selection.has(id);
-      check.disabled = !!panel.busy;
-      check.onchange = () => {
-        if (check.checked) /** @type {Set<string>} */ (panel.librarySelection).add(id);
-        else /** @type {Set<string>} */ (panel.librarySelection).delete(id);
-        panel.libraryFocus = "select-" + id;
-        panel.render();
-      };
-      card.prepend(
-        h(
-          "label",
-          {
-            class: "card-selection",
-            title: t("selectTheme", { name: entry.name }),
-          },
-          [check],
-        ),
-      );
-    }
-    grid.append(card);
-    if (previewVisible)
-      mountPreview(panel, /** @type {HTMLElement} */ (thumbnail), id, entry.revision, 640, {
-        onVisible: /** @type {NonNullable<typeof media>} */ (media).load,
-      });
+    if (item.kind === "folder") grid.append(explorerFolder(panel, item));
+    else addTheme(grid, item);
   }
   content.append(grid);
-  if (!model.items.length)
-    content.append(
-      h("div", { class: "empty-state" }, [
-        h("div", { class: "empty-icon", text: "✦", "aria-hidden": "true" }),
-        h("h2", {
-          text: Object.keys(panel.c.summary.themes).length
-            ? panel.filter || faceted
-              ? t("noResults")
-              : t("explorerEmptyFolder")
-            : t("empty"),
-        }),
-        h("p", {
-          text: Object.keys(themes).length
-            ? panel.filter || faceted
-              ? t("noResultsHint")
-              : t("explorerEmptyFolderHint")
-            : t("emptyDescription"),
-        }),
-        ...(Object.keys(themes).length
-          ? []
-          : [panel.button(t("create"), () => panel.create())]),
-      ]),
-    );
-  if (model.items.length > pageSize) content.append(pager("bottom"));
+  if (!page.total) {
+    const search = !!(panel.filter || faceted);
+    const heading = empty ? "empty" : search ? "noResults" : "explorerEmptyFolder";
+    const help = empty ? "emptyDescription" : search ? "noResultsHint" : "explorerEmptyFolderHint";
+    const state = h("div", { class: "empty-state" }, [
+      h("div", { class: "empty-icon", "aria-hidden": "true" }, [icon(empty ? "collection" : search ? "search" : "folder")]),
+      h("h2", { text: t(heading) }),
+      h("p", { text: t(help) }),
+    ]);
+    if (empty) state.append(h("div", { class: "row" }, createActions));
+    content.append(state);
+  }
+  if (page.total > pageSize) content.append(pager("bottom"));
   section.append(shell);
   if (panel.manageGroups)
     section.append(
@@ -769,4 +499,116 @@ export function galleryPage(panel, section) {
   panel.libraryFocus = null;
   if (focus && !panel.manageGroups && !panel.batchOrganizationOpen)
     queueMicrotask(() => restoreLibraryFocus(section, focus));
+}
+
+/** @param {Panel} panel @param {HTMLElement} section @param {boolean} empty */
+function galleryHeader(panel, section, empty) {
+  const importer = h("input", {
+    type: "file",
+    accept: ".coskin",
+    id: "coskin-import",
+    class: "visually-hidden",
+    "aria-label": ".coskin " + t("import"),
+  });
+  importer.onchange = panel.action(
+    () => importer.files?.[0] && panel.importFile(importer.files[0]),
+  );
+  const create = panel.button(t("create"), () => panel.create());
+  create.className = "primary";
+  const createActions = [
+    withIcon(create, "plus"),
+    withIcon(panel.button(t("import"), () => internalClick(importer)), "upload"),
+  ];
+  const request = panel.button(t("requestTheme"), () => {
+    panel.requestPromptOpen = !panel.requestPromptOpen;
+  });
+  request.setAttribute("aria-expanded", String(!!panel.requestPromptOpen));
+  const close = iconButton(panel, "close", t("close"), () => panel.closePage());
+  const settings = panel.c.summary.runtimeSettingsAvailable
+    ? iconButton(panel, "settings", t("control.runtimeTitle"), () => panel.c.openSettings())
+    : null;
+  const optionsMenu = h("details", { class: "library-options-menu" });
+  optionsMenu.open = !!panel.libraryOptionsOpen;
+  const optionsSummary = h(
+    "summary",
+    {
+      "aria-label": t("libraryOptions"),
+      "data-library-focus": "library-options",
+    },
+    [icon("more")],
+  );
+  const optionsContent = h("div", { class: "library-options-panel" });
+  optionsMenu.append(optionsSummary, optionsContent);
+  optionsMenu.addEventListener("toggle", () => {
+    panel.libraryOptionsOpen = optionsMenu.open;
+  });
+  section.append(
+    h("header", { class: "page-header library-header" }, [
+      h("div", {}, [
+        h("span", { class: "brand", text: "CoSkin" }),
+        h("h1", { text: t("library") }),
+      ]),
+      h("div", { class: "row library-actions" }, [
+        ...(empty ? [] : createActions),
+        importer,
+        ...(panel.c.summary.backgroundExportAvailable
+          ? [
+              withIcon(panel.button(backgroundExportText("downloads"), () => {
+                panel.downloadsOpen = true;
+              }), "download"),
+            ]
+          : []),
+        optionsMenu,
+        ...(settings ? [settings] : []),
+        close,
+      ]),
+    ]),
+  );
+  const recovery = draftRecovery(panel);
+  if (recovery) section.append(recovery);
+  if (panel.requestPromptOpen) {
+    const prompt = h("textarea", {
+      "aria-label": t("requestPromptLabel"),
+      spellcheck: "false",
+    });
+    prompt.value = panel.requestPromptDraft ?? t("requestPromptTemplate");
+    prompt.addEventListener("input", () => {
+      panel.requestPromptDraft = prompt.value;
+    });
+    const status = h("span", { role: "status", class: "muted" });
+    const copy = h("button", { type: "button", text: t("copyPrompt") });
+    copy.addEventListener("click", async () => {
+      try {
+        if (!navigator.clipboard?.writeText)
+          throw new Error("Clipboard unavailable");
+        await navigator.clipboard.writeText(prompt.value);
+        status.textContent = t("copiedPrompt");
+      } catch {
+        prompt.focus();
+        prompt.select();
+        let copied = false;
+        try {
+          copied = document.execCommand?.("copy") === true;
+        } catch {
+          // Leave the text selected so the user can copy it manually.
+        }
+        status.textContent = copied ? t("copiedPrompt") : t("copyPromptFailed");
+      }
+    });
+    const reset = h("button", { type: "button", text: t("resetPrompt") });
+    reset.addEventListener("click", () => {
+      prompt.value = t("requestPromptTemplate");
+      panel.requestPromptDraft = prompt.value;
+      status.textContent = "";
+    });
+    section.append(
+      h("div", { class: "request-prompt" }, [
+        h("h2", { text: t("requestTheme") }),
+        h("p", { text: t("requestPromptHint") }),
+        prompt,
+        h("div", { class: "row" }, [copy, reset, status]),
+      ]),
+    );
+  }
+  return { optionsMenu, optionsSummary, optionsContent, request, createActions };
 }

@@ -117,23 +117,29 @@ export class EditorDraftSession {
     const operation = this.queue.catch(() => {}).then(async () => {
       /** @type {DraftHandle} */
       const restored = await this.request("draft-open", { id: record.id, baseRevision: record.baseRevision, restoreDraftId: record.draftId });
-      const cancelIfChanged = async () => {
-        if (generation === this.generation) return;
-        await this.request("draft-detach", { draftId: restored.draftId });
-        throw Error("편집 내용이 바뀌어 초안 복구를 취소했습니다.");
+      const checkCurrent = () => {
+        if (generation !== this.generation) throw Error("편집 내용이 바뀌어 초안 복구를 취소했습니다.");
       };
-      await cancelIfChanged();
-      const previous = this.handle;
-      this.handle = null;
-      if (previous) await this.request("draft-detach", { draftId: previous.draftId });
-      await cancelIfChanged();
+      try {
+        checkCurrent();
+        if (this.handle && this.handle.draftId !== restored.draftId) {
+          await this.request("draft-detach", { draftId: this.handle.draftId });
+          this.handle = null;
+          checkCurrent();
+        }
+      } catch (error) {
+        if (this.handle?.draftId !== restored.draftId)
+          await this.request("draft-detach", { draftId: restored.draftId }).catch(this.report);
+        throw error;
+      }
       this.handle = restored;
       this.generation = Math.max(this.generation + 1, /** @type {number} */ (restored.generation));
       this.persisted = this.generation;
       this.latest = null;
       return restored;
     });
-    this.queue = operation;
+    // The caller observes the error. A subsequent restore can still run.
+    this.queue = operation.catch(() => {});
     return operation;
   }
   dispose() {

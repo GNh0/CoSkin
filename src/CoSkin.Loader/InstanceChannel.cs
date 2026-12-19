@@ -1,7 +1,4 @@
 using System.IO.Pipes;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json.Nodes;
 
 namespace CoSkin;
 
@@ -77,7 +74,7 @@ internal sealed class InstanceChannel : IAsyncDisposable
                 {
                     var request = await Read(pipe, deadline.Token);
                     if (request.Count != 2 || request["version"]?.GetValue<int>() != 1 || request["command"] is not JsonObject)
-                        throw new InvalidDataException("실행 요청 형식이 올바르지 않습니다.");
+                        throw Invalid("실행 요청 형식이 올바르지 않습니다.");
                     var command = request["command"]!.AsObject();
                     // Reading an initial request stays short. Validating and storing a large
                     // media package uses the same bounded budget as a renderer import.
@@ -122,7 +119,7 @@ internal sealed class InstanceChannel : IAsyncDisposable
         await stream.ReadExactlyAsync(header, cancellationToken);
         var length = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(header);
         if (length <= 0 || length > MaximumMessageBytes)
-            throw new InvalidDataException("실행 요청 크기 제한을 초과했습니다.");
+            throw Invalid("실행 요청 크기 제한을 초과했습니다.");
         var bytes = new byte[length];
         await stream.ReadExactlyAsync(bytes, cancellationToken);
         return JsonContract.Read(bytes, MaximumMessageBytes);
@@ -132,7 +129,7 @@ internal sealed class InstanceChannel : IAsyncDisposable
     {
         var bytes = Encoding.UTF8.GetBytes(document.ToJsonString());
         if (bytes.Length > MaximumMessageBytes)
-            throw new InvalidDataException("실행 요청 크기 제한을 초과했습니다.");
+            throw Invalid("실행 요청 크기 제한을 초과했습니다.");
         var header = new byte[4];
         System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header, bytes.Length);
         await stream.WriteAsync(header, cancellationToken);

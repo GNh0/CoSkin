@@ -19,6 +19,13 @@ export interface FolderIndex {
   /** Children per folder id; `null` holds the root folders. */
   children: Map<string | null, string[]>;
 }
+export interface FolderCatalog extends FolderIndex {
+  options: Map<string, string>;
+  paths: Record<string, string[]>;
+  names: Map<string, string>;
+  duplicates: Set<string>;
+  counts: FolderCounts;
+}
 export interface FolderRow {
   id: string;
   name: string;
@@ -63,6 +70,7 @@ export function folderRows(
   parents?: FolderParents,
   expanded?: Set<string>,
   query?: string,
+  index?: FolderIndex,
 ): FolderRow[];
 export function folderCounts(
   themes: Record<string, unknown>,

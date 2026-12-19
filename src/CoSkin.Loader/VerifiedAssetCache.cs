@@ -1,7 +1,3 @@
-using System.Collections.Concurrent;
-using System.Diagnostics;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
 
 namespace CoSkin;
@@ -70,7 +66,7 @@ internal sealed class VerifiedAssetCache
     {
         var clock = Stopwatch.StartNew();
         using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.SequentialScan);
-        if (source.Length < 1 || source.Length > MediaLimits.VideoBytes) throw new InvalidDataException("미디어 파일 크기 제한을 초과했습니다.");
+        if (source.Length < 1 || source.Length > MediaLimits.VideoBytes) throw Invalid("미디어 파일 크기 제한을 초과했습니다.");
         var stamp = FileStamp.Of(source);
         lock (sync)
             if (stamp is not null && cache.TryGetValue(path, out var existing) && existing.Stamp == stamp && existing.Hash == hash)
@@ -86,7 +82,7 @@ internal sealed class VerifiedAssetCache
         if (Convert.ToHexString(SHA256.HashData(source)).ToLowerInvariant() != hash || (stamp is not null && stamp != FileStamp.Of(source)))
         {
             lock (sync) cache.Remove(path);
-            throw new InvalidDataException("내부 자산이 손상되거나 변경되었습니다.");
+            throw Invalid("내부 자산이 손상되거나 변경되었습니다.");
         }
         lock (sync)
         {

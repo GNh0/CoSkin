@@ -1,4 +1,13 @@
-import type { LibraryOrganization } from "./library-folders.js";
+import type { FolderCatalog, LibraryOrganization } from "./library-folders.js";
+export interface LibraryIndex {
+  folders: FolderCatalog;
+  labels: Map<string, LibraryLabels>;
+  facets: LibraryLabels;
+  search: WeakMap<LibraryLabels, string[]>;
+}
+export function libraryIndex<T extends object>(
+  themes: Record<string, T>, organization?: LibraryOrganization,
+): LibraryIndex;
 export interface LibraryLabels {
   tags: string[];
   character: string[];
@@ -25,9 +34,11 @@ export function filterLibrary<T extends object>(
   themes: Record<string, T>,
   organization?: LibraryOrganization,
   filters?: LibraryFilters,
+  index?: LibraryIndex,
 ): [string, T][];
 export function sortLibrary<T extends { name?: string }>(
   entries: [string, T][],
   organization?: LibraryOrganization,
   sort?: string,
+  folders?: FolderCatalog,
 ): [string, T][];

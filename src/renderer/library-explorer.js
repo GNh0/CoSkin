@@ -1,23 +1,15 @@
 // @ts-check
 import { h, icon } from "./components.js";
 import { t } from "./messages.js";
-import {
-  navigateExplorer,
-  traverseExplorer,
-} from "../core/library-explorer.js";
-import {
-  organization,
-  openGroupManager,
-  writeOrganizationBatch,
-} from "./library-organization.js";
+import { navigateExplorer, traverseExplorer } from "../core/library-explorer.js";
+import { organization, openGroupManager, writeOrganizationBatch } from "./library-organization.js";
 
 /** @typedef {import("./panel.js").Panel} Panel */
 /** @typedef {import("../core/library-explorer.js").ExplorerFolderItem} ExplorerFolderItem */
 
 export const themeDragMime = "application/x-coskin-library-themes";
 /** @param {import("./library-types.js").LibraryPanel} panel */
-const blocked = (panel) =>
-  !!(panel.busy || panel.externalApplying || panel.c.externalApplying);
+const blocked = panel => !!(panel.busy || panel.externalApplying || panel.c.externalApplying);
 
 export function explorerIcon(folder = false) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -27,17 +19,24 @@ export function explorerIcon(folder = false) {
     class: folder ? "explorer-folder-icon" : "explorer-file-icon",
   }))
     svg.setAttribute(key, value);
-  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  path.setAttribute(
-    "d",
-    folder
-      ? "M3 8h15l5 5h22v22H3zM3 8V4h16l5 5h21v4"
-      : "M12 2h18l9 9v27H12zM30 2v10h9M18 20h15M18 26h15",
-  );
-  path.setAttribute("fill", folder ? "currentColor" : "none");
-  path.setAttribute("stroke", "currentColor");
-  path.setAttribute("stroke-width", "2");
-  svg.append(path);
+  /** @param {string} d @param {string} fill */
+  function layer(d, fill, opacity = 1) {
+    const path = document.createElementNS(svg.namespaceURI, "path");
+    path.setAttribute("d", d);
+    path.setAttribute("fill", fill);
+    path.setAttribute("opacity", String(opacity));
+    svg.append(path);
+    return path;
+  }
+  if (folder) {
+    layer("M2 8Q2 3 7 3H18L24 9H41Q46 9 46 14V32H2Z", "currentColor", 0.6);
+    layer("M6 11H42V25H6Z", "#fff", 0.85);
+    layer("M2 14H45Q47 14 47 17L45 33Q45 37 40 37H7Q3 37 3 33L1 17Q1 14 2 14Z", "currentColor");
+  } else {
+    const path = layer("M12 2h18l9 9v27H12zM30 2v10h9M18 20h15M18 26h15", "none");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "2");
+  }
   return svg;
 }
 
@@ -45,7 +44,7 @@ export function explorerIcon(folder = false) {
  * @param {Panel} panel
  * @param {import("../core/library-explorer.js").ExplorerContents<unknown>} model
  */
-export function explorerToolbar(panel, model) {
+export function explorerToolbar(panel, { location, index }, sidebarOpen = panel.explorerSidebarOpen !== false) {
   const bar = h("div", { class: "explorer-toolbar" });
   /**
    * @param {string} label
@@ -72,62 +71,47 @@ export function explorerToolbar(panel, model) {
     result.disabled = blocked(panel) || disabled;
     return result;
   };
-  const navigation = h(
-    "nav",
-    { class: "explorer-navigation", "aria-label": t("explorerNavigation") },
-    [
-      button(
-        t("explorerBack"),
-        "explorer-back",
-        () => traverseExplorer(panel, "back"),
-        !panel.explorerBack?.length,
-        "back",
-      ),
-      button(
-        t("explorerForward"),
-        "explorer-forward",
-        () => traverseExplorer(panel, "forward"),
-        !panel.explorerForward?.length,
-        "forward",
-      ),
-      button(
-        t("explorerUp"),
-        "explorer-up",
-        () =>
-          navigateExplorer(panel, model.index.parents[model.location] || ""),
-        !model.location,
-        "up",
-      ),
-    ],
-  );
+  const navigation = h("nav", { class: "explorer-navigation", "aria-label": t("explorerNavigation") }, [
+    button(
+      t("explorerBack"),
+      "explorer-back",
+      () => traverseExplorer(panel, "back"),
+      !panel.explorerBack?.length,
+      "back"
+    ),
+    button(
+      t("explorerForward"),
+      "explorer-forward",
+      () => traverseExplorer(panel, "forward"),
+      !panel.explorerForward?.length,
+      "forward"
+    ),
+    button(
+      t("explorerUp"),
+      "explorer-up",
+      () => navigateExplorer(panel, index.parents[location] || ""),
+      !location,
+      "up"
+    ),
+  ]);
   const path = h("nav", {
     class: "explorer-breadcrumbs",
     "aria-label": t("explorerPath"),
   });
   const trail = [];
   for (
-    let id = Object.hasOwn(organization(panel).groups, model.location)
-      ? model.location
-      : null;
+    let id = Object.hasOwn(organization(panel).groups, location) ? location : null;
     id;
-    id = model.index.parents[id]
+    id = index.parents[id]
   )
     trail.unshift(id);
-  const locations = [
-    ["", t("explorerHome")],
-    ...trail.map((id) => [id, organization(panel).groups[id]]),
-  ];
-  if (model.location === "all" || model.location === "ungrouped")
-    locations.push([
-      model.location,
-      t(model.location === "all" ? "allGroups" : "ungrouped"),
-    ]);
+  const locations = [["", t("explorerHome")], ...trail.map(id => [id, organization(panel).groups[id]])];
+  if (location === "all" || location === "ungrouped")
+    locations.push([location, t(location === "all" ? "allGroups" : "ungrouped")]);
   for (const [id, name] of locations) {
-    const current = id === model.location;
-    const crumb = button(
-      name,
-      current ? "explorer-path" : "explorer-crumb-" + (id || "root"),
-      () => navigateExplorer(panel, id),
+    const current = id === location;
+    const crumb = button(name, current ? "explorer-path" : "explorer-crumb-" + (id || "root"), () =>
+      navigateExplorer(panel, id)
     );
     if (current) crumb.setAttribute("aria-current", "page");
     path.append(crumb);
@@ -150,7 +134,7 @@ export function explorerToolbar(panel, model) {
         panel.render();
       },
       false,
-      value === "folders" ? "folder" : "tree",
+      value === "folders" ? "folder" : "tree"
     );
     control.setAttribute("aria-pressed", String(panel.libraryView === value));
     views.append(control);
@@ -173,37 +157,29 @@ export function explorerToolbar(panel, model) {
         panel.render();
       },
       false,
-      value === "preview" ? "grid" : "list",
+      value === "preview" ? "grid" : "list"
     );
-    control.setAttribute(
-      "aria-pressed",
-      String(panel.libraryDisplay === value),
-    );
+    control.setAttribute("aria-pressed", String(panel.libraryDisplay === value));
     display.append(control);
   }
   const sidebar = button(
     t("explorerSidebar"),
     "explorer-sidebar",
     () => {
-      panel.explorerSidebarOpen = panel.explorerSidebarOpen === false;
+      panel.explorerSidebarOpen = !sidebarOpen;
       panel.libraryFocus = "explorer-sidebar";
       panel.render();
     },
     false,
-    "sidebar",
+    "sidebar"
   );
-  sidebar.setAttribute(
-    "aria-expanded",
-    String(panel.explorerSidebarOpen !== false),
-  );
+  sidebar.setAttribute("aria-expanded", String(sidebarOpen));
   const include = h("input", {
     type: "checkbox",
     "aria-label": t("includeSubfolders"),
   });
   include.checked = !!panel.folderIncludeChildren;
-  include.disabled =
-    blocked(panel) ||
-    !Object.hasOwn(organization(panel).groups, model.location);
+  include.disabled = blocked(panel) || !Object.hasOwn(organization(panel).groups, location);
   include.onchange = () => {
     if (blocked(panel)) return;
     panel.folderIncludeChildren = include.checked;
@@ -217,12 +193,12 @@ export function explorerToolbar(panel, model) {
     () => {
       openGroupManager(panel, {
         create: true,
-        parent: model.location,
+        parent: location,
         returnFocus: "explorer-create-folder",
       });
       panel.render();
     },
-    model.location === "all" || model.location === "ungrouped",
+    location === "all" || location === "ungrouped"
   );
   create.prepend(icon("plus"));
   const viewMenu = h("details", { class: "explorer-view-menu" });
@@ -233,7 +209,7 @@ export function explorerToolbar(panel, model) {
       "aria-label": t("explorerDisplay"),
       "data-library-focus": "explorer-display-menu",
     },
-    [icon(panel.libraryDisplay === "list" ? "list" : "grid")],
+    [icon(panel.libraryDisplay === "list" ? "list" : "grid")]
   );
   viewMenu.append(
     viewSummary,
@@ -242,43 +218,32 @@ export function explorerToolbar(panel, model) {
       views,
       h("span", { class: "muted", text: t("explorerDisplay") }),
       display,
-      h("label", { class: "folder-include" }, [
-        include,
-        h("span", { text: t("includeSubfolders") }),
-      ]),
-    ]),
+      h("label", { class: "folder-include" }, [include, h("span", { text: t("includeSubfolders") })]),
+    ])
   );
   viewMenu.addEventListener("toggle", () => {
     panel.libraryViewOptionsOpen = viewMenu.open;
   });
-  viewMenu.addEventListener("keydown", (event) => {
+  viewMenu.addEventListener("keydown", event => {
     if (event.key !== "Escape") return;
     viewMenu.open = panel.libraryViewOptionsOpen = false;
     viewSummary.focus();
     event.preventDefault();
   });
   /** @param {Event} event */
-  const dismissView = (event) => {
-    if (viewMenu.open && !event.composedPath?.().includes(viewMenu))
-      viewMenu.open = false;
+  const dismissView = event => {
+    if (viewMenu.open && !event.composedPath?.().includes(viewMenu)) viewMenu.open = false;
   };
   if (document.addEventListener) {
     document.addEventListener("pointerdown", dismissView);
-    panel.pageResources.push(() =>
-      document.removeEventListener("pointerdown", dismissView),
-    );
+    panel.pageResources.push(() => document.removeEventListener("pointerdown", dismissView));
   }
-  bar.append(
-    navigation,
-    path,
-    h("div", { class: "explorer-view-controls" }, [viewMenu, sidebar, create]),
-  );
-  navigation.addEventListener("keydown", (event) => {
+  bar.append(navigation, path, h("div", { class: "explorer-view-controls" }, [viewMenu, sidebar, create]));
+  navigation.addEventListener("keydown", event => {
     if (!event.altKey || blocked(panel)) return;
     if (event.key === "ArrowLeft") traverseExplorer(panel, "back");
     else if (event.key === "ArrowRight") traverseExplorer(panel, "forward");
-    else if (event.key === "ArrowUp")
-      navigateExplorer(panel, model.index.parents[model.location] || "");
+    else if (event.key === "ArrowUp") navigateExplorer(panel, index.parents[location] || "");
     else return;
     event.preventDefault();
   });
@@ -293,8 +258,7 @@ export function explorerToolbar(panel, model) {
  */
 function setFolderSelected(card, selected) {
   card.setAttribute("data-selected", String(selected));
-  if (card.getAttribute("role") === "treeitem")
-    card.setAttribute("aria-selected", String(selected));
+  if (card.getAttribute("role") === "treeitem") card.setAttribute("aria-selected", String(selected));
   else if (selected) card.setAttribute("aria-current", "true");
   else card.removeAttribute("aria-current");
 }
@@ -320,10 +284,9 @@ export function explorerFolder(panel, item) {
   const card = h("article", {
     class: "folder-card" + (row ? " explorer-row" : ""),
     "data-explorer-folder": item.id,
+    "data-empty": String(!item.hasContents),
     "data-selected": String(panel.explorerSelectedFolder === item.id),
-    ...(!tree && panel.explorerSelectedFolder === item.id
-      ? { "aria-current": "true" }
-      : {}),
+    ...(!tree && panel.explorerSelectedFolder === item.id ? { "aria-current": "true" } : {}),
     ...(tree
       ? {
           "aria-selected": String(panel.explorerSelectedFolder === item.id),
@@ -333,8 +296,7 @@ export function explorerFolder(panel, item) {
         }
       : {}),
   });
-  if (tree)
-    card.style.paddingInlineStart = Math.min(item.depth, 12) * 14 + "px";
+  if (tree) card.style.paddingInlineStart = Math.min(item.depth, 12) * 14 + "px";
   const open = () => {
     if (!blocked(panel)) navigateExplorer(panel, item.id);
   };
@@ -346,10 +308,7 @@ export function explorerFolder(panel, item) {
       "data-explorer-item": item.id,
       "data-library-focus": "folder-" + item.id,
       "aria-label": t("explorerFolderLabel", { name: item.name }),
-      title:
-        item.path.join(" / ") +
-        " · " +
-        t("folderCountDetail", { direct: item.direct, total: item.total }),
+      title: item.path.join(" / ") + " · " + t("folderCountDetail", { direct: item.direct, total: item.total }),
       onclick: () => {
         if (!blocked(panel)) selectFolder(panel, item.id);
       },
@@ -368,10 +327,10 @@ export function explorerFolder(panel, item) {
             : t("control.folderThemes", { total: item.total }),
         }),
       ]),
-    ],
+    ]
   );
   body.disabled = blocked(panel);
-  body.addEventListener("keydown", (event) => {
+  body.addEventListener("keydown", event => {
     if (event.key === "Enter") {
       event.preventDefault();
       open();
@@ -399,8 +358,7 @@ export function explorerFolder(panel, item) {
       onclick: () => {
         if (blocked(panel)) return;
         const expanded = /** @type {Set<string>} */ (panel.explorerExpanded);
-        if (expanded.has(item.id))
-          expanded.delete(item.id);
+        if (expanded.has(item.id)) expanded.delete(item.id);
         else expanded.add(item.id);
         panel.libraryFocus = "explorer-expand-" + item.id;
         panel.render();
@@ -428,19 +386,11 @@ export function explorerFolder(panel, item) {
 
 /** @param {HTMLElement} content */
 export function explorerKeyboard(content) {
-  content.addEventListener("keydown", (event) => {
-    if (
-      !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) ||
-      event.altKey
-    )
-      return;
+  content.addEventListener("keydown", event => {
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) || event.altKey) return;
     const items = [
-      .../** @type {NodeListOf<HTMLButtonElement>} */ (
-        content.querySelectorAll("[data-explorer-item]")
-      ),
-    ].filter(
-      (button) => !button.disabled,
-    );
+      .../** @type {NodeListOf<HTMLButtonElement>} */ (content.querySelectorAll("[data-explorer-item]")),
+    ].filter(button => !button.disabled);
     if (!items.length) return;
     const at = items.indexOf(/** @type {HTMLButtonElement} */ (event.target));
     if (at < 0) return;
@@ -450,13 +400,7 @@ export function explorerKeyboard(content) {
         ? 0
         : event.key === "End"
           ? items.length - 1
-          : Math.max(
-              0,
-              Math.min(
-                items.length - 1,
-                at + (event.key === "ArrowDown" ? 1 : -1),
-              ),
-            );
+          : Math.max(0, Math.min(items.length - 1, at + (event.key === "ArrowDown" ? 1 : -1)));
     items[next].focus();
   });
 }
@@ -479,19 +423,16 @@ function dragIds(panel, dataTransfer, read = false) {
   /** @type {any} Untrusted drag data, validated below. */
   let payload = active;
   if (read) {
-    if (typeof dataTransfer.getData !== "function")
-      throw Error(t("explorerInvalidDrop"));
+    if (typeof dataTransfer.getData !== "function") throw Error(t("explorerInvalidDrop"));
     const text = dataTransfer.getData(themeDragMime);
-    if (!text || text.length > 1024 * 1024)
-      throw Error(t("explorerInvalidDrop"));
+    if (!text || text.length > 1024 * 1024) throw Error(t("explorerInvalidDrop"));
     try {
       payload = JSON.parse(text);
     } catch {
       throw Error(t("explorerInvalidDrop"));
     }
   }
-  if (!payload || typeof payload !== "object" || Array.isArray(payload))
-    throw Error(t("explorerInvalidDrop"));
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw Error(t("explorerInvalidDrop"));
   const ids = payload.ids;
   if (
     payload.version !== 1 ||
@@ -500,10 +441,7 @@ function dragIds(panel, dataTransfer, read = false) {
     !Array.isArray(ids) ||
     !ids.length ||
     ids.length > 2048 ||
-    ids.some(
-      (id) =>
-        typeof id !== "string" || !Object.hasOwn(panel.c.summary.themes, id),
-    ) ||
+    ids.some(id => typeof id !== "string" || !Object.hasOwn(panel.c.summary.themes, id)) ||
     new Set(ids).size !== ids.length ||
     JSON.stringify(ids) !== JSON.stringify(active.ids)
   )
@@ -518,25 +456,15 @@ function dragIds(panel, dataTransfer, read = false) {
  */
 export function attachThemeDrag(panel, card, id) {
   card.setAttribute("draggable", String(!blocked(panel)));
-  card.addEventListener("dragstart", (event) => {
-    if (
-      blocked(panel) ||
-      !event.dataTransfer ||
-      !Object.hasOwn(panel.c.summary.themes, id)
-    ) {
+  card.addEventListener("dragstart", event => {
+    if (blocked(panel) || !event.dataTransfer || !Object.hasOwn(panel.c.summary.themes, id)) {
       event.preventDefault();
       return;
     }
     // The library view creates the selection before it renders any card.
     const selection = /** @type {Set<string>} */ (panel.librarySelection);
-    const ids = selection.has(id)
-      ? [...selection]
-      : [id];
-    if (
-      !ids.length ||
-      ids.length > 2048 ||
-      ids.some((key) => !Object.hasOwn(panel.c.summary.themes, key))
-    ) {
+    const ids = selection.has(id) ? [...selection] : [id];
+    if (!ids.length || ids.length > 2048 || ids.some(key => !Object.hasOwn(panel.c.summary.themes, key))) {
       event.preventDefault();
       panel.message = t("batchSizeLimit");
       panel.render();
@@ -549,10 +477,7 @@ export function attachThemeDrag(panel, card, id) {
       ids,
     };
     event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData(
-      themeDragMime,
-      JSON.stringify(panel.libraryDrag),
-    );
+    event.dataTransfer.setData(themeDragMime, JSON.stringify(panel.libraryDrag));
     card.setAttribute("data-dragging", "true");
   });
   card.addEventListener("dragend", () => {
@@ -575,14 +500,12 @@ export function attachFolderDrop(panel, card, groupId) {
    * @param {boolean} read
    */
   const validate = (transfer, read) => {
-    if (!Object.hasOwn(organization(panel).groups, groupId))
-      throw Error(t("batchMissingGroup"));
+    if (!Object.hasOwn(organization(panel).groups, groupId)) throw Error(t("batchMissingGroup"));
     const ids = dragIds(panel, transfer, read);
-    if (ids.every((id) => organization(panel).themes[id]?.groupId === groupId))
-      throw Error(t("explorerSameFolder"));
+    if (ids.every(id => organization(panel).themes[id]?.groupId === groupId)) throw Error(t("explorerSameFolder"));
     return ids;
   };
-  card.addEventListener("dragover", (event) => {
+  card.addEventListener("dragover", event => {
     try {
       validate(event.dataTransfer, false);
       event.preventDefault();
@@ -592,11 +515,11 @@ export function attachFolderDrop(panel, card, groupId) {
       card.setAttribute("data-drop-hover", "false");
     }
   });
-  card.addEventListener("dragleave", (event) => {
+  card.addEventListener("dragleave", event => {
     if (!card.contains?.(/** @type {Node | null} */ (event.relatedTarget)))
       card.setAttribute("data-drop-hover", "false");
   });
-  card.addEventListener("drop", async (event) => {
+  card.addEventListener("drop", async event => {
     event.preventDefault();
     event.stopPropagation();
     card.setAttribute("data-drop-hover", "false");

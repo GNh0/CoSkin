@@ -1,5 +1,3 @@
-using System.Diagnostics;
-using System.Text.Json.Nodes;
 namespace CoSkin;
 
 /// <summary>Tray actions share the existing apply transaction and never replace a dirty editor.</summary>

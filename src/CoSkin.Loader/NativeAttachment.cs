@@ -1,7 +1,3 @@
-using System.Diagnostics;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using System.Text.Json.Nodes;
 namespace CoSkin;
 
 internal sealed record NativeConnection(int Port, int ProcessId, long Started, CodexInstallation Installation, string PipeName, string Nonce);
@@ -27,7 +23,7 @@ internal static class NativeAttachment
         var executable = NativeWindow.VerifyExecutable(processId);
         var installation = await WindowsLauncher.VerifyRunning(executable);
         if (!ResidentDetection.IsOriginalPath(executable, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)))
-            throw new InvalidDataException("Codex 원본 경로에만 독립 연결할 수 있습니다.");
+            throw Invalid("Codex 원본 경로에만 독립 연결할 수 있습니다.");
         var chromePath = Path.Combine(Path.GetDirectoryName(executable)!, "chrome.dll");
         await WindowsLauncher.VerifySignature(chromePath);
         NativeAbi.Verify(chromePath);
@@ -48,7 +44,7 @@ internal static class NativeAttachment
         {
             RejectLinks(dll);
             if (!SHA256.HashData(File.ReadAllBytes(dll)).SequenceEqual(SHA256.HashData(bytes)))
-                throw new InvalidDataException("CoSkin 연결 모듈의 무결성을 확인하지 못했습니다.");
+                throw Invalid("CoSkin 연결 모듈의 무결성을 확인하지 못했습니다.");
         }
         else
         {
@@ -94,7 +90,7 @@ internal static class NativeAttachment
                             url.Scheme != "http" || url.Host != "127.0.0.1" || url.Port < 1024 || url.Port > 65535 || url.UserInfo.Length != 0 || url.AbsolutePath != "/" || url.Query.Length != 0 || url.Fragment.Length != 0 ||
                             pipeName != expectedPipe ||
                             NativeWindow.ListenerProcess(url.Port) != processId)
-                            throw new InvalidDataException("Codex 연결 모듈의 응답 정체성이 다릅니다.");
+                            throw Invalid("Codex 연결 모듈의 응답 정체성이 다릅니다.");
                         DiagnosticLog.Record("native-ready", requests: requests, elapsedMs: resend.ElapsedMilliseconds);
                         return new(url.Port, processId, started, installation, pipeName, nonce);
                     }

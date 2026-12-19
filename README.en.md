@@ -2,17 +2,13 @@
 
 # CoSkin
 
-**Make Codex your own space.**
-
-Animated backgrounds, matching icons and sidebar rows, and readable conversations. Preview a theme in Codex, then apply it to the app, a project, or a chat.
+CoSkin is a theme editor for Codex on Windows. Customize backgrounds, icons, fonts and chat styles. Preview a theme, then apply it to the whole app, a project or a single chat.
 
 [한국어](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
 
 [Download for Windows](https://github.com/GNh0/CoSkin/releases/latest) · [Theme format](docs/theme-package-spec.md) · [Theme request template](docs/theme-request-template.md) · [Custom effects](docs/custom-effects.md) · [Compatibility](docs/support-matrix.md)
 
-![Aemeath · Rainy Memories — animated background and sidebar effects](docs/media/current/aemeath-rainy-memories.webp)
-
-*Wuthering Waves Aemeath 2D video theme, rendered by CoSkin on a sample workspace layout. [Capture details](docs/media/current/README.md)*
+![Theme library showing the built-in Slate, Aurora and Paper themes](docs/preview/library-en.png)
 
 ## Get started
 
@@ -23,7 +19,7 @@ Animated backgrounds, matching icons and sidebar rows, and readable conversation
 
 CoSkin can wait in the tray before Codex starts. Use the **CoSkin** desktop shortcut to run it independently, or **Codex + CoSkin** in the Start menu to launch both. No development tools are required.
 
-Run both apps with the same Windows privilege level on **Windows x64**. CoSkin checks the original application's signature and connection capabilities. The current source is **CoSkin 0.1.21**. Capture versions are recorded in [media notes](docs/media/current/README.md); verified environments are listed in the [support matrix](docs/support-matrix.md). App UI marker fixes can use [independent compatibility hotfixes](docs/app-compatibility.md).
+Run both apps with the same Windows privilege level on **Windows x64**. CoSkin checks the original application's signature and connection capabilities. The current source is **CoSkin 0.1.22**. Capture versions are recorded in [media notes](docs/media/current/README.md); verified environments are listed in the [support matrix](docs/support-matrix.md). App UI marker fixes can use [independent compatibility hotfixes](docs/app-compatibility.md).
 
 ## What can you customize?
 
@@ -38,7 +34,7 @@ Run both apps with the same Windows privilege level on **Windows x64**. CoSkin c
 | Sharing and downloads | Import, duplicate, export; original background extraction, conversion and download queue |
 | Runtime | Window and playback limits, shared media storage, startup, shutdown and updates |
 
-## One character, three moods
+## Theme examples
 
 Each example has distinct icons and sidebar artwork. **Projects use outlined cards**, while **chats use quieter rows** with smaller icons and less decoration.
 
@@ -50,7 +46,11 @@ Each example has distinct icons and sidebar artwork. **Projects use outlined car
 ![Distinct icons and project/chat rows](docs/media/current/aemeath-signatures.png)
 
 <details>
-<summary>Watch the sky and starlight examples</summary>
+<summary>Animated theme examples</summary>
+
+![Aemeath · Rainy Memories — animated background and sidebar effects](docs/media/current/aemeath-rainy-memories.webp)
+
+*Wuthering Waves Aemeath 2D video theme, rendered by CoSkin on a sample workspace layout. [Capture details](docs/media/current/README.md)*
 
 **Bubble Sky**
 

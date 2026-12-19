@@ -4,6 +4,7 @@ import { MEDIA_LIMITS } from "../core/media-limits.js";
 /**
  * The part of the renderer Controller that talks to the host. Replies are host JSON.
  * @typedef {{ request(op: string, data?: object): Promise<any> }} HostRequester
+ * @typedef {HostRequester & { summary?: Pick<import("../core/contracts.ts").LibrarySummary, "themes"> }} LibraryRequester
  */
 /** @typedef {{ token: string, length: number, chunkBytes?: number, mime?: string }} TransferHandle */
 // The Korean locale shows a validation failure's own message, so supply one.

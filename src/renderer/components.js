@@ -28,10 +28,15 @@ export function busyImage() {
 const iconPaths = {
   star: "M12 3l2.8 5.8 6.4.9-4.6 4.5 1.1 6.4L12 17.6l-5.7 3 1.1-6.4-4.6-4.5 6.4-.9z",
   trash: "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7",
+  collection: "M5 18l-1 .2Q2 18.5 2 16.5L1 6q0-2 2-2l11-1q2-.1 2 2M8 8h12q2 0 2 2v9q0 2-2 2H8q-2 0-2-2v-9q0-2 2-2ZM7 18l5-5 4 4 2-2 4 4M18 11.5h.01",
   image: "M3 3h18v18H3zM3 17l6-6 4 4 3-3 5 5M8 7h.01",
   sparkles:
     "M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5zM20 3v4M18 5h4",
-  sliders: "M4 7h16M4 17h16M8 4v6M16 14v6",
+  sliders: "M3 7h3m5 0h10M3 17h10m5 0h3M6 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0",
+  upload: "M12 16V3M7 8l5-5 5 5M4 15v4q0 2 2 2h12q2 0 2-2v-4",
+  playback: "M4 3h16q2 0 2 2v11q0 2-2 2H4q-2 0-2-2V5q0-2 2-2M10 7l5 3.5-5 3.5zM8 21h8",
+  storage: "M2 14l3-9h14l3 9v4q0 2-2 2H4q-2 0-2-2v-4h20M6 17h.1M9 17h.1",
+  refresh: "M21 10a9 9 0 0 0-15-5L3 8m0-5v5h5m-5 6a9 9 0 0 0 15 5l3-3m0 5v-5h-5",
   close: "M6 6l12 12M18 6L6 18",
   play: "M8 5l11 7-11 7z",
   stop: "M6 6h12v12H6z",
@@ -52,7 +57,7 @@ const iconPaths = {
   more: "M5 12h.01M12 12h.01M19 12h.01",
   download: "M12 4v11M7 10l5 5 5-5M4 20h16",
   settings:
-    "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1",
+    "M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 1 0 0-7zM10 2h4l.8 2.7 2 .9 2.5-1.1 2.1 3.6-2.1 2V14l2.1 2-2.1 3.6-2.5-1.1-2 .9L14 22h-4l-.8-2.6-2-.9-2.5 1.1L2.6 16l2.1-2v-3.9l-2.1-2 2.1-3.6 2.5 1.1 2-.9z",
 };
 /** @param {keyof typeof iconPaths} name */
 export function icon(name) {
@@ -65,9 +70,32 @@ export function icon(name) {
   // Dot glyphs need a heavier stroke to read at 18px.
   element.setAttribute("stroke-width", name === "more" ? "3" : "1.6");
   element.setAttribute("stroke-linecap", "round");
+  element.setAttribute("stroke-linejoin", "round");
   element.setAttribute("aria-hidden", "true");
   const path = document.createElementNS(element.namespaceURI, "path");
   path.setAttribute("d", iconPaths[name]);
   element.append(path);
   return element;
 }
+
+/** @param {HTMLButtonElement} button @param {keyof typeof iconPaths} name */
+export function withIcon(button, name) {
+  button.setAttribute("data-symbol", name);
+  button.append(icon(name));
+  return button;
+}
+
+/**
+ * @param {import("./panel.js").Panel} panel
+ * @param {Parameters<typeof icon>[0]} name
+ * @param {string} label
+ * @param {() => unknown} run
+ */
+export const iconButton = (panel, name, label, run) => {
+  const button = panel.button("", run);
+  button.className = "icon-button";
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  button.append(icon(name));
+  return button;
+};

@@ -1,8 +1,8 @@
 // The single CoSkin build entry point. Steps, in order:
-//   1. Check that the generated protocol files match protocol/*.json
+//   1. Generate the host and renderer protocol from protocol/*.json
 //      (same check as `node scripts/gen-protocol.mjs --check`).
-//   2. Native bridge: with --native, rebuild assets/native/CoSkin.Native.dll through
-//      scripts/build-native.ps1 (needs Visual Studio x64 C++ build tools). Without it the
+//   2. Native bridge: with --native, rebuild assets/native/CoSkin.Native.dll using
+//      Visual Studio x64 C++ build tools. Without it the
 //      existing DLL is used; a missing DLL, or one whose embedded bridge scripts differ
 //      from the sources, fails with how to rebuild it (a release must not ship a bridge
 //      that lacks the commands the host and renderer now use). --allow-stale-native
@@ -12,18 +12,18 @@
 //   4. Build the Windows loader: Release build, or with --portable a self-contained
 //      single-file publish into dist/windows.
 //
-//   node scripts/build.mjs [--portable] [--dotnet <dotnet.exe>] [--native] [--allow-stale-native]
+//   node scripts/build.mjs [--portable] [--dotnet <dotnet.exe>] [--native|--native-only] [--allow-stale-native]
 //
 // scripts/build.ps1 is a thin wrapper around this script.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { staleOutputs } from "./gen-protocol.mjs";
+import { generateProtocol, staleOutputs } from "./gen-protocol.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const USAGE =
-  "Usage: node scripts/build.mjs [--portable] [--dotnet <dotnet.exe>] [--native] [--allow-stale-native]";
+  "Usage: node scripts/build.mjs [--portable] [--dotnet <dotnet.exe>] [--native|--native-only] [--allow-stale-native]";
 
 function fail(message) {
   console.error("build: " + message);
@@ -35,7 +35,7 @@ function parseArguments(argv) {
   for (let index = 0; index < argv.length; index++) {
     const argument = argv[index];
     if (argument === "--portable") options.portable = true;
-    else if (argument === "--native") options.native = true;
+    else if (argument === "--native" || argument === "--native-only") options.native = argument;
     else if (argument === "--allow-stale-native") options.allowStaleNative = true;
     else if (argument === "--dotnet") {
       const value = argv[++index];
@@ -61,14 +61,9 @@ function run(label, command, args) {
 }
 
 function checkProtocol() {
-  console.log("[build] 생성된 프로토콜 파일 확인");
-  const stale = staleOutputs(root);
-  if (stale.length)
-    fail(
-      "생성된 프로토콜 파일이 protocol/*.json과 다릅니다:\n  " +
-        stale.join("\n  ") +
-        "\n`node scripts/gen-protocol.mjs`로 다시 생성한 뒤 빌드하세요.",
-    );
+  console.log("[build] 프로토콜 생성 및 확인");
+  generateProtocol(root);
+  if (staleOutputs(root).length) fail("프로토콜 생성 파일이 일치하지 않습니다.");
 }
 
 const NATIVE_DLL = "assets/native/CoSkin.Native.dll";
@@ -81,9 +76,10 @@ const REBUILD_HINT =
   "Visual Studio x64 C++ 빌드 도구가 있는 PC에서 `node scripts/build.mjs --native`" +
   " (또는 `powershell -NoProfile -File scripts/build-native.ps1`)로 다시 만드세요.";
 
-// Mirrors ConvertTo-NativeSourceArray in build-native.ps1: the DLL embeds the bridge
+// The compiler and the freshness check share one source encoder. The DLL embeds the bridge
 // scripts as raw-string pieces of at most 7000 UTF-16 units, never ending on a high surrogate.
 function nativeSourceArray(name, text) {
+  if (text.includes(')CoSkinJS"')) fail("Native bridge raw string delimiter collision.");
   const pieces = [];
   for (let offset = 0; offset < text.length; ) {
     let length = Math.min(7000, text.length - offset);
@@ -95,22 +91,37 @@ function nativeSourceArray(name, text) {
   return `static const char* const ${name}[]={\n${pieces.join(",\n")}\n};\n`;
 }
 
+function buildNative(header) {
+  const cwd = join(root, "assets/native/build");
+  const finder = join(process.env["ProgramFiles(x86)"] || "", "Microsoft Visual Studio/Installer/vswhere.exe");
+  const result = spawnSync(finder, ["-latest", "-products", "*", "-requires",
+    "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath", "-utf8"], { encoding: "utf8" });
+  const studio = result.stdout?.trim();
+  if (result.status !== 0 || !studio) fail("Visual Studio x64 C++ 빌드 도구가 필요합니다.");
+  console.log("\n[build] 네이티브 브리지 빌드");
+  mkdirSync(cwd, { recursive: true });
+  writeFileSync(join(cwd, "SessionSource.h"), header);
+  // vcvars64 sets up the compiler in its own child process. Keep paths relative
+  // to the output directory so shell metacharacters in the checkout are inert.
+  const compile = 'call "%COSKIN_VCVARS%" && cl /nologo /std:c++17 /LD /MT /EHsc /W4 /WX /O2 /guard:cf /I. ' +
+    '..\\..\\..\\src\\CoSkin.Native\\Bridge.cpp /Fo:CoSkin.Native.obj /link /OUT:CoSkin.Native.dll /DYNAMICBASE /NXCOMPAT /guard:cf user32.lib';
+  const built = spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", '"' + compile + '"'], {
+    cwd, stdio: "inherit", windowsVerbatimArguments: true,
+    env: { ...process.env, Path: dirname(finder) + ";" + process.env.Path, COSKIN_VCVARS: join(studio, "VC/Auxiliary/Build/vcvars64.bat") },
+  });
+  if (built.status !== 0) fail(built.error?.message || "CoSkin.Native 빌드 실패");
+  renameSync(join(cwd, "CoSkin.Native.dll"), join(root, NATIVE_DLL));
+  renameSync(join(cwd, "SessionSource.h"), join(root, NATIVE_HEADER));
+}
+
 function checkNative(options) {
-  if (options.native) {
-    run("네이티브 브리지 빌드 (scripts/build-native.ps1)", "powershell.exe", [
-      "-NoProfile",
-      "-NonInteractive",
-      "-File",
-      join(root, "scripts", "build-native.ps1"),
-    ]);
-    return;
-  }
-  if (!existsSync(join(root, NATIVE_DLL)))
-    fail(`${NATIVE_DLL}이 없습니다. Release 빌드에 필요합니다.\n${REBUILD_HINT}`);
   // Line endings are ignored: the repository checks out LF and they do not change the scripts.
   const read = (path) =>
     readFileSync(join(root, path), "utf8").replace(/^﻿/, "").replace(/\r\n/g, "\n");
   const expected = NATIVE_SCRIPTS.map(([name, path]) => nativeSourceArray(name, read(path))).join("");
+  if (options.native) return buildNative(expected);
+  if (!existsSync(join(root, NATIVE_DLL)))
+    fail(`${NATIVE_DLL}이 없습니다. Release 빌드에 필요합니다.\n${REBUILD_HINT}`);
   const header = existsSync(join(root, NATIVE_HEADER)) ? read(NATIVE_HEADER) : null;
   const dllTime = statSync(join(root, NATIVE_DLL)).mtimeMs;
   const bridgeNewer = statSync(join(root, "src/CoSkin.Native/Bridge.cpp")).mtimeMs > dllTime;
@@ -126,6 +137,7 @@ function checkNative(options) {
 const options = parseArguments(process.argv.slice(2));
 checkProtocol();
 checkNative(options);
+if (options.native === "--native-only") process.exit(0);
 run("렌더러 번들 (scripts/bundle.mjs)", process.execPath, ["scripts/bundle.mjs"]);
 run(
   options.portable ? "Windows 로더 배포 (dist/windows)" : "Windows 로더 Release 빌드",

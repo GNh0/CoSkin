@@ -1,25 +1,19 @@
-using System.Runtime.InteropServices;
 namespace CoSkin;
 
 /// <summary>Event-driven native painting; the real checkbox retains keyboard and accessibility behavior.</summary>
-internal sealed class SetupDrawing(string locale) : IDisposable
+internal sealed class SetupDrawing(bool completed, bool settingsOnly, string caption) : IDisposable
 {
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
-    private readonly Dictionary<int, IntPtr> brushes = [];
-    private readonly Dictionary<int, IntPtr> pens = [];
-    private readonly Dictionary<(int Size, int Weight), IntPtr> fonts = [];
+    private static readonly nint brush = GetStockObject(18); // DC_BRUSH is owned by Windows.
+    private readonly Dictionary<(int Size, int Weight, bool Icon), IntPtr> fonts = [];
+    private readonly SetupArt art = new(highContrast);
     private uint dpi = 96;
-    private IntPtr brand;
-    private readonly string unavailable = locale.Split('-', '_')[0].ToLowerInvariant() switch
-    {
-        "ko" => "준비 중",
-        "ja" => "準備中",
-        "zh" => "准备中",
-        _ => "Preparing"
-    };
-    private readonly int background = Palette(5, Color(16, 17, 22)), card = Palette(5, Color(26, 27, 35)), edge = Palette(8, Color(45, 45, 57));
-    private readonly int foreground = Palette(8, Color(242, 241, 246)), muted = Palette(8, Color(166, 165, 182)), accent = Palette(13, Color(201, 187, 255));
-    private readonly int accentInk = Palette(14, Color(28, 19, 43));
+    private IntPtr brand, hotButton;
+    private static readonly bool highContrast = HighContrastMode();
+    private static readonly int background = Palette(5, 0x15161b), sidebar = Palette(5, 0x1d1e25),
+        edge = Palette(8, 0x30313b), foreground = Palette(8, 0xf6f6fb), muted = Palette(8, 0xabb2bf),
+        accent = Palette(13, 0xabaeff), accentInk = Palette(14, 0x15161b), hover = Palette(5, 0x282b32),
+        offTrack = Palette(8, 0x393e48), light = Palette(5, 0xffffff);
 
     internal IntPtr? Handle(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam)
     {
@@ -33,22 +27,29 @@ internal sealed class SetupDrawing(string locale) : IDisposable
                 dpi = 96;
             var dark = 1;
             DwmSetWindowAttribute(window, 20, ref dark, 4);
-            foreach (var id in new[] { 100, 101, 102, 103 })
-                SendMessage(GetDlgItem(window, id), 0x0030, Font(id == 100 ? 16 : id == 101 ? 26 : 12, id <= 101 ? 600 : 400), new IntPtr(1));
-            if (brand == IntPtr.Zero)
-                brand = BrandIcon.Load(32);
-            SendMessage(GetDlgItem(window, 104), 0x0170, brand, IntPtr.Zero);
-            SendMessage(window, 0x0080, new IntPtr(1), brand);
-            SendMessage(window, 0x0080, IntPtr.Zero, brand);
+            if (brand != 0) BrandIcon.DestroyIcon(brand);
+            brand = BrandIcon.Load(Px(40) * (dpi < 192 && !highContrast ? 2 : 1));
+            SendMessage(window, 0x0080, 1, brand);
+            SendMessage(window, 0x0080, 0, brand);
             return null;
         }
-        if (message is 0x0136 or 0x0138 or 0x0135)
+        if (message == 0x0014) // WM_ERASEBKGND
         {
-            var dc = (IntPtr)wParam.ToUInt64();
-            SetBkMode(dc, 1);
-            SetTextColor(dc, GetDlgCtrlID(lParam) is 102 or 103 ? muted : foreground);
-            SetBkColor(dc, background);
-            return Brush(background);
+            GetClientRect(window, out var area);
+            FillRect((IntPtr)wParam, ref area, Brush((IntPtr)wParam, background));
+            return 1;
+        }
+        if (message == 0x0136) return Brush((IntPtr)wParam, background);
+        if (message == 0x0020) // WM_SETCURSOR, also received for child controls
+        {
+            var target = (IntPtr)wParam;
+            if (GetDlgCtrlID(target) is not (1 or 2)) target = 0;
+            if (hotButton != target)
+            {
+                if (hotButton != 0) InvalidateRect(hotButton, 0, false);
+                hotButton = target;
+                if (hotButton != 0) InvalidateRect(hotButton, 0, false);
+            }
         }
         if (message == 0x004e)
         {
@@ -59,6 +60,7 @@ internal sealed class SetupDrawing(string locale) : IDisposable
             {
                 // Themed checkboxes can notify PREERASE without a subsequent
                 // PREPAINT. Whichever stage owns the paint must draw the whole card.
+                using var surface = new Surface(this, ref draw.Dc, ref draw.Rect);
                 DrawOption(draw);
                 SetWindowLongPtr(window, 0, new IntPtr(4));
                 return new IntPtr(1);
@@ -67,11 +69,24 @@ internal sealed class SetupDrawing(string locale) : IDisposable
         if (message == 0x002b)
         {
             var item = Marshal.PtrToStructure<DrawItem>(lParam);
-            if (item.Id is 1 or 2)
+            if (item.Id is not (1 or 2 or 101 or 102 or 104 or 105 or 106)) return null;
+            using var surface = new Surface(this, ref item.Dc, ref item.Rect);
+            if (item.Id is 101 or 102 or 105 or 106)
             {
-                DrawAction(item);
-                return new IntPtr(1);
+                FillRect(item.Dc, ref item.Rect, Brush(item.Dc, background));
+                if (item.Id == 106)
+                {
+                    Text(item.Dc, Caption(item.Window), item.Rect, 12, 400, muted, 0x24);
+                    return 1;
+                }
+                var help = item.Id == 102;
+                Text(item.Dc, Caption(item.Window), item.Rect, help ? (completed ? 15 : 13) : (completed ? 25 : 22),
+                    help ? 400 : 700, help ? muted : foreground, help ? 0x10u : 0x24u);
+                return 1;
             }
+            if (item.Id == 104) { DrawThemePreview(item); return 1; }
+            DrawAction(item);
+            return 1;
         }
         if (message == 0x0111 && (wParam.ToUInt64() & 0xffff) is >= 11 and <= 16)
             InvalidateRect(GetDlgItem(window, (int)(wParam.ToUInt64() & 0xffff)), IntPtr.Zero, false);
@@ -80,130 +95,209 @@ internal sealed class SetupDrawing(string locale) : IDisposable
 
     private void DrawOption(CustomDraw draw)
     {
-        var enabled = SendMessage(draw.Header.Window, 0x00f0, IntPtr.Zero, IntPtr.Zero) == new IntPtr(1);
+        var enabled = IsWindowEnabled(draw.Header.Window);
+        var selected = SendMessage(draw.Header.Window, 0x00f0, 0, 0) == 1;
         var rect = draw.Rect;
-        FillRect(draw.Dc, ref rect, Brush(background));
-        rect.Left += Px(1);
-        rect.Top += Px(1);
-        rect.Right -= Px(1);
-        rect.Bottom -= Px(1);
-        Rounded(draw.Dc, rect, card, (draw.State & 0x40) != 0 ? accent : edge, 14);
-        var text = new System.Text.StringBuilder(2048);
-        GetWindowText(draw.Header.Window, text, text.Capacity);
-        var lines = text.ToString().Split('\n', 2);
-        var title = rect;
-        title.Left += Px(18);
-        title.Top += Px(8);
-        title.Right -= Px(76);
+        FillRect(draw.Dc, ref rect, Brush(draw.Dc, background));
+        var focused = (draw.State & 0x110) == 0x10 && (SendMessage(draw.Header.Window, 0x0129, 0, 0) & 1) == 0;
+        if (enabled && (draw.State & 0x40) != 0) Rounded(draw.Dc, rect, hover, 12);
+        var line = rect;
+        line.Left += Px(12);
+        line.Right -= Px(12);
+        line.Bottom = line.Top + Px(1);
+        FillRect(draw.Dc, ref line, Brush(draw.Dc, edge));
+
+        var glyph = draw.Header.Id.ToUInt64() switch
+        {
+            11 => "\uE768", 12 => "\uE7E8", 13 => "\uE895",
+            14 => "\uE71B", 15 => "\uE7F4", _ => "\uE77B"
+        };
+        var symbol = rect;
+        symbol.Left = line.Left;
+        symbol.Right = symbol.Left + Px(24);
+        Text(draw.Dc, glyph, symbol, 19, 400, enabled ? Palette(8, 0xc6cdd7) : muted, 0x25, true);
+        var lines = Caption(draw.Header.Window).Split('\n', 2);
+        var help = rect;
+        help.Left = symbol.Right + Px(15);
+        help.Right -= Px(70);
+        var description = lines.ElementAtOrDefault(1) ?? "";
+        var height = Text(draw.Dc, description, help, 13, 400, muted, 0x410); // measure wrapped text
+        var title = help;
+        title.Top = (rect.Bottom - Px(24) - height) / 2;
         title.Bottom = title.Top + Px(20);
-        if (draw.Header.Id.ToUInt64() == 13 && !IsWindowEnabled(draw.Header.Window))
-        {
-            var badge = title;
-            badge.Left = badge.Right - Px(80);
-            badge.Top += Px(2);
-            badge.Bottom -= Px(2);
-            Rounded(draw.Dc, badge, card, edge, 10);
-            Text(draw.Dc, unavailable, badge, 10, 500, accent, 0x1 | 0x4 | 0x20);
-            title.Right = badge.Left - Px(8);
-        }
-        Text(draw.Dc, lines[0], title, 13, 600, foreground, 0x20 | 0x4 | 0x8000);
-        var description = title;
-        description.Top += Px(22);
-        description.Bottom = rect.Bottom - Px(8);
-        description.Right = rect.Right - Px(76);
-        Text(draw.Dc, lines.ElementAtOrDefault(1) ?? "", description, 11, 400, muted, 0x10 | 0x800);
-        var toggle = new Rect { Left = rect.Right - Px(58), Right = rect.Right - Px(18), Top = (rect.Top + rect.Bottom) / 2 - Px(11), Bottom = (rect.Top + rect.Bottom) / 2 + Px(11) };
-        Rounded(draw.Dc, toggle, enabled ? accent : edge, enabled ? accent : edge, 22);
-        var knobX = enabled ? toggle.Right - Px(19) : toggle.Left + Px(3);
-        Rounded(draw.Dc, new Rect { Left = knobX, Right = knobX + Px(16), Top = toggle.Top + Px(3), Bottom = toggle.Bottom - Px(3) }, enabled ? accentInk : foreground, enabled ? accentInk : foreground, 16);
-        if ((draw.State & 0x10) != 0)
-        {
-            var focus = rect;
-            focus.Left += Px(5);
-            focus.Top += Px(5);
-            focus.Right -= Px(5);
-            focus.Bottom -= Px(5);
-            SetTextColor(draw.Dc, foreground);
-            DrawFocusRect(draw.Dc, ref focus);
-        }
+        Text(draw.Dc, lines[0], title, 15, 600, enabled ? foreground : muted, 0x8024);
+        help.Top = title.Bottom + Px(4);
+        Text(draw.Dc, description, help, 13, 400, muted, 0x10);
+        var toggle = new Rect { Left = line.Right - Px(42), Right = line.Right, Top = rect.Bottom / 2 - Px(12), Bottom = rect.Bottom / 2 + Px(12) };
+        if (focused) Rounded(draw.Dc, toggle.Inset(-Px(3)), accent, 15);
+        if (focused) Rounded(draw.Dc, toggle.Inset(-Px(2)), background, 14);
+        Rounded(draw.Dc, toggle, selected ? accent : offTrack, 12);
+        if (selected && !highContrast) Rounded(draw.Dc, toggle.Inset(Px(1)), Palette(13, 0x605bd2), 11);
+        var knob = toggle.Inset(Px(3));
+        knob.Left += selected ? Px(18) : 0;
+        knob.Right = knob.Left + Px(18);
+        Rounded(draw.Dc, knob, !enabled ? muted : selected ? light : highContrast ? background : muted, 9);
+    }
+
+    private static string Caption(IntPtr window)
+    {
+        var text = new System.Text.StringBuilder(512);
+        GetWindowText(window, text, text.Capacity);
+        return text.ToString();
+    }
+
+    private void Focus(IntPtr dc, Rect rect, uint state, int color)
+    {
+        if ((state & 0x10) == 0 || (state & 0x100) != 0) return;
+        rect.Left += Px(4);
+        rect.Top += Px(4);
+        rect.Right -= Px(4);
+        rect.Bottom -= Px(4);
+        SetTextColor(dc, color);
+        DrawFocusRect(dc, ref rect);
     }
 
     private void DrawAction(DrawItem item)
     {
         var rect = item.Rect;
-        FillRect(item.Dc, ref rect, Brush(background));
+        var primary = item.Id == 1;
+        var ink = primary ? accentInk : foreground;
+        FillRect(item.Dc, ref rect, Brush(item.Dc, background));
         var pressed = (item.State & 1) != 0;
-        Rounded(item.Dc, rect, item.Id == 1 ? accent : card, item.Id == 1 ? accent : edge, 12);
-        var text = new System.Text.StringBuilder(128);
-        GetWindowText(item.Window, text, text.Capacity);
-        if (pressed)
+        var hot = hotButton == item.Window;
+        var fill = primary ? Palette(13, pressed ? 0x9396ec : hot ? 0xc2c4ff : 0xadb0ff) : hot ? edge : hover;
+        Rounded(item.Dc, rect, fill, 10);
+        if (pressed) rect.Top += Px(2);
+        var caption = rect;
+        if (primary && !completed && !settingsOnly)
         {
-            rect.Top += Px(1);
-            rect.Bottom += Px(1);
+            var arrow = rect;
+            arrow.Left = rect.Right - Px(42);
+            arrow.Right -= Px(14);
+            Text(item.Dc, "\uE72A", arrow, 15, 400, ink, 0x25, true);
+            caption.Right -= Px(19);
         }
-        Text(item.Dc, text.ToString(), rect, 14, 600, item.Id == 1 ? accentInk : foreground, 0x1 | 0x4 | 0x20);
-        if ((item.State & 0x10) != 0)
-        {
-            rect.Left += Px(4);
-            rect.Top += Px(4);
-            rect.Right -= Px(4);
-            rect.Bottom -= Px(4);
-            DrawFocusRect(item.Dc, ref rect);
-        }
+        Text(item.Dc, Caption(item.Window), caption, 15, 600, ink, 0x25);
+        Focus(item.Dc, rect, item.State, ink);
     }
 
-    private int Px(int value) => (int)Math.Round(value * dpi / 96d);
-    private IntPtr Font(int size, int weight)
+    private void DrawThemePreview(DrawItem item)
     {
-        if (!fonts.TryGetValue((size, weight), out var font))
-            fonts[(size, weight)] = font = CreateFont(-Px(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
+        var area = item.Rect;
+        FillRect(item.Dc, ref area, Brush(item.Dc, sidebar));
+        if (art.Paint(item.Dc, area.Right, area.Bottom) && completed) return;
+        var y = Math.Max(Px(16), (area.Bottom - area.Right) / 4 - Px(16));
+        DrawIconEx(item.Dc, Px(30), y, brand, Px(40), Px(40), 0, 0, 3);
+        Text(item.Dc, "CoSkin", new Rect { Left = Px(83), Top = y, Right = area.Right, Bottom = y + Px(40) },
+            29, 700, foreground, 0x24);
+        var bottom = area.Bottom - y;
+        Text(item.Dc, caption, new Rect { Left = Px(30), Top = bottom - Px(24), Right = area.Right, Bottom = bottom },
+            14, 600, foreground, 0x24);
+        Text(item.Dc, "v" + ProductVersion.Display, new Rect { Left = area.Right - Px(92), Right = area.Right - Px(30),
+            Top = bottom - Px(24), Bottom = bottom }, 12, 400, muted, 0x24);
+    }
+
+    private int Px(int value) => (int)Math.Round(value * scale * dpi / 96d);
+    private IntPtr Font(int size, int weight, bool icon = false)
+    {
+        if (!fonts.TryGetValue((Px(size), weight, icon), out var font))
+            fonts[(Px(size), weight, icon)] = font = CreateFont(-Px(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 4, 0, icon ? "Segoe MDL2 Assets" : "Segoe UI");
         return font;
     }
-    private IntPtr Brush(int color)
+    private static nint Brush(nint dc, int color)
     {
-        if (!brushes.TryGetValue(color, out var brush))
-            brushes[color] = brush = CreateSolidBrush(color);
+        SetDCBrushColor(dc, color);
         return brush;
     }
-    private IntPtr Pen(int color)
+    // Draw a single control at double resolution on low-DPI monitors. The
+    // temporary surface is released immediately, including on early returns.
+    private int scale = 1;
+    private readonly struct Surface : IDisposable
     {
-        if (!pens.TryGetValue(color, out var pen))
-            pens[color] = pen = CreatePen(0, Px(1), color);
-        return pen;
+        private readonly SetupDrawing owner;
+        private readonly nint target, buffer, bitmap, old;
+        private readonly int width, height, previous;
+
+        internal Surface(SetupDrawing owner, ref nint dc, ref Rect rect)
+        {
+            this.owner = owner;
+            previous = owner.scale;
+            owner.scale = 1;
+            if (highContrast || owner.dpi >= 192 || rect.Left != 0 || rect.Top != 0) return;
+            width = rect.Right;
+            height = rect.Bottom;
+            if (width <= 0 || height <= 0) return;
+            target = dc;
+            buffer = CreateCompatibleDC(dc);
+            if (buffer == 0) return;
+            bitmap = CreateCompatibleBitmap(dc, width * 2, height * 2);
+            if (bitmap == 0) return;
+            old = SelectObject(buffer, bitmap);
+            if (old == 0) return;
+            dc = buffer;
+            owner.scale = 2;
+            rect.Right *= 2;
+            rect.Bottom *= 2;
+        }
+        public void Dispose()
+        {
+            owner.scale = previous;
+            if (old != 0)
+            {
+                var mode = SetStretchBltMode(target, 4);
+                StretchBlt(target, 0, 0, width, height, buffer, 0, 0, 2 * width, 2 * height, 0xcc0020);
+                SetStretchBltMode(target, mode);
+                SelectObject(buffer, old);
+            }
+            if (bitmap != 0) DeleteObject(bitmap);
+            if (buffer != 0) DeleteDC(buffer);
+        }
     }
-    private void Rounded(IntPtr dc, Rect rect, int fill, int stroke, int radius)
+    private void Rounded(nint dc, Rect rect, int color, int radius)
     {
-        var oldBrush = SelectObject(dc, Brush(fill));
-        var oldPen = SelectObject(dc, Pen(stroke));
-        RoundRect(dc, rect.Left, rect.Top, rect.Right, rect.Bottom, Px(radius), Px(radius));
-        SelectObject(dc, oldPen);
-        SelectObject(dc, oldBrush);
+        var pen = SelectObject(dc, GetStockObject(8));
+        var previous = SelectObject(dc, Brush(dc, color));
+        int d = 2 * Px(radius);
+        RoundRect(dc, rect.Left, rect.Top, rect.Right + 1, rect.Bottom + 1, d, d);
+        SelectObject(dc, previous);
+        SelectObject(dc, pen);
     }
-    private void Text(IntPtr dc, string value, Rect rect, int size, int weight, int color, uint flags)
+    [DllImport("gdi32.dll")] private static extern nint GetStockObject(int id);
+    [DllImport("gdi32.dll")] private static extern bool RoundRect(nint dc, int left, int top, int right, int bottom, int width, int height);
+    [DllImport("gdi32.dll")] private static extern nint CreateCompatibleDC(nint dc);
+    [DllImport("gdi32.dll")] private static extern nint CreateCompatibleBitmap(nint dc, int width, int height);
+    [DllImport("gdi32.dll")] private static extern bool DeleteDC(nint dc);
+    [DllImport("gdi32.dll")] private static extern int SetStretchBltMode(nint dc, int mode);
+    [DllImport("gdi32.dll")] private static extern bool StretchBlt(nint dc, int x, int y, int width, int height, nint source, int a, int b, int w, int h, int mode);
+    private int Text(IntPtr dc, string value, Rect rect, int size, int weight, int color, uint flags, bool icon = false)
     {
-        var old = SelectObject(dc, Font(size, weight));
+        var old = SelectObject(dc, Font(size, weight, icon));
         SetBkMode(dc, 1);
         SetTextColor(dc, color);
-        DrawText(dc, value, value.Length, ref rect, flags);
+        var height = DrawText(dc, value, value.Length, ref rect, flags | 0x800);
         SelectObject(dc, old);
+        return height;
     }
-    private static int Color(int r, int g, int b) => r | (g << 8) | (b << 16);
-    private static int Palette(int systemColor, int standard)
+    private static int Rgb(int value) => (value & 0xff) << 16 | (value & 0xff00) | (value >> 16 & 0xff);
+    private static int Palette(int systemColor, int standard) => highContrast ? GetSysColor(systemColor) : Rgb(standard);
+    private static bool HighContrastMode()
     {
         var contrast = new HighContrast { Size = (uint)Marshal.SizeOf<HighContrast>() };
-        return SystemParametersInfo(0x0042, contrast.Size, ref contrast, 0) && (contrast.Flags & 1) != 0 ? GetSysColor(systemColor) : standard;
+        return SystemParametersInfo(0x0042, contrast.Size, ref contrast, 0) && (contrast.Flags & 1) != 0;
     }
     public void Dispose()
     {
         if (brand != IntPtr.Zero)
             BrandIcon.DestroyIcon(brand);
-        foreach (var resource in brushes.Values.Concat(pens.Values).Concat(fonts.Values))
+        art.Dispose();
+        foreach (var resource in fonts.Values)
             DeleteObject(resource);
     }
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect
     {
         public int Left, Top, Right, Bottom;
+        public readonly Rect Inset(int amount) => new() { Left = Left + amount, Top = Top + amount, Right = Right - amount, Bottom = Bottom - amount };
     }
     [StructLayout(LayoutKind.Sequential)]
     private struct HighContrast
@@ -225,6 +319,8 @@ internal sealed class SetupDrawing(string locale) : IDisposable
     {
         public uint Type, Id, Item, Action, State; public IntPtr Window, Dc; public Rect Rect; public UIntPtr Data;
     }
+    [DllImport("user32.dll")] private static extern bool DrawIconEx(IntPtr dc, int x, int y, IntPtr icon, int width, int height, uint step, IntPtr brush, uint flags);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool SystemParametersInfo(uint action, uint parameter, ref HighContrast value, uint flags);
     [DllImport("user32.dll")] private static extern int GetSysColor(int index);
@@ -238,13 +334,10 @@ internal sealed class SetupDrawing(string locale) : IDisposable
     [DllImport("user32.dll")] private static extern int FillRect(IntPtr dc, ref Rect rect, IntPtr brush);
     [DllImport("user32.dll")] private static extern bool DrawFocusRect(IntPtr dc, ref Rect rect);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int DrawText(IntPtr dc, string text, int count, ref Rect rect, uint format);
-    [DllImport("gdi32.dll")] private static extern IntPtr CreateSolidBrush(int color);
-    [DllImport("gdi32.dll")] private static extern IntPtr CreatePen(int style, int width, int color);
+    [DllImport("gdi32.dll")] private static extern int SetDCBrushColor(nint dc, int color);
     [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr CreateFont(int height, int width, int escapement, int orientation, int weight, uint italic, uint underline, uint strikeout, uint charset, uint precision, uint clip, uint quality, uint family, string name);
     [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr dc, IntPtr resource);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr resource);
-    [DllImport("gdi32.dll")] private static extern bool RoundRect(IntPtr dc, int left, int top, int right, int bottom, int width, int height);
     [DllImport("gdi32.dll")] private static extern int SetBkMode(IntPtr dc, int mode);
-    [DllImport("gdi32.dll")] private static extern int SetBkColor(IntPtr dc, int color);
     [DllImport("gdi32.dll")] private static extern int SetTextColor(IntPtr dc, int color);
 }

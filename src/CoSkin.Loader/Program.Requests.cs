@@ -1,6 +1,4 @@
 using System.Net;
-using System.Text.Json.Nodes;
-using System.Collections.Concurrent;
 namespace CoSkin;
 
 // Requests from the tray, the instance pipe and the renderer binding.
@@ -26,22 +24,22 @@ internal static partial class Program
             var requestedPid = command["codexPid"]!.GetValue<int>();
             var status = connectionStatus();
             if (requestedPid <= 0 || (status["targetPid"]?.GetValue<int>() ?? status["connectedPid"]?.GetValue<int>()) != requestedPid)
-                throw new InvalidDataException("실행 중인 CoSkin의 대상 Codex와 요청한 프로세스가 다릅니다.");
+                throw Invalid("실행 중인 CoSkin의 대상 Codex와 요청한 프로세스가 다릅니다.");
         }
         if (command["op"]?.GetValue<string>() == "open" && command["port"] is not null && port == 0 && requestPort is not null)
         {
             var requested = command["port"]!.GetValue<int>();
             if (requested < 1024 || requested > 65535)
-                throw new InvalidDataException("연결 포트 범위 오류");
+                throw Invalid("연결 포트 범위 오류");
             await requestPort(requested);
             return new JsonObject { ["ok"] = true, ["waiting"] = true };
         }
         if (command["port"] is not null && command["port"]!.GetValue<int>() != port)
-            throw new InvalidDataException("이 저장소는 다른 Codex 창에 연결되어 있습니다.");
+            throw Invalid("이 저장소는 다른 Codex 창에 연결되어 있습니다.");
         var operation = JsonContract.String(command, "op");
         if (operation is "compatibility-hotfix" or "compatibility-rollback")
         {
-            if (compatibility is null) throw new InvalidDataException("앱 호환 핫픽스를 지원하지 않는 호스트입니다.");
+            if (compatibility is null) throw Invalid("앱 호환 핫픽스를 지원하지 않는 호스트입니다.");
             return await compatibility.Apply(command["path"]?.GetValue<string>(), operation == "compatibility-rollback", windows(), cancellationToken);
         }
 #if COSKIN_INTEGRATION
@@ -95,15 +93,18 @@ internal static partial class Program
                     } catch (Exception error) { policies.Add(new JsonObject { ["rendererId"] = window.RendererId, ["error"] = Failure.Describe(error).Code }); }
                 health["compatibilityDiagnostics"] = policies;
             }
-            if (command["previewDiagnostics"]?.GetValue<bool>() == true)
+            bool preview = command["previewDiagnostics"]?.GetValue<bool>() == true;
+            if (preview || command["playbackDiagnostics"]?.GetValue<bool>() == true)
             {
                 var diagnostics = new JsonArray();
                 foreach (var window in windows())
                 {
                     try
                     {
+                        var report = await window.Call(RendererMethod.PreviewDiagnostics, TimeSpan.FromSeconds(2));
+                        // A playback sample must fit the command channel even with ten connected windows.
                         diagnostics.Add(new JsonObject { ["rendererId"] = window.RendererId,
-                            ["preview"] = (await window.Call(RendererMethod.PreviewDiagnostics, TimeSpan.FromSeconds(2)))?.DeepClone() });
+                            [preview ? "preview" : "playback"] = (preview ? report : report?["playback"])?.DeepClone() });
                     }
                     catch (Exception error)
                     {
@@ -139,11 +140,11 @@ internal static partial class Program
             return health;
         }
         if (operation is not ("open" or "import" or "launch"))
-            throw new InvalidDataException("지원하지 않는 실행 요청입니다.");
+            throw Invalid("지원하지 않는 실행 요청입니다.");
         if (operation == "launch")
         {
             if (launch is null)
-                throw new InvalidDataException("실행 요청을 처리할 수 없습니다.");
+                throw Invalid("실행 요청을 처리할 수 없습니다.");
             await launch();
             return new JsonObject { ["ok"] = true, ["waiting"] = true };
         }
@@ -200,7 +201,7 @@ internal static partial class Program
     {
         NativeRendererSession.Requester.Value = cdp.RendererId;
         if (request["op"]?.GetValue<string>() == "background-view")
-            return await cdp.SetBackgroundView(request["active"]?.GetValue<bool>() ?? throw new InvalidDataException("배경만 보기 상태가 필요합니다."));
+            return await cdp.SetBackgroundView(request["active"]?.GetValue<bool>() ?? throw Invalid("배경만 보기 상태가 필요합니다."));
         return await library.Handle(request,
                 async doc => { await cdp.Call(RendererMethod.Validate.With(doc)); },
                 async (bytes, mime) =>
@@ -259,7 +260,7 @@ internal static partial class Program
                                 await window.Call(RendererMethod.ReceiveSummary.With(previous));
                             }
                             catch (Exception rollback) { Console.Error.WriteLine("창 복구 대기: " + rollback.Message); }
-                        throw new InvalidDataException("일부 창에서 적용하지 못해 이전 적용 상태로 복원했습니다.");
+                        throw Invalid("일부 창에서 적용하지 못해 이전 적용 상태로 복원했습니다.");
                     }
                 },
                 new WindowApply(next => PrepareWindows(windows(), next), committed => PublishSummary(windows(), committed)));
@@ -293,7 +294,7 @@ internal static partial class Program
             finally { limit.Release(); }
         }));
         if (failed.Any(value => value))
-            throw new InvalidDataException("일부 창에서 적용하지 못해 이전 적용 상태로 복원했습니다.");
+            throw Invalid("일부 창에서 적용하지 못해 이전 적용 상태로 복원했습니다.");
     }
     /// <summary>Shows a committed summary in every open window at once. A window that misses it
     /// is recorded and resynchronized by the summary broadcast that follows every apply.</summary>
@@ -336,11 +337,11 @@ internal static partial class Program
             var request = JsonContract.Read(System.Text.Encoding.UTF8.GetBytes(payload), 4 * 1024 * 1024);
             requestId = JsonContract.String(request, "requestId");
             if (request["sessionId"]?.GetValue<string>() != sessionId || request["contractVersion"]?.GetValue<int>() != ProtocolContract.RequestContractVersion)
-                throw new InvalidDataException("연결 계약 오류");
+                throw Invalid("연결 계약 오류");
             // Checked when the request runs, after any wait in its window's queue:
             // a request from a replaced connection or renderer never acts on the new one.
             if (!ReferenceEquals(currentWindow(), cdp) || cdp.IsClosed || !rendererOwners.Accepts(replyTarget, requestId))
-                throw new InvalidDataException("종료되거나 교체된 화면의 요청입니다.");
+                throw Invalid("종료되거나 교체된 화면의 요청입니다.");
             // A round trip the host asks for after each setup; it touches nothing.
             var result = request["op"]?.GetValue<string>() == "ping"
                 ? new JsonObject { ["ok"] = true }

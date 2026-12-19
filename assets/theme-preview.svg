@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="315" height="320" viewBox="0 0 315 320">
+  <defs>
+    <radialGradient id="glow" r=".5"><stop stop-color="#414165"/><stop offset="1" stop-color="#1d1e25"/></radialGradient>
+    <linearGradient id="slate" x1="0" y1="0" x2=".86" y2="1">
+      <stop stop-color="#24244a"/><stop offset=".5" stop-color="#32336a"/><stop offset="1" stop-color="#1b1e47"/>
+    </linearGradient>
+    <linearGradient id="silk" x1="0" y1="1" x2=".94" y2="0">
+      <stop stop-color="#373ba4"/><stop offset=".5" stop-color="#696cde"/><stop offset="1" stop-color="#b6bcff"/>
+    </linearGradient>
+    <linearGradient id="linen" x1="0" y1="0" x2="1" y2=".75">
+      <stop stop-color="#e6e3ff"/><stop offset="1" stop-color="#fcfbff"/>
+    </linearGradient>
+    <linearGradient id="clay" x2=".3" y2="1">
+      <stop stop-color="#beb9f4"/><stop offset="1" stop-color="#9087d1"/>
+    </linearGradient>
+    <clipPath id="frame"><rect x="30" y="41" width="255" height="202" rx="14"/></clipPath>
+    <linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="161" y1="135" x2="192" y2="171">
+      <stop stop-color="#fff"/><stop offset=".45" stop-color="#f1f2ff"/><stop offset=".89" stop-color="#b4bcfc"/><stop offset="1" stop-color="#9499e4"/>
+    </linearGradient>
+    <clipPath id="right"><path d="M285 65C279 126 174 110 141 169C123 201 123 235 67 243H285Z"/></clipPath>
+    <path id="sweep" d="M-4 178C72 27 157 225 328 9"/>
+    <g id="bar">
+      <path d="M44 49h11v8H44zM48 49v8" fill="none" stroke="currentColor" stroke-width="1.4"/>
+      <path d="m265 49 8 8m0-8-8 8" fill="none" stroke="currentColor" stroke-width="1.4"/>
+      <rect x="226" y="52" width="9" height="1.4" rx=".7"/>
+      <rect x="246" y="49" width="8" height="8" rx="1.7" stroke="currentColor" fill="none" stroke-width="1.4"/>
+    </g>
+    <g id="composer" stroke="currentColor" fill="none" stroke-width="1.6" stroke-linecap="round">
+      <path d="M64 204h10m-5-5v10"/>
+      <path opacity=".38" d="M84 202h37m-37 5h22" stroke-width="2.4"/>
+    </g>
+  </defs>
+  <rect width="315" height="320" fill="#1d1e25"/>
+  <ellipse cx="151" cy="150" rx="244" ry="150" fill="url(#glow)"/>
+  <g fill="#080b12" opacity=".25">
+    <rect x="27" y="48" width="261" height="204" rx="17"/><rect x="30" y="49" width="255" height="201" rx="15"/>
+  </g>
+  <g clip-path="url(#frame)">
+    <path fill="url(#slate)" d="M20 40h275v210H20z"/>
+    <path fill="url(#silk)" d="M-4 178C72 27 157 225 328 9V248H0Z"/>
+    <path fill="#4247ac" d="M-4 130C71 66 127 245 268 66L326 0V248H0z"/>
+    <path fill="#272974" d="M-4 102C50 98 89 197 194 150V254H0z"/>
+    <g stroke="url(#silk)" opacity=".55" stroke-width=".7" fill="none">
+      <use xlink:href="#sweep" y="-7"/><use xlink:href="#sweep" y="-13"/><use xlink:href="#sweep" y="-18"/>
+      <use xlink:href="#sweep" y="-22"/><use xlink:href="#sweep" y="-25"/>
+      <path d="M-4 106C54 99 86 208 194 155M-4 110C58 99 83 219 194 160M-4 114C62 99 80 230 194 165"/>
+    </g>
+    <path fill="#222242" d="M20 40h275v24H20z"/>
+    <use xlink:href="#bar" fill="#b8baf1" color="#b8baf1"/>
+    <rect x="50" y="184" width="215" height="40" rx="8" fill="#2d305d" stroke="#777ac3"/>
+    <use xlink:href="#composer" color="#f7f8ff"/>
+    <g clip-path="url(#right)">
+      <path fill="url(#linen)" d="M20 40h275v210H20z"/>
+      <path fill="#efebff" d="M20 177C149 118 221 145 283 64H312V245H20z"/>
+      <path fill="#d9d3ff" d="M20 175C181 123 250 211 319 69V250H20z"/>
+      <path fill="url(#clay)" d="M20 173C151 191 192 147 231 132S263 131 303 95V252H20z"/>
+      <path fill="#8275c5" d="M20 189C182 221 214 106 291 176V250H20z"/>
+      <path fill="#584ea4" d="M20 221C170 161 222 224 298 152V254H20z"/>
+      <rect x="50" y="184" width="215" height="40" rx="20" fill="#fcfbff"/>
+      <circle cx="244" cy="204" r="13" fill="#51459f"/>
+      <path d="M244 210v-12m-5 5 5-5 5 5" stroke="#fcfbff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    </g>
+    <path d="M67 243C154 239 277 157 285 65C285 166 157 244 67 246Z" fill="#23205a" opacity=".17"/>
+    <path d="M285 65C279 126 174 110 141 169C123 201 123 235 67 243C154 239 277 157 285 65Z" fill="url(#fold)"/>
+  </g>
+  <rect x="30" y="41" width="255" height="202" rx="14" fill="none" stroke="#fff" stroke-opacity=".2"/>
+  <g transform="translate(157.5 280)">
+    <circle cx="-57" r="7" fill="#34376e" stroke="#7277ae"/>
+    <circle cx="-34" r="7" fill="#474dbd"/><circle cx="-11" r="7" fill="#7479ef"/>
+    <circle cx="12" r="7" fill="#a79bdd"/><circle cx="35" r="7" fill="#d0caff"/>
+    <circle cx="58" r="7" fill="#f8f7ff"/>
+  </g>
+</svg>

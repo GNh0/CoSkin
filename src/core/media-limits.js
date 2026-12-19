@@ -1,4 +1,4 @@
-import { LIMITS } from "./protocol.g.js";
+import { LIMITS } from "../../dist/generated/protocol.g.js";
 
 // Values come from protocol/limits.json (shared with the host).
 export const MEDIA_LIMITS = {

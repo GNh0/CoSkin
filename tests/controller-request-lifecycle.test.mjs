@@ -507,3 +507,25 @@ test("loadMedia retains the native lease in its cache and controller disposal cl
   assert.equal(api.revoked.length, 0);
   assert.equal(api.timers.size, 0);
 });
+
+test("on-demand video counters prioritize the background and include no URLs or identifiers", () => {
+  const controller = runtime().controller();
+  const video = {
+    videoWidth: 1920, videoHeight: 1080, currentTime: 1.25, duration: 5, readyState: 4,
+    paused: false, ended: false, src: "blob:private", getVideoPlaybackQuality: () => ({ totalVideoFrames: 30, droppedVideoFrames: 1 }),
+  };
+  for (const target of ["side", "icon", "row", "app.background"]) {
+    const player = target === "app.background" ? video : { ...video, paused: true, error: { code: 3 } };
+    controller.decorations.set({}, { target: { target }, players: new Map([["secret-layer", { video: player }]]) });
+  }
+  const result = controller.playbackDiagnostics();
+  assert.equal(result.total, 4);
+  assert.equal(result.playing, 1);
+  assert.equal(result.errors, 3);
+  assert.equal(result.clips.length, 2);
+  assert.equal(result.clips[0].background, true);
+  assert.equal(result.clips[0].timeMs, 1250);
+  assert.equal(result.clips[0].frames, 30);
+  assert.equal(result.clips[0].dropped, 1);
+  assert.doesNotMatch(JSON.stringify(result), /private|secret/);
+});

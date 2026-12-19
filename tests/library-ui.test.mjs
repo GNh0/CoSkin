@@ -301,7 +301,7 @@ test("real gallery navigates 1200 themes by numbers, jump and keyboard, preservi
     target: byFocus(panel.shadow, "library-top-first"),
   });
   assert.equal(panel.page, 0);
-  const search = byLabel(panel.shadow, "Search name, character, skin, or type");
+  const search = byLabel(panel.shadow, "Search themes or tags");
   search.value = "Battle";
   await search.emit("keydown", { key: "Enter" });
   assert.equal(panel.filter, "Battle");
@@ -321,7 +321,9 @@ test("real gallery navigates 1200 themes by numbers, jump and keyboard, preservi
   await card.emit("click");
   const selected = panel.selected;
   assert.equal(panel.detail, true);
-  await byText(panel.shadow, "← Theme library").emit("click");
+  const back = byText(panel.shadow, "Theme library");
+  assert.equal(back.getAttribute("data-symbol"), "back");
+  await back.emit("click");
   assert.equal(panel.detail, false);
   assert.equal(panel.page, 24);
   assert.equal(panel.filter, "Battle");
@@ -383,7 +385,7 @@ test("nested folders show direct contents by default and optionally include desc
   const includeFiltered = byLabel(panel.shadow, "Include themes in subfolders");
   includeFiltered.checked = true;
   await includeFiltered.emit("change");
-  const search = byLabel(panel.shadow, "Search name, character, skin, or type");
+  const search = byLabel(panel.shadow, "Search themes or tags");
   search.value = "0000";
   await search.emit("change");
   assert.equal(byClass(panel.shadow, "skin-card").length, 1);
@@ -626,7 +628,7 @@ test("gallery keeps bounded options and cards, page size position, empty results
   await byFocus(panel.shadow, "library-top-next").emit("click");
   assert.equal(panel.librarySelection.size, 1);
   assert.equal(panel.shadow.querySelector("section").scrollTop, 0);
-  const search = byLabel(panel.shadow, "Search name, character, skin, or type");
+  const search = byLabel(panel.shadow, "Search themes or tags");
   search.value = "No matching package anywhere";
   await search.emit("change");
   assert.equal(panel.page, 0);
@@ -990,7 +992,7 @@ test("main tree expands folder nodes into child folders and theme leaves, with k
   assert.equal(document.activeElement, items.at(-1));
   await mainItems(panel).emit("keydown", { key: "Home", target: items.at(-1) });
   assert.equal(document.activeElement, items[0]);
-  const search = byLabel(panel.shadow, "Search name, character, skin, or type");
+  const search = byLabel(panel.shadow, "Search themes or tags");
   search.value = "Empty";
   await search.emit("change");
   assert.deepEqual(
@@ -1447,7 +1449,7 @@ test("selection opens a separate move dialog and applies one batch while preserv
     await checkbox.emit("change");
   }
   const metadata = structuredClone(catalog.organization.themes);
-  const search = byLabel(panel.shadow, "Search name, character, skin, or type");
+  const search = byLabel(panel.shadow, "Search themes or tags");
   search.value = "0000";
   await search.emit("change");
   await byFocus(panel.shadow, "batch-organize").emit("click");
@@ -1528,4 +1530,30 @@ test("a deep selection is revealed in a 4096-folder virtual tree while later man
     "folder.0",
   );
   assert.equal(panel.folderTreeScrollTop, 0);
+});
+
+test("search never replaces the input during IME composition or after page disposal", async context => {
+  const { panel } = setup();
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let search = byLabel(panel.shadow, "Search themes or tags");
+  const before = panel.filter;
+  search.value = "a";
+  await search.emit("input");
+  await search.emit("compositionstart");
+  search.value = "aㅎ";
+  await search.emit("input", { isComposing: true });
+  await search.emit("keydown", { key: "Enter", isComposing: true });
+  context.mock.timers.tick(400);
+  assert.equal(panel.filter, before);
+  assert.equal(search.isConnected, true);
+  search.value = "a한";
+  await search.emit("compositionend");
+  context.mock.timers.tick(100);
+  assert.equal(panel.filter, "a한");
+  search = byLabel(panel.shadow, "Search themes or tags");
+  search.value = "stale";
+  await search.emit("input");
+  panel.releasePage();
+  context.mock.timers.tick(400);
+  assert.equal(panel.filter, "a한");
 });

@@ -1,5 +1,3 @@
-using System.Text.Json.Nodes;
-
 namespace CoSkin;
 
 /// <summary>Describes the default background, independently of cover images and other icons.</summary>
@@ -11,7 +9,7 @@ internal static class BackgroundMediaInfo
         profileId ??= document["manifest"]!["defaultProfile"]!.GetValue<string>();
         var profile = document["theme"]!["profiles"]!.AsArray().OfType<JsonObject>()
             .SingleOrDefault(p => p["id"]?.GetValue<string>() == profileId)
-            ?? throw new InvalidDataException("배경 프로필을 찾지 못했습니다.");
+            ?? throw Invalid("배경 프로필을 찾지 못했습니다.");
         var rules = profile["rules"]!.AsArray().OfType<JsonObject>()
             .Concat(document["localOverrides"]?[profileId]?.AsArray().OfType<JsonObject>() ?? []);
         string? Background(string target)
@@ -28,7 +26,7 @@ internal static class BackgroundMediaInfo
         if (image is null) return null;
         var hash = document["assets"]?[image]?.GetValue<string>();
         if (hash is null || !System.Text.RegularExpressions.Regex.IsMatch(hash, "^[a-f0-9]{64}$"))
-            throw new InvalidDataException("배경 자산 참조를 확인하지 못했습니다.");
+            throw Invalid("배경 자산 참조를 확인하지 못했습니다.");
         return new(image, hash);
     }
     internal static JsonObject Read(JsonObject document, string? profileId, Func<string, MediaMetadata.Info> read)

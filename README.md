@@ -2,17 +2,13 @@
 
 # CoSkin
 
-**Codex를 나만의 공간으로.**
-
-움직이는 배경, 테마에 맞춘 아이콘과 행 장식, 편안하게 읽히는 채팅 화면. 테마를 골라 실제 Codex에서 미리 보고, 앱 전체·프로젝트·채팅별로 적용하세요.
+CoSkin은 Windows용 Codex의 배경, 아이콘, 글꼴과 채팅 화면을 꾸미는 테마 편집기입니다. 테마를 미리 보고 앱 전체, 프로젝트 또는 채팅별로 적용할 수 있습니다.
 
 [한국어](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
 
 [Windows용 다운로드](https://github.com/GNh0/CoSkin/releases/latest) · [테마 제작·파일 사양](docs/theme-package-spec.md) · [테마 요청문](docs/theme-request-template.md) · [사용자 지정 효과](docs/custom-effects.md) · [호환성 안내](docs/support-matrix.md)
 
-![에이메스 · 비 오는 밤 — 움직이는 배경과 행 효과 예시](docs/media/current/aemeath-rainy-memories.webp)
-
-*명조 에이메스 2D 영상 테마 예시. 실제 CoSkin 렌더러를 샘플 작업 화면에 적용했습니다. [화면·소재 정보](docs/media/current/README.md)*
+![테마 보관함에서 기본 테마 Slate, Aurora, Paper 비교](docs/preview/library-ko.png)
 
 ## 시작하기
 
@@ -23,7 +19,7 @@
 
 CoSkin을 먼저 켜면 트레이에서 Codex를 기다립니다. 바탕화면의 **CoSkin**으로 독립 실행하거나 시작 메뉴의 **Codex + CoSkin**으로 함께 실행할 수 있습니다. 별도 개발 도구 설치는 필요 없습니다.
 
-**Windows x64**에서 Codex와 CoSkin을 같은 Windows 권한으로 실행하세요. 연결 시 원본 서명과 실제 연결 기능을 확인합니다. 현재 소스는 **CoSkin 0.1.21**이며, 예시 캡처의 버전은 [화면 정보](docs/media/current/README.md)에 정리되어 있습니다. 검증 환경과 연결 방식은 [지원 환경](docs/support-matrix.md)을 참고하세요.
+**Windows x64**에서 Codex와 CoSkin을 같은 Windows 권한으로 실행하세요. 연결 시 원본 서명과 실제 연결 기능을 확인합니다. 현재 소스는 **CoSkin 0.1.22**이며, 예시 캡처의 버전은 [화면 정보](docs/media/current/README.md)에 정리되어 있습니다. 검증 환경과 연결 방식은 [지원 환경](docs/support-matrix.md)을 참고하세요.
 
 앱 업데이트로 화면 구조가 바뀌면 기본 탐색이 대응하며, 표식 보완은 코어 재설치 없이 적용·되돌릴 수 있는 [앱 호환 핫픽스](docs/app-compatibility.md)로 분리했습니다.
 
@@ -40,7 +36,7 @@ CoSkin을 먼저 켜면 트레이에서 Codex를 기다립니다. 바탕화면�
 | 공유와 저장 | 테마 가져오기·복제·내보내기, 배경 원본 추출·변환·다운로드 대기열 |
 | 실행 관리 | 연결·영상 재생 창 수 제한, 공통 미디어 폴더, 시작·종료·업데이트 설정 |
 
-## 같은 캐릭터, 서로 다른 분위기
+## 테마 적용 예시
 
 세 예시는 배경에 맞춰 아이콘과 프로젝트·채팅 행을 각각 디자인했습니다. **프로젝트는 윤곽이 있는 카드**, **채팅은 장식을 줄인 간결한 행**으로 구분됩니다.
 
@@ -52,7 +48,11 @@ CoSkin을 먼저 켜면 트레이에서 Codex를 기다립니다. 바탕화면�
 ![세 테마의 서로 다른 아이콘과 프로젝트·채팅 행](docs/media/current/aemeath-signatures.png)
 
 <details>
-<summary>하늘과 별밤의 움직이는 예시 보기</summary>
+<summary>움직이는 테마 예시 보기</summary>
+
+![에이메스 · 비 오는 밤 — 움직이는 배경과 행 효과 예시](docs/media/current/aemeath-rainy-memories.webp)
+
+*명조 에이메스 2D 영상 테마 예시. 실제 CoSkin 렌더러를 샘플 작업 화면에 적용했습니다. [화면·소재 정보](docs/media/current/README.md)*
 
 **하늘 비눗방울**
 

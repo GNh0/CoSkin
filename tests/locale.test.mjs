@@ -128,3 +128,26 @@ test("panel menus and status messages cover all languages", () => {
       Object.keys(panelMessages.ko).sort(),
     );
 });
+
+test("all locale catalogs have four values and the same placeholders in each language", () => {
+  const dir = new URL("../assets/locales/", import.meta.url);
+  const slots = text => [...text.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort();
+  function check(rows, name) {
+    for (const [key, values] of Object.entries(rows)) {
+      const id = name + "." + key;
+      if (!Array.isArray(values)) {
+        assert.ok(values && typeof values === "object", id);
+        check(values, id);
+        continue;
+      }
+      assert.equal(values.length, 4, id);
+      for (const value of values) {
+        assert.equal(typeof value, "string", id);
+        assert.deepEqual(slots(value), slots(values[0]), id);
+      }
+    }
+  }
+  const files = fs.readdirSync(dir).filter(file => file.endsWith(".json"));
+  assert.ok(files.length);
+  for (const file of files) check(JSON.parse(fs.readFileSync(new URL(file, dir), "utf8")), file);
+});

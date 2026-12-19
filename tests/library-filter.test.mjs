@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   filterLibrary,
+  libraryIndex,
   libraryLabels,
   libraryFacets,
   sortLibrary,
@@ -166,4 +167,35 @@ test("sorting is stable, uses numeric names and preserves source and organizatio
     ).map(([id]) => id),
     ["a", "b"],
   );
+});
+
+test("cached search keeps quoted fields separate even with a literal NUL", () => {
+  const themes = { a: { name: "aa", description: "bb" }, b: { name: "aa\0bb" }, c: { name: "aa bb" } };
+  const index = libraryIndex(themes);
+  const find = query => filterLibrary(themes, {}, { query }, index).map(([id]) => id);
+  assert.deepEqual(find("aa bb"), ["a", "b", "c"]);
+  assert.deepEqual(find('"aa bb"'), ["c"]);
+  assert.deepEqual(find("aa\0bb"), ["b"]);
+  assert.deepEqual(find('"aa bb"'), ["c"]);
+});
+
+test("folder ranks use numeric order and defer equal paths to theme name", () => {
+  const themes = { a: { name: "A" }, b: { name: "Z" }, c: { name: "B" } };
+  const organization = {
+    groups: { x: "Group 10", y: "Group 2", z: "GROUP 2" },
+    themes: { a: { groupId: "x" }, b: { groupId: "y" }, c: { groupId: "z" } },
+  };
+  const { folders } = libraryIndex(themes, organization);
+  const entries = Object.entries(themes);
+  for (const input of [entries, [...entries].reverse()]) {
+    assert.deepEqual(sortLibrary(input, organization, "group", folders).map(([id]) => id), ["c", "b", "a"]);
+  }
+});
+
+test("identical tags never substitute distinct character, skin or type metadata", () => {
+  const themes = { a: { name: "A" }, b: { name: "B", metadata: { skin: "Ink" } }, c: { name: "C" } };
+  const data = { themes: { a: { tags: ["same"] }, b: { tags: ["same"] }, c: { tags: ["same"], type: "Video" } } };
+  const index = libraryIndex(themes, data);
+  assert.deepEqual(filterLibrary(themes, data, { query: "same ink" }, index).map(([id]) => id), ["b"]);
+  assert.deepEqual(filterLibrary(themes, data, { type: "Video" }, index).map(([id]) => id), ["c"]);
 });

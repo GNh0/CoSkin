@@ -4,6 +4,7 @@ import { createModeLayout } from "./mode-layout.js";
 import { defaultTargetSelection } from "../core/target-scope.ts";
 import { uploadFile, downloadBytes } from "./file-transfer.js";
 import { createModeToolbar } from "./mode-toolbar.js";
+import { mark } from "./page-styles.js";
 import { adoptUiStyles } from "./ui-styles.js";
 import { UiSession } from "../core/ui-session.ts";
 import { t } from "./messages.js";
@@ -12,9 +13,9 @@ import { initialEditorTarget } from "./editor-model.js";
 import { galleryPage } from "./gallery.js";
 import { detailPage } from "./detail.js";
 import { backgroundDownloadsPage } from "./background-downloads.js";
-import { disposePreviews } from "./previews.js";
+import { disposePreviews, trimPreviews } from "./previews.js";
 import { text } from "./strings.js";
-import { validateTheme } from "../core/engine.ts";
+import { declareCapabilities, validateRules } from "../core/theme-document.ts";
 import { h } from "./components.js";
 import { nativeNavigationTarget } from "./adapter.js";
 import { libraryDialog } from "./library-organization.js";
@@ -23,16 +24,7 @@ import { guardTrustedInput } from "./trusted-input.js";
 /** @typedef {import("../core/contracts.ts").ThemeDocument} ThemeDocument */
 /** @typedef {import("../core/contracts.ts").StateName} StateName */
 /** @typedef {import("../core/contracts.ts").ThemeState} ThemeState */
-/** @typedef {import("../core/contracts.ts").LayerName} LayerName */
 /** @typedef {import("./editor-draft-session.js").DraftRecord} DraftRecord */
-/**
- * UI state of one searchable picker, kept across page renders.
- * @typedef {{ open?: boolean, query?: string, page?: number }} PickerState
- */
-/**
- * Unsaved values of one detail-page form.
- * @typedef {{ id: string | null, values: any, save: (values: any) => unknown }} DetailDraft
- */
 /**
  * Options of `Panel.change`: which rule the edit belongs to.
  * @typedef {object} ChangeOptions
@@ -56,213 +48,21 @@ export class Panel {
     this.redo = [];
     /** @type {(() => void)[]} */
     this.pageResources = [];
-    // Fields set lazily here or by the page modules. Declared without values:
-    // each statement only names the field for the checker.
-    /**
-     * The edited document. Pages that read it only render while it is loaded;
-     * it is cleared after the selected theme is deleted.
-     * @type {ThemeDocument}
-     */
-    this.doc;
-    /** @type {number} */
-    this.baseRevision;
-    /** @type {string} */
-    this.profile;
-    /** @type {string | undefined} */
-    this.target;
-    /** @type {string | null | undefined} */
-    this.targetItem;
-    /** @type {string | null | undefined} */
-    this.pickedItem;
-    /** @type {StateName | undefined} */
-    this.state;
-    /** @type {LayerName | null | undefined} */
-    this.selectedLayer;
-    /** @type {string | undefined} */
-    this.activeSection;
-    /** @type {boolean | undefined} */
-    this.dirty;
-    /** @type {boolean | undefined} */
-    this.busy;
-    /** @type {boolean | undefined} Page modules also treat this as busy (mirrors `c.externalApplying`). */
-    this.externalApplying;
-    /** @type {EditorDraftSession | undefined} */
-    this.drafts;
-    /** @type {DraftRecord[] | undefined} */
-    this.recoverableDrafts;
-    /** @type {HTMLElement | undefined} */
-    this.toast;
-    /** @type {ReturnType<typeof setTimeout> | undefined} */
-    this.noticeTimer;
-    /** @type {HTMLElement | null | undefined} */
-    this.pendingNavigation;
-    /** @type {(() => void) | null | undefined} */
-    this.pageCleanup;
-    /** @type {string | null | undefined} Theme id awaiting delete confirmation. */
-    this.deleteConfirm;
-    /** @type {string | null | undefined} */
-    this.metadataMode;
-    /** @type {boolean | undefined} */
-    this.settingsOpen;
-    /** @type {boolean | undefined} */
-    this.downloadsOpen;
-    /** @type {number | undefined} */
-    this.libraryScrollTop;
-    /** @type {boolean | undefined} */
-    this.backgroundExportOpen;
-    /** @type {Map<string, import("./background-export.js").BackgroundExportFormState> | undefined} */
-    this.backgroundExports;
-    /** @type {number | undefined} */
-    this.downloadsOffset;
-    /** @type {Record<string, any> | undefined} Host runtime settings. */
-    this.runtimeSettings;
-    /** @type {Record<string, any> | null | undefined} */
-    this.runtimeSettingsDraft;
-    /** @type {{ status: string, version?: string } | undefined} Host update reply. */
-    this.updateStatus;
-    /** @type {boolean | undefined} */
-    this.updateRequesting;
-    // Detail page.
-    /** @type {boolean | undefined} */
-    this.detailMoreOpen;
-    /** @type {{ ids: string[], pages: Map<string, number> } | undefined} */
-    this.detailNavigation;
-    /** @type {{ from: string | null, id: string } | null | undefined} */
-    this.detailNavigationPending;
-    /** @type {Map<string, DetailDraft> | undefined} */
-    this.detailDrafts;
-    // Editor.
-    /** @type {string | undefined} */
-    this.effectEvent;
-    /** @type {string | undefined} */
-    this.effectCategory;
-    /** @type {string | null | undefined} */
-    this.effectDelete;
-    /** @type {any} Host `effect-import` reply that reported a conflict. */
-    this.effectConflict;
-    // Library page.
-    /** @type {string | undefined} */
-    this.filter;
-    /** @type {boolean | undefined} */
-    this.favoriteFilter;
-    /** @type {string | undefined} */
-    this.tagFilter;
-    /** @type {string | undefined} */
-    this.characterFilter;
-    /** @type {string | undefined} */
-    this.skinFilter;
-    /** @type {string | undefined} */
-    this.typeFilter;
-    /** @type {string | null | undefined} Folder location: a group id, "all", "ungrouped" or "". */
-    this.groupFilter;
-    /** @type {import("../core/library-explorer.js").ExplorerFrame[] | undefined} */
-    this.explorerBack;
-    /** @type {import("../core/library-explorer.js").ExplorerFrame[] | undefined} */
-    this.explorerForward;
-    /** @type {Map<string, import("../core/library-explorer.js").ExplorerFrame> | undefined} */
-    this.explorerLocations;
-    /** @type {string | undefined} */
-    this.librarySort;
-    /** @type {number | undefined} */
-    this.page;
-    /** @type {number | undefined} */
-    this.libraryPageSize;
-    /** @type {string | null | undefined} */
-    this.libraryFocus;
-    /** @type {ReturnType<typeof setTimeout> | undefined} */
-    this.searchTimer;
-    /** @type {string | undefined} */
-    this.libraryView;
-    /** @type {string | undefined} */
-    this.libraryDisplay;
-    /** @type {boolean | undefined} */
-    this.folderIncludeChildren;
-    /** @type {Set<string> | undefined} */
-    this.explorerExpanded;
-    /** @type {boolean | undefined} */
-    this.explorerSidebarOpen;
-    /** @type {string | null | undefined} */
-    this.explorerSelectedFolder;
-    /** @type {Set<string> | undefined} */
-    this.librarySelection;
-    /** @type {boolean | undefined} */
-    this.librarySelectionMode;
-    /** @type {Record<string, PickerState> | undefined} */
-    this.libraryPickers;
-    /** @type {boolean | undefined} */
-    this.libraryOptionsOpen;
-    /** @type {boolean | undefined} */
-    this.libraryFiltersOpen;
-    /** @type {boolean | undefined} */
-    this.libraryViewOptionsOpen;
-    /** @type {string | null | undefined} */
-    this.libraryDialogReturnFocus;
-    /** @type {{ version: number, kind: string, token: string, ids: string[] } | null | undefined} */
-    this.libraryDrag;
-    /** @type {boolean | undefined} */
-    this.requestPromptOpen;
-    /** @type {string | undefined} */
-    this.requestPromptDraft;
-    // Folder tree and folder manager.
-    /** @type {Set<string> | undefined} */
-    this.folderExpanded;
-    /** @type {string | null | undefined} */
-    this.folderTreeFocused;
-    /** @type {string | undefined} */
-    this.folderTreeLocation;
-    /** @type {string | undefined} */
-    this.folderTreeQuery;
-    /** @type {number | undefined} */
-    this.folderTreeScrollTop;
-    /** @type {boolean | undefined} */
-    this.manageGroups;
-    /** @type {boolean | undefined} */
-    this.groupManagerCreate;
-    /** @type {string | null | undefined} */
-    this.groupManagerSelected;
-    /** @type {number | undefined} */
-    this.groupManagerPage;
-    /** @type {string | undefined} */
-    this.groupManagerQuery;
-    /** @type {string | null | undefined} */
-    this.groupDelete;
-    /** @type {string | undefined} */
-    this.groupCreateParent;
-    /** @type {string | undefined} */
-    this.groupCreateDraft;
-    /** @type {PickerState | undefined} */
-    this.groupCreatePicker;
-    /** @type {Record<string, string> | undefined} */
-    this.groupNameDrafts;
-    /** @type {Record<string, string> | undefined} */
-    this.groupParentDrafts;
-    /** @type {Record<string, PickerState> | undefined} */
-    this.groupParentPickers;
-    // Batch organization.
-    /** @type {boolean | undefined} */
-    this.batchOrganizationOpen;
-    /** @type {{ count: number, total: number } | null | undefined} */
-    this.batchProgress;
-    /** @type {string | undefined} */
-    this.batchGroup;
-    /** @type {PickerState | undefined} */
-    this.batchGroupPicker;
-    /** @type {string | undefined} */
-    this.batchTagsDraft;
     this.modeLayout = createModeLayout();
     /** @type {WeakMap<ThemeDocument, Partial<Pick<Panel, "target" | "targetItem" | "pickedItem" | "state">>>} Target selection to restore with each undo entry. */
     this.scopeUndo = new WeakMap();
-    this.draftGeneration = 0;
-    this.draftWrite = Promise.resolve();
     this.entry = h("button", {
       "aria-label": text.entry,
       title: text.entry,
-      text: "✦",
       type: "button",
       onclick: () => this.toggle(),
     });
+    this.entry.append(h("img", { src: mark, alt: "", width: 24, height: 24 }));
     this.entry.dataset.coskinUi = "";
     Object.assign(this.entry.style, {
+      display: "grid",
+      placeItems: "center",
+      padding: "0",
       width: "36px",
       height: "36px",
       background: "transparent",
@@ -293,7 +93,7 @@ export class Panel {
         if (this.editing && this.dirty) {
           event.preventDefault();
           event.stopImmediatePropagation();
-          this.pendingNavigation = /** @type {HTMLElement} */ (target);
+          this.pendingNavigation = /** @type {HTMLElement | null} */ (target);
           this.closePrompt = true;
           this.host.hidden = false;
           this.render();
@@ -340,7 +140,6 @@ export class Panel {
       return;
     }
     this.openPage();
-    this.render();
   }
   openPage() {
     if (this.editing) {
@@ -360,11 +159,19 @@ export class Panel {
     this.render();
     // The page layout cannot reach into the closed root to focus the page.
     queueMicrotask(() => /** @type {HTMLElement | null} */ (this.shadow.querySelector("button"))?.focus());
-    this.refreshDrafts();
+    if (!this.settingsOpen) this.refreshDrafts();
   }
-  closePage() {
+  releasePage() {
+    const section = this.shadow.querySelector("section");
+    if (section?.getAttribute("data-library-page") != null) this.libraryScrollPosition = section.scrollTop;
     for (const dispose of this.pageResources) dispose();
     this.pageResources = [];
+    section?.remove();
+  }
+  closePage() {
+    this.releasePage();
+    this.c.catalog = undefined;
+    trimPreviews(6);
     this.entry.removeAttribute("aria-current");
     this.entry.style.background = "transparent";
     if (this.session.view.kind === "page") this.session.hide();
@@ -521,9 +328,10 @@ export class Panel {
       try {
         await fn();
       } catch (e) {
-        this.message = /** @type {Error} */ (e).message;
+        this.message = e instanceof Error ? e.message : String(e);
+      } finally {
+        this.busy = false;
       }
-      this.busy = false;
       this.render();
       if (this.c.decorationRefreshPending) this.c.schedule();
     };
@@ -534,24 +342,25 @@ export class Panel {
    * @param {boolean} [disabled]
    */
   button(label, fn, disabled = false) {
-    const e = /** @type {HTMLButtonElement} */ (h("button", {
+    const e = h("button", {
       type: "button",
       text: label,
       onclick: this.action(fn),
-    }));
+    });
     e.disabled = disabled || !!this.busy;
     return e;
   }
   scope() {
     const row = h("div", { class: "scope-control" });
-    const select = /** @type {HTMLSelectElement} */ (h("select", { "aria-label": t("scope") }));
+    const context = this.c.adapter.context();
+    const select = h("select", { "aria-label": t("scope") });
     for (const [value, label] of [
       ["global", t("global")],
       ["project", t("project")],
       ["thread", t("thread")],
     ]) {
-      const opt = /** @type {HTMLOptionElement} */ (h("option", { value, text: label }));
-      opt.disabled = value !== "global" && !this.c.adapter.context()[/** @type {"thread" | "project"} */ (value)];
+      const opt = h("option", { value, text: label });
+      opt.disabled = value !== "global" && !context[/** @type {"thread" | "project"} */ (value)];
       select.append(opt);
     }
     select.value = this.scopeKind || "global";
@@ -570,7 +379,10 @@ export class Panel {
   }
   scopeData() {
     const scope = this.scopeKind || "global";
-    return { scope, contextId: this.c.adapter.context()[/** @type {"thread" | "project"} */ (scope)] };
+    return { scope, contextId: scope === "global" ? undefined : this.c.adapter.context()[/** @type {"thread" | "project"} */ (scope)] };
+  }
+  get draftSession() {
+    return this.drafts ??= new EditorDraftSession((op, data) => this.c.request(op, data), error => this.notify(error.message));
   }
   async stopDraft() {
     // Autosave is a recovery aid. A host that cannot store a draft must not
@@ -589,19 +401,18 @@ export class Panel {
     try {
       const result = await this.c.request("draft-list");
       this.recoverableDrafts = result.drafts || [];
-      if (!this.host.hidden && this.session.view.kind === "page") this.render();
+      if (!this.host.hidden && !this.settingsOpen && this.session.view.kind === "page") this.render();
     } catch { /* Draft availability must not block the library. */ }
   }
   /** @param {DraftRecord} record */
   async restoreDraft(record) {
-    this.drafts ??= new EditorDraftSession((op, data) => this.c.request(op, data), (/** @type {Error} */ error) => this.notify(error.message));
-    const restored = await this.drafts.restore(record);
+    const restored = await this.draftSession.restore(record);
     if (!this.c.summary.themes[record.id]) {
       const document = structuredClone(/** @type {ThemeDocument} */ (restored.document));
       document.manifest.id = "local." + crypto.randomUUID();
       await this.c.update("create", { document });
-      await this.drafts.clear();
-      await this.load(document.manifest.id);
+      await this.draftSession.clear();
+      if (!await this.load(document.manifest.id)) return;
     } else {
       this.selected = record.id;
       this.doc = /** @type {ThemeDocument} */ (restored.document);
@@ -621,15 +432,14 @@ export class Panel {
     /** @type {number} */
     const generation = this.loadGeneration = (this.loadGeneration || 0) + 1;
     await this.stopDraft();
-    const snapshot = await this.c.request("read-snapshot", { id });
-    if (generation !== this.loadGeneration) return false;
-    this.selected = id;
-    this.doc = snapshot.document;
-    this.baseRevision = snapshot.revision;
-    this.dirty = false;
-    this.history = [];
-    this.redo = [];
-    this.profile = this.doc.manifest.defaultProfile;
+    if (generation !== this.loadGeneration || this.c.disposed) return false;
+    const { document, revision } = await this.c.request("read-snapshot", { id });
+    if (generation !== this.loadGeneration || this.c.disposed) return false;
+    // Resolve the profile first. Even a malformed reply must leave the previous document intact.
+    Object.assign(this, {
+      profile: document.manifest.defaultProfile, doc: document, selected: id,
+      baseRevision: revision, dirty: false, history: [], redo: [],
+    });
     return true;
   }
   /** @returns {ThemeDocument} */
@@ -662,13 +472,12 @@ export class Panel {
       this.render();
       return;
     }
-    this.doc = this.builtin();
-    this.doc.manifest.name = metadata.name;
-    this.doc.manifest.author.name = metadata.author;
-    if (metadata.description)
-      this.doc.manifest.description = metadata.description;
-    await this.c.update("create", { document: this.doc });
-    await this.load(this.doc.manifest.id);
+    const document = this.builtin();
+    document.manifest.name = metadata.name;
+    document.manifest.author.name = metadata.author;
+    if (metadata.description) document.manifest.description = metadata.description;
+    await this.c.update("create", { document });
+    if (!await this.load(document.manifest.id)) return;
     this.session.finish();
     this.detail = true;
     this.modeLayout.update(false);
@@ -707,18 +516,7 @@ export class Panel {
             delete rule.states[options.state || this.state || "base"];
       }
       this.declare();
-      validateTheme(this.doc.theme, Object.keys(this.doc.assets));
-      for (const [profile, rules] of Object.entries(
-        this.doc.localOverrides || {},
-      ))
-        validateTheme(
-          {
-            profiles: [{ id: profile, name: t("panel.individual"), rules }],
-            customEffects: this.doc.theme.customEffects,
-          },
-          Object.keys(this.doc.assets),
-          true,
-        );
+      validateRules(this.doc);
     } catch (error) {
       this.doc = previous;
       throw error;
@@ -727,34 +525,19 @@ export class Panel {
     if (this.history.length > 100) this.history.shift();
     this.redo = [];
     this.dirty = true;
-    this.declare();
     if (options.preview !== false) this.preview();
     this.scheduleDraft();
   }
   scheduleDraft() {
-    this.drafts ??= new EditorDraftSession((op, data) => this.c.request(op, data), (/** @type {Error} */ error) => this.notify(error.message));
-    this.drafts.changed({
+    this.draftSession.changed({
       id: /** @type {string} */ (this.selected),
       baseRevision: this.baseRevision,
-      document: structuredClone(this.doc),
+      document: this.doc, // EditorDraftSession snapshots before queuing.
       editor: { profile: this.profile },
     });
   }
   declare() {
-    const required = new Set(this.doc.manifest.requirements?.required || []);
-    const optional = new Set(this.doc.manifest.requirements?.optional || []);
-    const used = new Set();
-    for (const p of this.doc.theme.profiles)
-      for (const r of p.rules) {
-        used.add("target:" + r.target);
-        for (const s of Object.values(r.states))
-          for (const effects of Object.values(s.motion?.events || {}))
-            for (const e of effects) used.add("effect:" + e.effect + "@1");
-      }
-    this.doc.manifest.requirements = {
-      required: [...used].filter((id) => required.has(id) || !optional.has(id)),
-      optional: [...used].filter((id) => optional.has(id) && !required.has(id)),
-    };
+    declareCapabilities(this.doc);
   }
   preview() {
     this.c.preview = { document: this.doc, profile: this.profile };
@@ -802,7 +585,7 @@ export class Panel {
     await this.stopDraft();
     await this.drafts?.clear();
     this.c.preview = null;
-    await this.load(/** @type {string} */ (this.selected));
+    if (!await this.load(/** @type {string} */ (this.selected))) return;
     this.c.render();
     this.message = t("panel.restored");
   }
@@ -838,19 +621,13 @@ export class Panel {
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
   render() {
-    const previousSection = this.shadow.querySelector("section");
-    // Disposing previews can shrink the old page and clamp its scroll position.
-    if (
-      previousSection &&
-      previousSection.getAttribute("data-library-page") !== null
-    )
-      this.libraryScrollPosition = previousSection.scrollTop;
+    // A completed background action must not rebuild a library the user closed.
+    if (this.host.hidden) return;
+    this.releasePage();
     this.modeLayout.update(this.editing || this.session.previewing);
     this.editToolbar.update();
     this.previewToolbar.update();
     this.host.dataset.theme = document.documentElement.dataset.theme || "dark";
-    for (const dispose of this.pageResources) dispose();
-    this.pageResources = [];
     const library =
       !this.editing &&
       !this.detail &&
@@ -861,7 +638,6 @@ export class Panel {
       !this.closePrompt;
     const scrollTop = this.libraryScrollTop ?? this.libraryScrollPosition ?? 0;
     this.libraryScrollTop = undefined;
-    previousSection?.remove();
     const section = h("section", {
       "aria-label": this.editing ? t("panel.editorTitle") : text.title,
     });

@@ -326,3 +326,13 @@ test("completed cache is bounded, refreshes recently used entries and does not r
   api.disposePreviews();
   assert.equal(api.revoked.length, api.urls.length);
 });
+
+test("re-importing the same public ID and revision invalidates the thumbnail", async () => {
+  const { controller, previewUrl, reads } = runtime();
+  controller.summary = { themes: { example: { key: "first" } } };
+  const before = await previewUrl(controller, "example", 1);
+  assert.equal(await previewUrl(controller, "example", 1), before);
+  controller.summary.themes.example.key = "replacement";
+  assert.notEqual(await previewUrl(controller, "example", 1), before);
+  assert.equal(reads.length, 2);
+});

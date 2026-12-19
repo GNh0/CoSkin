@@ -1,18 +1,5 @@
-import { folderPaths } from "./library-folders.js";
-const compareText = new Intl.Collator(undefined, {
-  numeric: true,
-  sensitivity: "base",
-}).compare;
+import { compareText, folderCatalog, folderPaths, normalize, searchTerms } from "./library-folders.js";
 
-const normalize = (value) =>
-  String(value ?? "")
-    .normalize("NFKC")
-    .trim()
-    .toLocaleLowerCase();
-const strings = (value) =>
-  (Array.isArray(value) ? value : [value]).filter(
-    (text) => typeof text === "string" && text.trim(),
-  );
 const facetFields = {
   character: ["character", "characters", "characterName"],
   skin: ["skin", "skins", "skinName"],
@@ -24,107 +11,140 @@ const tagFacets = {
   type: ["type", "theme type", "유형", "타입", "種類", "类型"],
 };
 
-// A label must be supplied by metadata or an explicit tag. Never guess a
-// character, skin, or scene type from a package name or its media.
+const facets = Object.keys(facetFields);
+const metadataFields = Object.values(facetFields).flat();
+const hasFacets = source => source && metadataFields.some(field => source[field] != null);
+const facetByTag = new Map(facets.flatMap(key => tagFacets[key].map(tag => [tag, key])));
+
+function collect(set, value, trim) {
+  if (Array.isArray(value)) {
+    for (const text of value)
+      if (typeof text === "string" && text.trim()) set.add(trim ? text.trim() : text);
+  } else if (typeof value === "string" && value.trim()) set.add(trim ? value.trim() : value);
+}
+
+// Use only explicit metadata, including localized facet tags. Never infer from filenames.
 export function libraryLabels(entry = {}, metadata = {}) {
-  const sources = [entry, entry.metadata || {}, metadata];
-  const tags = [...new Set(sources.flatMap((source) => strings(source.tags)))];
-  const labels = { tags };
-  for (const [facet, fields] of Object.entries(facetFields)) {
-    const values = sources.flatMap((source) =>
-      fields.flatMap((field) => strings(source[field])),
-    );
-    for (const tag of tags) {
-      const match = tag.match(/^([^:：]+)[:：]\s*(.+)$/u);
-      if (match && tagFacets[facet].includes(normalize(match[1])))
-        values.push(match[2].trim());
+  const sources = [entry, entry.metadata, metadata];
+  const tags = new Set();
+  const values = { character: new Set(), skin: new Set(), type: new Set() };
+  for (const source of sources) {
+    if (!source) continue;
+    collect(tags, source.tags, false);
+    for (const key of facets)
+      for (const field of facetFields[key]) collect(values[key], source[field], true);
+  }
+  for (const tag of tags) {
+    const match = /^([^:：]+)[:：]\s*(.+)$/u.exec(tag);
+    const key = match && facetByTag.get(normalize(match[1]));
+    if (key) values[key].add(match[2].trim());
+  }
+  return { tags: [...tags], character: [...values.character], skin: [...values.skin], type: [...values.type] };
+}
+
+// Build lazily on the first gallery open. A new summary replaces the entire
+// index, so searches never retain stale labels, counts, or folder assignments.
+export function libraryIndex(themes, organization = {}) {
+  const folders = folderCatalog(themes, organization);
+  const labels = new Map();
+  // Entries with the same explicit tags often share identical filter data.
+  // Intern just during construction. No duplicate arrays or key table survive.
+  const shared = new Map();
+  const available = { tags: new Set(), character: new Set(), skin: new Set(), type: new Set() };
+  for (const id of Object.keys(themes)) {
+    const entry = themes[id];
+    // Host summaries usually only carry an ordered list of tags. Share the
+    // parsed result before allocating any sets. Rich metadata takes the full path.
+    const metadata = organization.themes?.[id];
+    const tags = metadata?.tags ?? [];
+    const key = !entry.metadata && !entry.tags && !hasFacets(entry) && !hasFacets(metadata)
+      && Array.isArray(tags) && tags.every(tag => typeof tag === "string") ? JSON.stringify(tags) : null;
+    if (key && shared.has(key)) {
+      labels.set(id, shared.get(key));
+      continue;
     }
-    labels[facet] = [...new Set(values.map((value) => value.trim()))];
+    const values = libraryLabels(entry, metadata);
+    if (key && shared.size < 512) shared.set(key, values);
+    labels.set(id, values);
+    for (const key in available)
+      for (const value of values[key]) available[key].add(value);
   }
-  return labels;
+  const facets = Object.fromEntries(Object.entries(available).map(([k, v]) => [k, [...v].sort(compareText)]));
+  return { folders, labels, facets, search: new WeakMap() };
 }
 
-export function libraryFacets(themes, organization = {}) {
-  const facets = {
-    tags: new Set(),
-    character: new Set(),
-    skin: new Set(),
-    type: new Set(),
-  };
-  for (const [id, entry] of Object.entries(themes)) {
-    const labels = libraryLabels(entry, organization.themes?.[id]);
-    for (const key of Object.keys(facets))
-      for (const label of labels[key]) facets[key].add(label);
+export function libraryFacets(themes, organization) {
+  return libraryIndex(themes, organization).facets;
+}
+
+export function filterLibrary(themes, organization = {}, filters = {}, index) {
+  const words = searchTerms(filters.query);
+  const fields = facets.filter(key => filters[key]);
+  if (!words.length && !fields.length && !filters.tag && !filters.group && !filters.favorites)
+    return index ? Array.from(index.labels.keys(), id => [id, themes[id]]) : Object.entries(themes);
+  index ??= libraryIndex(themes, organization);
+  const { labels, folders, search } = index;
+  const result = [];
+  next: for (const [id, values] of labels) {
+    const { favorite, groupId } = organization.themes?.[id] || {};
+    if (filters.favorites && !favorite) continue;
+    if (filters.group && !(filters.group === "ungrouped" ? !groupId :
+        filters.groupIds ? filters.groupIds.has(groupId) : groupId === filters.group)) continue;
+    if (filters.tag && !values.tags.includes(filters.tag)) continue;
+    for (const key of fields) if (!values[key].includes(filters[key])) continue next;
+    const entry = themes[id];
+    if (!words.length) {
+      result.push([id, entry]);
+      continue;
+    }
+    const path = folders.names.get(groupId) || "";
+    // Normalize shared tags once. Compare individual fields so a phrase can
+    // never match across a boundary, even if the input contains a null byte.
+    let tags = search.get(values);
+    if (!tags) {
+      tags = [...values.tags, ...values.character, ...values.skin, ...values.type].map(normalize);
+      search.set(values, tags);
+    }
+    let name, description;
+    for (const word of words) {
+      if (path.includes(word) || tags.some(tag => tag.includes(word))) continue;
+      if (typeof entry.name === "string" && (name ??= normalize(entry.name)).includes(word)) continue;
+      if (typeof entry.description === "string" && (description ??= normalize(entry.description)).includes(word)) continue;
+      continue next;
+    }
+    result.push([id, entry]);
   }
-  return Object.fromEntries(
-    Object.entries(facets).map(([key, values]) => [
-      key,
-      [...values].sort(compareText),
-    ]),
-  );
+  return result;
 }
 
-export function filterLibrary(themes, organization = {}, filters = {}) {
-  const query = normalize(filters.query);
-  const words = [...query.matchAll(/"([^"]+)"|(\S+)/gu)].map(
-    (match) => match[1] || match[2],
-  );
-  const paths = folderPaths(
-    organization.groups || {},
-    organization.groupParents || {},
-  );
-  return Object.entries(themes).filter(([id, entry]) => {
-    const metadata = organization.themes?.[id] || {};
-    const group = (paths[metadata.groupId] || []).join(" / ");
-    const labels = libraryLabels(entry, metadata);
-    const searchable = [
-      entry.name,
-      entry.description,
-      group,
-      ...Object.values(labels).flat(),
-    ]
-      .filter((value) => typeof value === "string")
-      .map(normalize);
-    return (
-      words.every((word) => searchable.some((text) => text.includes(word))) &&
-      (!filters.favorites || metadata.favorite) &&
-      (!filters.group ||
-        (filters.group === "ungrouped"
-          ? !metadata.groupId
-          : filters.groupIds
-            ? filters.groupIds.has(metadata.groupId)
-            : metadata.groupId === filters.group)) &&
-      (!filters.tag || labels.tags.includes(filters.tag)) &&
-      ["character", "skin", "type"].every(
-        (facet) => !filters[facet] || labels[facet].includes(filters[facet]),
-      )
-    );
-  });
+// Resolve collation once per folder snapshot, including equal display paths.
+// Ties are still decided by theme names, with the original id as the final key.
+const folderOrders = new WeakMap();
+function folderOrder(paths) {
+  if (folderOrders.has(paths)) return folderOrders.get(paths);
+  const keys = Object.keys(paths).map(id => [id, paths[id].join(" / ")]);
+  keys.sort((a, b) => compareText(a[1], b[1]));
+  const ranks = new Map();
+  let last = "", rank = 0;
+  for (const [id, name] of keys) {
+    if (compareText(name, last)) rank++;
+    ranks.set(id, rank);
+    last = name;
+  }
+  folderOrders.set(paths, ranks);
+  return ranks;
 }
 
-export function sortLibrary(entries, organization = {}, sort = "library") {
+export function sortLibrary(entries, organization = {}, sort = "library", folders) {
   if (sort === "library") return entries;
-  const paths =
-    sort === "group"
-      ? folderPaths(organization.groups || {}, organization.groupParents || {})
-      : {};
-  const compare = (a, b) => compareText(String(a), String(b));
-  const byName = ([aId, a], [bId, b]) =>
-    compare(a.name, b.name) || compare(aId, bId);
-  return [...entries].sort((a, b) => {
-    if (sort === "name-desc") return -byName(a, b);
-    if (sort === "favorites") {
-      const favorite =
-        Number(!!organization.themes?.[b[0]]?.favorite) -
-        Number(!!organization.themes?.[a[0]]?.favorite);
-      if (favorite) return favorite;
-    }
-    if (sort === "group") {
-      const groupName = ([id]) =>
-        (paths[organization.themes?.[id]?.groupId] || []).join(" / ");
-      const group = compare(groupName(a), groupName(b));
-      if (group) return group;
-    }
-    return byName(a, b);
+  const groups = organization.themes || {};
+  const ranks = sort === "group" && folderOrder(folders?.paths ?? folderPaths(organization.groups, organization.groupParents));
+  const rank = id => ranks.get(groups[id]?.groupId) || 0;
+  return [...entries].sort(([a, left], [b, right]) => {
+    const order = sort === "favorites" ? Number(!!groups[b]?.favorite) - Number(!!groups[a]?.favorite)
+      : sort === "group" ? rank(a) - rank(b) : 0;
+    if (order) return order;
+    const byName = compareText(String(left.name), String(right.name)) || compareText(a, b);
+    return sort === "name-desc" ? -byName : byName;
   });
 }

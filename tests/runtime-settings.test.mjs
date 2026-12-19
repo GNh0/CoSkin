@@ -39,7 +39,7 @@ const { Panel, Controller } = await import(
 );
 test("Settings update buttons send one request through the real panel action and release busy state", async () => {
   globalThis.document = {
-    createElement: (tag) => new Element(tag),
+    createElementNS: (_, tag) => new Element(tag), createElement: (tag) => new Element(tag),
     documentElement: { lang: "ko" },
     querySelector: () => null,
   };
@@ -91,7 +91,7 @@ test("Settings update buttons send one request through the real panel action and
 });
 test("Settings update request failure leaves controls usable", async () => {
   globalThis.document = {
-    createElement: (tag) => new Element(tag),
+    createElementNS: (_, tag) => new Element(tag), createElement: (tag) => new Element(tag),
     documentElement: { lang: "en" },
     querySelector: () => null,
   };
@@ -120,7 +120,7 @@ test("Settings update request failure leaves controls usable", async () => {
 });
 test("reducing connected windows clamps playback and saves both limits without touching the storage path", async () => {
   globalThis.document = {
-    createElement: (tag) => new Element(tag),
+    createElementNS: (_, tag) => new Element(tag), createElement: (tag) => new Element(tag),
     documentElement: { lang: "ko" },
     querySelector: () => null,
   };
@@ -178,7 +178,7 @@ test("reducing connected windows clamps playback and saves both limits without t
 });
 test("unchanged window limits are omitted so saving another setting cannot revert limits changed in another window", async () => {
   globalThis.document = {
-    createElement: (tag) => new Element(tag),
+    createElementNS: (_, tag) => new Element(tag), createElement: (tag) => new Element(tag),
     documentElement: { lang: "en" },
     querySelector: () => null,
   };
@@ -322,7 +322,7 @@ test("disposed renderers reject refresh without changing an existing decoration"
 
 test("explicit greeting visibility is saved only when changed and applied to the current window", async () => {
   globalThis.document = {
-    createElement: (tag) => new Element(tag),
+    createElementNS: (_, tag) => new Element(tag), createElement: (tag) => new Element(tag),
     documentElement: { lang: "ko" },
     querySelector: () => null,
   };
@@ -391,4 +391,37 @@ test("exit is confirmed only after the edits are stored as a draft", async () =>
   stored = true;
   assert.equal(await controller.persistDraftForExit(), true);
   assert.equal(notices.length, 1);
+});
+
+test("a replacement summary invalidates every cached label and location", () => {
+  const controller = Object.create(Controller.prototype);
+  controller.summary = { themes: { a: { name: "old", tags: ["skin: old"] } } };
+  const first = controller.libraryIndex;
+  assert.equal(controller.libraryIndex, first);
+  assert.deepEqual(first.facets.skin, ["old"]);
+  controller.summary = { themes: { b: { name: "new", tags: ["skin: new"] } } };
+  assert.notEqual(controller.libraryIndex, first);
+  assert.deepEqual(controller.libraryIndex.facets.skin, ["new"]);
+  assert.equal(controller.libraryIndex.labels.has("a"), false);
+});
+
+test("closing the gallery releases its DOM, listeners and search index once", () => {
+  const panel = Object.create(Panel.prototype);
+  const calls = [];
+  let section = { getAttribute: () => "", scrollTop: 24, remove() { calls.push("remove"); section = null; } };
+  Object.assign(panel, {
+    shadow: { querySelector: () => section },
+    pageResources: [() => calls.push("dispose")],
+    pageCleanup: () => calls.push("cleanup"),
+    entry: { removeAttribute() {}, style: {} },
+    host: { hidden: false },
+    session: { view: { kind: "page" }, hide() { this.view.kind = "closed"; } },
+    c: { catalog: { search: new Map() } },
+  });
+  panel.closePage();
+  panel.closePage();
+  assert.deepEqual(calls, ["dispose", "remove", "cleanup"]);
+  assert.equal(panel.c.catalog, undefined);
+  assert.equal(panel.host.hidden, true);
+  assert.equal(panel.libraryScrollPosition, 24);
 });

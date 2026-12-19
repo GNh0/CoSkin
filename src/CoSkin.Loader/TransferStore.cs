@@ -110,9 +110,9 @@ internal sealed class TransferStore : IDisposable
         {
             Expire();
             if (owner is not null && canceledOwners.ContainsKey(owner))
-                throw new InvalidDataException("이 창의 전송 요청은 취소되었습니다.");
+                throw Invalid("이 창의 전송 요청은 취소되었습니다.");
             if (length < 1 || length > ProtocolLimits.TransferBytes || uploads.Count + writing >= MaxTransfers || reserved + length > BudgetBytes || chunkBytes is not (ChunkBytes or LargeChunkBytes))
-                throw new InvalidDataException("전송 크기 또는 동시 전송 제한을 초과했습니다.");
+                throw Invalid("전송 크기 또는 동시 전송 제한을 초과했습니다.");
             var token = Guid.NewGuid().ToString("N");
             var path = Path.Combine(root, token);
             Directory.CreateDirectory(root);
@@ -129,7 +129,7 @@ internal sealed class TransferStore : IDisposable
         {
             var upload = Find(token);
             if (bytes.Length < 1 || bytes.Length > upload.ChunkSize || offset != upload.Stream.Length || offset + bytes.Length > upload.Length)
-                throw new InvalidDataException("전송 조각의 순서 또는 크기가 올바르지 않습니다.");
+                throw Invalid("전송 조각의 순서 또는 크기가 올바르지 않습니다.");
             upload.Stream.Write(bytes);
             upload.Touched = UtcNow;
         }
@@ -144,10 +144,10 @@ internal sealed class TransferStore : IDisposable
             if (upload.Length > maxBytes)
             {
                 Remove(token, upload);
-                throw new InvalidDataException("전송 파일이 이 작업의 크기 제한을 초과했습니다.");
+                throw Invalid("전송 파일이 이 작업의 크기 제한을 초과했습니다.");
             }
             if (upload.Stream.Length != upload.Length)
-                throw new InvalidDataException("전송이 아직 완료되지 않았습니다.");
+                throw Invalid("전송이 아직 완료되지 않았습니다.");
             upload.Stream.Flush();
             upload.Stream.Dispose();
             try
@@ -169,10 +169,10 @@ internal sealed class TransferStore : IDisposable
             if (upload.Length > maxBytes)
             {
                 Remove(token, upload);
-                throw new InvalidDataException("전송 파일이 이 작업의 크기 제한을 초과했습니다.");
+                throw Invalid("전송 파일이 이 작업의 크기 제한을 초과했습니다.");
             }
             if (upload.Stream.Length != upload.Length)
-                throw new InvalidDataException("전송이 아직 완료되지 않았습니다.");
+                throw Invalid("전송이 아직 완료되지 않았습니다.");
             upload.Stream.Flush();
             upload.Stream.Dispose();
             ConsumedStream consumed;
@@ -234,14 +234,14 @@ internal sealed class TransferStore : IDisposable
     {
         owner = NormalizeOwner(owner);
         if (chunkBytes is not (ChunkBytes or LargeChunkBytes))
-            throw new InvalidDataException("전송 크기 또는 동시 전송 제한을 초과했습니다.");
+            throw Invalid("전송 크기 또는 동시 전송 제한을 초과했습니다.");
         lock (sync)
         {
             Expire();
             if (owner is not null && canceledOwners.ContainsKey(owner))
-                throw new InvalidDataException("이 창의 전송 요청은 취소되었습니다.");
+                throw Invalid("이 창의 전송 요청은 취소되었습니다.");
             if (uploads.Count + writing >= MaxTransfers)
-                throw new InvalidDataException("전송 크기 또는 동시 전송 제한을 초과했습니다.");
+                throw Invalid("전송 크기 또는 동시 전송 제한을 초과했습니다.");
             writing++;
         }
         var token = Guid.NewGuid().ToString("N");
@@ -260,9 +260,9 @@ internal sealed class TransferStore : IDisposable
             {
                 Expire();
                 if (owner is not null && canceledOwners.ContainsKey(owner))
-                    throw new InvalidDataException("이 창의 전송 요청은 취소되었습니다.");
+                    throw Invalid("이 창의 전송 요청은 취소되었습니다.");
                 if (length < 1 || length > ProtocolLimits.TransferBytes)
-                    throw new InvalidDataException("전송 크기 또는 동시 전송 제한을 초과했습니다.");
+                    throw Invalid("전송 크기 또는 동시 전송 제한을 초과했습니다.");
                 // Keep exactly the written length reserved; the rest of the write-ahead returns.
                 reserved -= output.Reserved - length;
                 output.Detach();
@@ -306,7 +306,7 @@ internal sealed class TransferStore : IDisposable
                 if (detached) throw new ObjectDisposedException(nameof(BudgetedStream));
                 var target = Math.Min(Math.Max(end, Reserved + WriteAheadBytes), ProtocolLimits.TransferBytes);
                 if (end > ProtocolLimits.TransferBytes || store.reserved + (target - Reserved) > BudgetBytes)
-                    throw new InvalidDataException("전송 크기 또는 동시 전송 제한을 초과했습니다.");
+                    throw Invalid("전송 크기 또는 동시 전송 제한을 초과했습니다.");
                 store.reserved += target - Reserved;
                 Reserved = target;
             }
@@ -358,7 +358,7 @@ internal sealed class TransferStore : IDisposable
     internal string StageStream(Stream source, int chunkBytes = ChunkBytes, string? owner = null, string? expectedHash = null)
     {
         if (!source.CanRead || !source.CanSeek || source.Position != 0)
-            throw new InvalidDataException("자산 전송 스트림 오류");
+            throw Invalid("자산 전송 스트림 오류");
         var token = Begin(source.Length, chunkBytes, owner);
         try
         {
@@ -374,7 +374,7 @@ internal sealed class TransferStore : IDisposable
                 offset += count;
             }
             if (expectedHash is not null && Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant() != expectedHash)
-                throw new InvalidDataException("내부 자산이 손상되었습니다.");
+                throw Invalid("내부 자산이 손상되었습니다.");
             lock (sync) { _ = Find(token); return token; }
         }
         catch { Cancel(token); throw; }
@@ -386,7 +386,7 @@ internal sealed class TransferStore : IDisposable
         {
             var upload = Find(token);
             if (upload.Stream.Length != upload.Length || offset < 0 || offset >= upload.Length)
-                throw new InvalidDataException("다운로드 조각 위치가 올바르지 않습니다.");
+                throw Invalid("다운로드 조각 위치가 올바르지 않습니다.");
             var bytes = new byte[(int)Math.Min(upload.ChunkSize, upload.Length - offset)];
             upload.Stream.Position = offset;
             upload.Stream.ReadExactly(bytes);
@@ -404,12 +404,12 @@ internal sealed class TransferStore : IDisposable
 
     internal int CancelOwner(string owner)
     {
-        owner = NormalizeOwner(owner) ?? throw new InvalidDataException("전송 창의 식별자가 올바르지 않습니다.");
+        owner = NormalizeOwner(owner) ?? throw Invalid("전송 창의 식별자가 올바르지 않습니다.");
         lock (sync)
         {
             Expire();
             if (!canceledOwners.ContainsKey(owner) && canceledOwners.Count >= MaxOwnerTombstones)
-                throw new InvalidDataException("취소된 전송 창의 보관 한도를 초과했습니다.");
+                throw Invalid("취소된 전송 창의 보관 한도를 초과했습니다.");
             // Seal first: late Begin/Stage calls must not recreate a disposed controller's transfers.
             canceledOwners[owner] = UtcNow + TransferLifetime;
             var canceled = uploads.Where(entry => entry.Value.Owner == owner).ToArray();
@@ -436,14 +436,14 @@ internal sealed class TransferStore : IDisposable
     {
         if (owner is null) return null;
         if (owner.Length != 32 || owner.Any(value => value is not (>= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F')))
-            throw new InvalidDataException("전송 창의 식별자가 올바르지 않습니다.");
+            throw Invalid("전송 창의 식별자가 올바르지 않습니다.");
         return owner.ToLowerInvariant();
     }
 
     private Upload Find(string token)
     {
         Expire();
-        return uploads.TryGetValue(token, out var value) ? value : throw new InvalidDataException("전송이 만료되었거나 취소되었습니다.");
+        return uploads.TryGetValue(token, out var value) ? value : throw Invalid("전송이 만료되었거나 취소되었습니다.");
     }
     private void Expire()
     {

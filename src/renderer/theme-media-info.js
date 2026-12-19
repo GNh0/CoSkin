@@ -34,7 +34,7 @@ export function backgroundMediaLabel(info) {
 
 // Only visible badges read container headers. This queue never downloads or decodes a video.
 export class BackgroundInfoCache {
-  /** @param {import("./file-transfer.js").HostRequester} controller */
+  /** @param {import("./file-transfer.js").LibraryRequester} controller */
   constructor(controller) {
     this.controller = controller;
     /** @type {Map<string, BackgroundMediaInfo>} */
@@ -52,7 +52,7 @@ export class BackgroundInfoCache {
    */
   read(id, revision, profile, signal) {
     if (signal.aborted) return Promise.reject(signal.reason);
-    const key = JSON.stringify([id, revision, profile]);
+    const key = JSON.stringify([this.controller.summary?.themes[String(id)]?.key, id, revision, profile]);
     if (this.cache.has(key))
       return Promise.resolve(/** @type {BackgroundMediaInfo} */ (this.cache.get(key)));
     let job = this.pending.get(key);
@@ -110,7 +110,7 @@ export class BackgroundInfoCache {
 }
 /**
  * @param {{
- *   c: import("./file-transfer.js").HostRequester & { backgroundInfo?: { dispose(): void } },
+ *   c: import("./file-transfer.js").LibraryRequester & { backgroundInfo?: { dispose(): void } },
  *   pageResources: (() => void)[],
  * }} panel
  * @param {unknown} id
@@ -133,6 +133,7 @@ export function mediaBadge(panel, id, revision, profile) {
       .read(id, revision, profile, owner.signal)
       .then((info) => {
         if (!owner.signal.aborted && badge.isConnected) {
+          badge.setAttribute("data-kind", info.kind ?? "unknown");
           badge.textContent = backgroundMediaLabel(info);
           badge.hidden = false;
         }

@@ -39,7 +39,7 @@ test("실제 미디어 재생기는 스크롤 정지와 맞춤·크기 변경에
                 path.join(process.cwd(), args.path),
                 "utf8",
               ),
-              loader: args.path.endsWith(".ts") ? "ts" : "js",
+              loader: args.path.endsWith(".ts") ? "ts" : args.path.endsWith(".json") ? "json" : "js",
             }),
           );
         },
@@ -236,4 +236,48 @@ test("fit: tile keeps the same tile size and anchor for a downscaled poster and 
   assert.deepEqual([...sourceSize({}, media)], [3840, 2160]);
   assert.deepEqual([...sourceSize({ videoWidth: 0, videoHeight: 0, width: 0, height: 0 }, media)], [3840, 2160]);
   player.dispose();
+});
+
+test("shared GIF clocks sleep with the last paused viewer and wake at the earliest deadline", async () => {
+  let now = 0, next = 0;
+  const timers = new Map();
+  const { MediaPlayer } = await loadMediaModule({
+    document: { createElement: () => ({ style: {}, remove() {}, getContext: () => ({ drawImage() {}, clearRect() {} }) }) },
+    performance: { now: () => now },
+    setTimeout(fn, ms) { timers.set(next, { fn, ms }); return next++; },
+    clearTimeout: id => timers.delete(id),
+  });
+  const tick = delay => {
+    assert.equal(timers.size, 1);
+    const [{ fn, ms }] = timers.values();
+    assert.equal(ms, delay);
+    timers.clear();
+    now += delay;
+    fn();
+  };
+  const parent = { append() {}, getBoundingClientRect: () => ({ width: 20, height: 20 }) };
+  const gif = delay => ({ width: 20, height: 20, loops: 1, frames: [{ image: {}, delay }, { image: {}, delay }] });
+  const shared = gif(100);
+  const a = new MediaPlayer(shared, parent), b = new MediaPlayer(shared, parent);
+  a.setPlaying(true);
+  b.setPlaying(true);
+  b.pause(true);
+  a.dispose();
+  assert.equal(timers.size, 0);
+  now = 1000;
+  b.pause(false);
+  const fast = new MediaPlayer(gif(20), parent);
+  fast.setPlaying(true);
+  tick(20);
+  assert.equal(fast.index, 1);
+  assert.equal(b.index, 0);
+  tick(20);
+  assert.equal(fast.index, 1);
+  tick(60);
+  assert.equal(b.index, 1);
+  tick(100);
+  assert.equal(timers.size, 0);
+  assert.equal(b.index, 1);
+  b.dispose();
+  fast.dispose();
 });

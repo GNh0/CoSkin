@@ -98,17 +98,13 @@ export class MediaRepository {
    * @returns {Promise<DecodedMedia>}
    */
   async loadMedia(hash) {
-    this.assetQueue ??= new ResourceQueue(2);
     this.assetAbort ??= new AbortController();
     if (this.disposed) throw Error("연결이 종료되었습니다.");
     const signal = this.assetAbort.signal;
     const cached = this.get(hash);
-    if (cached) {
-      this.assetCache.delete(hash);
-      this.assetCache.set(hash, cached);
-      return cached;
-    }
-    if (this.assetPending.has(hash)) return /** @type {Promise<DecodedMedia>} */ (this.assetPending.get(hash));
+    if (cached) return cached;
+    const inFlight = this.assetPending.get(hash);
+    if (inFlight) return inFlight;
     const started = performance.now();
     /** @type {MediaLoadMetric} */
     const metric = {
@@ -116,7 +112,6 @@ export class MediaRepository {
       preview: !!this.isPreview(),
       state: "queued",
     };
-    this.mediaLoadMetrics ??= [];
     this.mediaLoadMetrics.push(metric);
     if (this.mediaLoadMetrics.length > 10) this.mediaLoadMetrics.shift();
     const elapsed = () => Math.round(performance.now() - started);
@@ -132,7 +127,7 @@ export class MediaRepository {
         let poster;
         try {
           throwIfAborted(signal);
-          poster = await readPoster(this, hash, signal);
+          if (this.assetKinds?.get(hash) !== false) poster = await readPoster(this, hash, signal);
           metric.posterMs = elapsed();
           metric.cachedPoster = !!poster;
           if (poster && this.isPreview() && !this.disposed) {
@@ -178,12 +173,13 @@ export class MediaRepository {
             } catch (error) {
               // A window whose bridge could not enable the proxy still has the
               // bounded transfer path; anything else is a real failure.
-              if (!source.proxied || /** @type {any} */ (error)?.name === "AbortError" || this.disposed) throw error;
+              if (signal.aborted || !source.proxied || /** @type {any} */ (error)?.name === "AbortError" || this.disposed) throw error;
               source = null;
               Object.assign(metric, { source: "blob", fallbackReason: "proxy-failure" });
             }
           }
           if (!media) {
+            throwIfAborted(signal);
             const transfer = await this.request("asset-read", { hash, largeChunks: true });
             this.rememberAssetKind(hash, transfer.mime);
             metric.sourceMs ??= elapsed();
@@ -232,13 +228,16 @@ export class MediaRepository {
   releaseUnusedMedia() {
     const active = this.activeMedia();
     const now = Date.now();
-    const candidates = [...this.assetCache.values()].filter((media) => !active.has(media) && media.videoUrl && now - (this.usedAt.get(media) || 0) < 30_000);
-    const warm = candidates.sort((left, right) => /** @type {number} */ (this.usedAt.get(right)) - /** @type {number} */ (this.usedAt.get(left)))[0];
-    const activeBytes = [...active].reduce((sum, media) => sum + this.mediaBytes(media), 0);
+    // Map order is LRU: the last recent video is the only one we keep warm.
+    let warm, unusedBytes = 0, activeBytes = 0;
+    for (const media of active) activeBytes += this.mediaBytes(media);
+    for (const media of this.assetCache.values()) {
+      if (active.has(media)) continue;
+      unusedBytes += this.mediaBytes(media);
+      if (media.videoUrl && now - (this.usedAt.get(media) ?? 0) < 30_000) warm = media;
+    }
     const keepWarm = warm && activeBytes + this.mediaBytes(warm) <= mediaCacheBudget(warm, active) ? warm : null;
-    let unusedBytes = 0;
-    for (const cached of this.assetCache.values())
-      if (!active.has(cached) && cached !== keepWarm) unusedBytes += this.mediaBytes(cached);
+    if (keepWarm) unusedBytes -= this.mediaBytes(keepWarm);
     for (const [hash, media] of this.assetCache) {
       if (unusedBytes <= 8 * 1024 * 1024) break;
       if (active.has(media) || media === keepWarm) continue;

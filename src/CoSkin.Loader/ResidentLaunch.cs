@@ -13,7 +13,7 @@ internal static class ResidentLaunch
         {
             var port = await launch();
             if (port is < 1024 or > 65535)
-                throw new InvalidDataException("실행 연결 포트 범위 오류");
+                throw Invalid("실행 연결 포트 범위 오류");
             return new(port, null);
         }
         catch (Exception error) when (error is not OperationCanceledException)

@@ -1,10 +1,5 @@
 // @ts-check
-import {
-  paletteFromPixels,
-  readableThemeColor,
-  blendColors,
-  contrastRatio,
-} from "../core/theme-colors.js";
+import { paletteFromPixels, readableThemeColor, blendColors, contrastRatio } from "../core/theme-colors.js";
 import { resolve } from "../core/engine.ts";
 /** @typedef {import("../core/contracts.ts").LayerName} LayerName */
 /** @typedef {import("../core/contracts.ts").LayerStyle & { cascade?: boolean }} FinalLayer */
@@ -22,14 +17,9 @@ export function mediaPalette(media) {
   if (!palettes.has(media)) {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 24;
-    const context = /** @type {CanvasRenderingContext2D} */ (
-      canvas.getContext("2d", { willReadFrequently: true })
-    );
+    const context = /** @type {CanvasRenderingContext2D} */ (canvas.getContext("2d", { willReadFrequently: true }));
     context.drawImage(media.frames[0].image, 0, 0, 24, 24);
-    palettes.set(
-      media,
-      paletteFromPixels(context.getImageData(0, 0, 24, 24).data),
-    );
+    palettes.set(media, paletteFromPixels(context.getImageData(0, 0, 24, 24).data));
   }
   return palettes.get(media);
 }
@@ -53,26 +43,18 @@ export function applyThemeTypography(final, profiles, asset, target) {
     style().text = { ...style().text, cascade: true };
     return;
   }
-  if (
-    text === null ||
-    text?.autoColor === false ||
-    !(text?.autoColor === true || profiles.at(-1)?.autoTextColor)
-  )
+  if (text === null || text?.autoColor === false || !(text?.autoColor === true || profiles.at(-1)?.autoTextColor))
     return;
   const wallpaper = [...profiles]
     .reverse()
-    .flatMap((profile) => profile?.rules || [])
+    .flatMap(profile => profile?.rules || [])
     .find(
-      (rule) =>
-        ["app.background", "main.surface"].includes(rule.target) &&
-        rule.states.base?.style?.background?.image,
+      rule => ["app.background", "main.surface"].includes(rule.target) && rule.states.base?.style?.background?.image
     )?.states.base?.style?.background;
-  const themePalette = mediaPalette(
-    wallpaper?.image ? asset(wallpaper.image) || null : null,
-  );
+  const themePalette = mediaPalette(wallpaper?.image ? asset(wallpaper.image) || null : null);
   const own = final.style?.background;
   /** @param {FinalLayer | null | undefined} layer */
-  const mediaBounds = (layer) => {
+  const mediaBounds = layer => {
     const media = layer?.image ? asset(layer.image) || null : null;
     const palette = mediaPalette(media);
     return media?.videoUrl || media?.animated || (media?.frames?.length ?? 0) > 1
@@ -87,15 +69,10 @@ export function applyThemeTypography(final, profiles, asset, target) {
   const paint = (layer, behind) => {
     if (!layer) return behind;
     return [
-      ...new Set(
-        mediaBounds(layer).flatMap((color) =>
-          behind.map((base) => blendColors(color, base, layer.opacity ?? 1)),
-        ),
-      ),
+      ...new Set(mediaBounds(layer).flatMap(color => behind.map(base => blendColors(color, base, layer.opacity ?? 1)))),
     ];
   };
-  let behind =
-    target === "app.background" ? ["#20232c"] : paint(wallpaper, ["#20232c"]);
+  let behind = target === "app.background" ? ["#20232c"] : paint(wallpaper, ["#20232c"]);
   const parents =
     target?.startsWith("sidebar.") && target !== "sidebar.surface"
       ? ["sidebar.surface"]
@@ -106,26 +83,14 @@ export function applyThemeTypography(final, profiles, asset, target) {
           : ["composer.surface", "summary.surface"].includes(target)
             ? ["main.surface"]
             : [];
-  for (const parent of parents)
-    behind = paint(
-      resolve(profiles, parent, null, {}).style?.background,
-      behind,
-    );
+  for (const parent of parents) behind = paint(resolve(profiles, parent, null, {}).style?.background, behind);
   let backgrounds = paint(own, behind);
-  const accent =
-    themePalette?.accent || final.style?.border?.color || "#bda5ec";
+  const accent = themePalette?.accent || final.style?.border?.color || "#bda5ec";
   let color = readableThemeColor(accent, backgrounds);
-  if (
-    own?.color &&
-    !own.image &&
-    backgrounds.some((background) => contrastRatio(color, background) < 4.5)
-  ) {
+  if (own?.color && !own.image && backgrounds.some(background => contrastRatio(color, background) < 4.5)) {
     // A single color cannot cover both light and dark frames without a stable surface.
     let opacity = own.opacity ?? 1;
-    while (
-      opacity < 1 &&
-      backgrounds.some((background) => contrastRatio(color, background) < 4.5)
-    ) {
+    while (opacity < 1 && backgrounds.some(background => contrastRatio(color, background) < 4.5)) {
       opacity = Math.min(1, opacity + 0.025);
       backgrounds = paint({ ...own, opacity }, behind);
       color = readableThemeColor(accent, backgrounds);

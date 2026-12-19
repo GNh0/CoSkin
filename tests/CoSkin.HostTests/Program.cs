@@ -13,6 +13,15 @@ Task Validate(JsonObject _) => Task.CompletedTask; // Contract/decoder behavior 
 Task Decode(byte[] _, string __) => Task.CompletedTask;
 try
 {
+    var startupOptions = new RuntimePreferences(false, true, true, true, scratch, 4, 3, false, false);
+    Check(RuntimePreferences.Parse(startupOptions.Document()) == startupOptions, "모든 실행 설정을 손실 없이 복원");
+    Check(RuntimePreferences.Parse(new() { ["assetStoragePath"] = null }, startupOptions, true) ==
+        startupOptions with { AssetStoragePath = null }, "부분 변경에서 보관 경로만 초기화");
+    Check(RuntimePreferences.Parse(new() { ["launchWithCodex"] = true, ["exitWithCodex"] = false,
+        ["startAtSignIn"] = null }) == new RuntimePreferences(), "이전 실행 설정의 선택 항목 기본값 유지");
+    Reject(() => RuntimePreferences.Parse(new() { ["automaticUpdates"] = "false" }, startupOptions, true), "실행 설정에서 문자열 부울 거절");
+    Reject(() => RuntimePreferences.Parse(new() { ["unknown"] = null }, startupOptions, true), "알 수 없는 실행 설정 거절");
+    Reject(() => RuntimePreferences.Parse(new() { ["startAtSignIn"] = null }, startupOptions, true), "부분 설정에서 빈 부울 거절");
     Check(ExternalImportOptions.ShowLibrary(new JsonObject { ["op"] = "import", ["path"] = "example.coskin" }), "기존 대화형 가져오기는 테마 목록 표시를 보존");
     Check(!ExternalImportOptions.ShowLibrary(new JsonObject { ["op"] = "import", ["path"] = "example.coskin", ["showLibrary"] = false }), "자동 가져오기는 현재 화면을 유지하는 명시적 옵션 지원");
     Reject(() => ExternalImportOptions.ShowLibrary(new JsonObject { ["op"] = "import", ["showLibrary"] = "false" }), "화면 표시 옵션의 문자열 위장 거절");
@@ -22,6 +31,9 @@ try
     Check(ExternalImportOptions.ShowLibrary(new JsonObject { ["op"] = "health", ["previewDiagnostics"] = true }), "미리보기 진단은 화면 이동 없는 상태 읽기에서만 허용");
     Reject(() => ExternalImportOptions.ShowLibrary(new JsonObject { ["op"] = "import", ["previewDiagnostics"] = true }), "진단 옵션으로 테마 가져오기 동작을 변경하지 않음");
     Reject(() => ExternalImportOptions.ShowLibrary(new JsonObject { ["op"] = "health", ["previewDiagnostics"] = "true" }), "미리보기 진단 상태 읽기 형식 경계 유지");
+    Check(ExternalImportOptions.ShowLibrary(new() { ["op"] = "health", ["playbackDiagnostics"] = true }), "재생 상태를 읽을 때만 프레임 통계 허용");
+    Reject(() => ExternalImportOptions.ShowLibrary(new() { ["op"] = "open", ["playbackDiagnostics"] = true }), "열기 요청에서 재생 진단 거절");
+    Reject(() => ExternalImportOptions.ShowLibrary(new() { ["op"] = "health", ["playbackDiagnostics"] = 1 }), "재생 진단 옵션은 참·거짓만 허용");
     WindowCapacityTests.Run(Check);
     RendererRetryPolicyTests.Run(Check);
     UpdateStorageTests.Run(Check, scratch);
@@ -389,6 +401,24 @@ try
         settings.Remove("maxConnectedWindows"); settings.Remove("maxPlayingWindows"); settings["exitWithCodex"] = true;
         await limitsLibrary.Handle(new JsonObject { ["op"] = "runtime-settings-write", ["settings"] = settings }, Validate, Decode);
         Check(limitsLibrary.Preferences.Read() == new RuntimePreferences(ExitWithCodex: true, MaxConnectedWindows: 5, MaxPlayingWindows: 1), "구버전 설정 요청은 저장된 창 한도를 기본값으로 되돌리지 않음");
+        var initial = await limitsLibrary.Handle(new JsonObject { ["op"] = "runtime-settings-read", ["includeStorage"] = false }, Validate, Decode);
+        Check(!initial.AsObject().ContainsKey("assetStorage") && initial["exitWithCodex"]!.GetValue<bool>(), "시작 시 저장 공간 조사 없이 설정만 읽기");
+        Task<JsonNode> Patch(JsonObject changes) => limitsLibrary.Handle(new JsonObject
+        {
+            ["op"] = "runtime-settings-write", ["partial"] = true, ["settings"] = changes
+        }, Validate, Decode);
+        bool? startup = null;
+        limitsLibrary.SetStartup = enabled => startup = enabled;
+        await Patch(new JsonObject { ["startAtSignIn"] = true });
+        Check(startup == true, "로그인 시작 설정을 호스트에 반영");
+        Check(limitsLibrary.Preferences.Read() == new RuntimePreferences(StartAtSignIn: true, ExitWithCodex: true, MaxPlayingWindows: 1), "변경 항목만 병합하고 다른 창이 저장한 설정 보존");
+        var path = Path.Combine(scratch, "window-limits-library", "runtime-preferences.json");
+        var before = File.ReadAllBytes(path);
+        foreach (var invalid in new JsonObject[] { new() { ["startAtSignIn"] = null }, new() { ["unknown"] = true }, new() { ["maxPlayingWindows"] = 6 }, new() { ["automaticUpdates"] = "yes" } })
+        {
+            try { await Patch(invalid); throw new Exception("잘못된 부분 설정 승인"); }
+            catch (InvalidDataException) { Check(File.ReadAllBytes(path).SequenceEqual(before), "잘못된 부분 설정 거절 및 기존 파일 보존 " + invalid.First().Key); }
+        }
     }
     var legacySettingsPath = Path.Combine(scratch, "legacy-window-limits"); Directory.CreateDirectory(legacySettingsPath);
     var legacySettings = "{\"formatVersion\":1,\"launchWithCodex\":true,\"exitWithCodex\":false}";
@@ -683,6 +713,8 @@ try
     var successfulHosts = new FakeUpdateHosts(true);
     Check(await new UpdateSwitch(switchInstaller, successfulHosts).Run(bundle, switchUpdate, 102, CancellationToken.None) == UpdateSwitchResult.Applied && switchInstaller.Current().Executable != switchOriginal.Executable, "새 호스트 명시적 준비 응답 후 전환 확정");
     Reject(() => JsonContract.Read(Encoding.UTF8.GetBytes("{\"id\":1,\"id\":2}")), "중복 JSON 키");
+    Reject(() => JsonContract.Read("""{"items":[{"name":"a","\u006eame":"b"}]}"""u8.ToArray()), "배열 속 이스케이프된 중복 키");
+    Reject(() => JsonContract.Read(Encoding.UTF8.GetBytes(new string('[', 33) + new string(']', 33))), "JSON 깊이 제한");
     foreach (var path in new[] { "assets/../x.png", "assets/con.png", "assets//x.png", "C:/x.png", "assets\\x.png", "assets/a.", "Assets/a.png" })
         Check(!Package.SafePath(path), "경로 거절 " + path);
     var root = Directory.GetCurrentDirectory();
@@ -746,6 +778,22 @@ try
     }
     var document = await store.Handle(new JsonObject { ["op"] = "read", ["id"] = id }, Validate, Decode);
     document["manifest"]!["name"] = "이름 변경";
+    Check(JsonContract.Utf8(document).AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(JsonContract.Serialize(document))), "UTF-8 직접 저장은 기존 JSON 바이트를 보존");
+    {
+        var tooBig = document.DeepClone();
+        tooBig["manifest"]!["description"] = new string('가', 360_000); // Escaped JSON exceeds the 2 MiB reader limit.
+        try
+        {
+            await store.Handle(new JsonObject { ["op"] = "save", ["document"] = tooBig, ["baseRevision"] = 1 }, Validate, Decode);
+            throw new Exception("읽기 제한을 초과한 리비전 저장");
+        }
+        catch (InvalidDataException)
+        {
+            var snapshot = await store.Handle(new JsonObject { ["op"] = "read-snapshot", ["id"] = id }, Validate, Decode);
+            Check(snapshot["revision"]!.GetValue<int>() == 1 && !Directory.EnumerateFiles(store.StorePath, "revision-*-2.json").Any(),
+                "크기 초과 시 기존 리비전을 유지하고 새 파일을 만들지 않음");
+        }
+    }
     await store.Handle(new JsonObject { ["op"] = "save", ["document"] = document.DeepClone(), ["baseRevision"] = 1 }, Validate, Decode);
     var summary = await store.Handle(new JsonObject { ["op"] = "list" }, Validate, Decode);
     Check(summary["bindings"]?["global"]?["revision"]?.GetValue<int>() == 1, "저장은 적용 연결을 바꾸지 않음");
