@@ -77,6 +77,7 @@ import { ResourceQueue } from "./resource-queue.js";
  */
 
 const SCROLL_MAX_WAIT_MS = 1000;
+const recoveryDelays = [250, 500, 1000, 2000, 3000, 3000, 5000, 10000, 15000];
 const extendedRequests = new Set([
   "runtime-settings-write", "asset-storage-pick", "background-export-start",
   "background-export-converter-pick", "theme-export-save", "asset-write",
@@ -256,7 +257,9 @@ export class Controller {
   }
   locatorHealth() {
     if (this.suspended || globalThis.document?.hidden) return null;
-    return this.adapter.locatorHealth?.() ?? null;
+    const report = this.adapter.locatorHealth?.() ?? null;
+    if (report?.summary?.missing?.length) this.watchMissing();
+    return report;
   }
   compatibilityDiagnostics() {
     return {
@@ -545,6 +548,38 @@ export class Controller {
     this.render();
     return this.status();
   }
+  // An inactive tab can go from 0x0 to visible without a DOM mutation. Once
+  // its decoration is gone, its ResizeObserver no longer sees that change.
+  watchMissing() {
+    const locator = this.adapter.locator;
+    if (!locator?.missingCore?.size || this.suspended || this.disposed) {
+      if (this.recoveryTimer != null || this.recoveryAttempt) this.stopRecovery();
+      return;
+    }
+    if (this.recoveryTimer != null) return;
+    /** @type {number} */
+    const attempt = this.recoveryAttempt ?? 0;
+    this.recoveryTimer = setTimeout(() => {
+      this.recoveryTimer = undefined;
+      if (this.disposed || this.suspended || globalThis.document?.hidden) return;
+      this.recoveryAttempt = Math.min(recoveryDelays.length - 1, attempt + 1);
+      if (locator === this.adapter.locator)
+        for (const name of locator.missingCore) {
+          // Preserve the recorded target until a real paint pass confirms it.
+          const record = !!locator.profile.anchors?.[name];
+          if (locator.resolve(name, { record }).status !== "found") continue;
+          this.adapter.paintDiscovery.invalidate();
+          this.schedule();
+          return;
+        }
+      this.watchMissing();
+    }, recoveryDelays[attempt]);
+  }
+  stopRecovery() {
+    if (this.recoveryTimer != null) clearTimeout(this.recoveryTimer);
+    this.recoveryTimer = undefined;
+    this.recoveryAttempt = 0;
+  }
   schedule() {
     if (this.suspended) {
       this.needsRender = true;
@@ -832,8 +867,9 @@ export class Controller {
     const value = !!this.nativeSuspended || document.hidden;
     if (this.suspended === value) return;
     this.suspended = value;
-    if (value) this.stopReplay(false);
     if (value) {
+      this.stopRecovery();
+      this.stopReplay(false);
       for (const d of this.decorations.values()) {
         if (d.closing) {
           d.dispose();
@@ -866,7 +902,12 @@ export class Controller {
   refreshDecorations() {
     if (this.disposed) return false;
     this.decorationRefreshPending = true;
-    if (!this.connectionProtected()) this.render();
+    // Acknowledge the tray request before rebuilding the page. The next
+    // normal frame drains one refresh, even if the user clicked several times.
+    if (!this.connectionProtected()) {
+      if (this.scrolling) this.scrollRenderPending = true;
+      else this.schedule();
+    }
     return true;
   }
   beginExternalUpdate(allowUpdateRequest = false) {
@@ -1067,7 +1108,10 @@ export class Controller {
       );
     const greetingMs = Math.round(performance.now() - greetingStarted);
     const backgroundStarted = performance.now();
-    if (!partial) this.backgroundView?.refresh();
+    if (!partial) {
+      this.backgroundView?.refresh();
+      this.watchMissing();
+    }
     this.renderTimings ??= [];
     this.renderTimings.push({
       startedAt: Date.now(),
@@ -1219,6 +1263,7 @@ export class Controller {
     this.disposed = true;
     this.request("transfer-cancel-owner").catch(() => {});
     clearInterval(this.timer);
+    this.stopRecovery();
     clearTimeout(this.scrollTimer);
     if (this.affectedFrame) cancelAnimationFrame(this.affectedFrame);
     this.viewportObserver?.disconnect();

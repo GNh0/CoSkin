@@ -235,6 +235,26 @@ test("fallbacks never run while the primary vocabulary is still in the page", ()
   assert.deepEqual(adapter.locatorHealth().summary.missing, ["sidebar.surface"]);
 });
 
+test("a changed main marker still resolves through a workspace chat, never a dialog or an unrelated main", () => {
+  const document = load();
+  const main = byFixtureId(document, "main");
+  for (const name of ["data-app-shell-main-surface", "data-app-shell-focus-area"]) stripAttribute(document, name);
+  const workspace = byFixtureId(document, "workspace");
+  const decoy = new FakeElement(document, "main", { $rect: [0, 0, 800, 600] });
+  workspace.append(decoy);
+  const dialog = new FakeElement(document, "div", { role: "dialog" });
+  dialog.append(main.cloneNode(true));
+  workspace.append(dialog);
+  const adapter = new CodexAdapter(document, "26.1218.51550");
+  const result = adapter.locator.resolve("main.surface");
+  assert.equal(result.elements.length, 1);
+  assert.equal(result.elements[0] === main, true);
+  assert.equal(result.strategy, "structure");
+  assert.equal(result.fallback, true);
+  main.rect = [0, 0, 0, 0];
+  assert.equal(adapter.locator.resolve("main.surface").status, "missing");
+});
+
 test("main surface falls back to the ARIA landmark, then to a hash-tolerant class prefix", () => {
   const document = load();
   for (const name of [
@@ -421,6 +441,70 @@ const compiled = await build({
 const { Controller } = await import(
   "data:text/javascript;base64," + Buffer.from(compiled.outputFiles[0].text).toString("base64")
 );
+
+test("after a zero-sized main returns without a mutation only the missing hook is retried", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const document = load();
+  const main = byFixtureId(document, "main");
+  const bounds = main.rect;
+  const controller = Object.create(Controller.prototype);
+  const adapter = controller.adapter = new CodexAdapter(document, "26.1218.51550");
+  discover(adapter);
+  let renders = 0;
+  controller.schedule = () => { renders++; discover(adapter); controller.watchMissing(); };
+  const resolve = t.mock.method(adapter.locator, "resolve");
+  controller.watchMissing();
+  t.mock.timers.tick(60000);
+  assert.equal(resolve.mock.callCount(), 0);
+  main.rect = [0, 0, 0, 0];
+  discover(adapter);
+  assert.deepEqual(adapter.locatorHealth().summary.missing, ["main.surface"]);
+  resolve.mock.resetCalls();
+  controller.watchMissing();
+  controller.watchMissing();
+  t.mock.timers.tick(250);
+  assert.deepEqual(resolve.mock.calls.map(c => c.arguments[0]), ["main.surface"]);
+  assert.equal(renders, 0);
+  main.rect = bounds;
+  t.mock.timers.tick(499);
+  assert.equal(renders, 0);
+  t.mock.timers.tick(1);
+  assert.equal(renders, 1);
+  assert.deepEqual(adapter.locatorHealth().summary.missing, []);
+  resolve.mock.resetCalls();
+  t.mock.timers.tick(60000);
+  assert.equal(resolve.mock.callCount(), 0);
+  main.rect = [0, 0, 0, 0];
+  discover(adapter);
+  controller.watchMissing();
+  controller.suspended = true;
+  main.rect = bounds;
+  t.mock.timers.tick(10000);
+  assert.equal(renders, 1);
+  controller.suspended = false;
+  controller.watchMissing();
+  controller.disposed = true;
+  t.mock.timers.tick(10000);
+  assert.equal(renders, 1);
+});
+
+test("the 8.2 second main transition recovers before confirmation, with no polling of healthy hooks", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const document = load();
+  const main = byFixtureId(document, "main"), bounds = main.rect;
+  const controller = Object.create(Controller.prototype);
+  const adapter = controller.adapter = new CodexAdapter(document, "26.1218.51550");
+  main.rect = [0, 0, 0, 0];
+  discover(adapter);
+  controller.schedule = () => { discover(adapter); controller.watchMissing(); };
+  controller.watchMissing();
+  for (const ms of [250, 500, 1000, 2000, 3000, 1461]) t.mock.timers.tick(ms);
+  assert.deepEqual(adapter.locatorHealth().summary.missing, ["main.surface"]);
+  main.rect = bounds;
+  t.mock.timers.tick(1539);
+  assert.equal(adapter.locatorHealth().summary.coreFound, 6);
+  assert.equal(controller.recoveryTimer, undefined);
+});
 
 test("the controller exposes the locator health report in compatibility diagnostics", () => {
   const document = load();

@@ -52,7 +52,7 @@ internal sealed class WindowSession
     private (bool Protected, TimeSpan At)? protection;
     private Task<Exception?>? running;
     private Task? maintenance;
-    private TimeSpan nextHealth = TimeSpan.MinValue;
+    private readonly LocatorHealthCheck healthCheck = new();
     private long runningGeneration;
     internal bool IsBusy => running is { IsCompleted: false } || maintenance is { IsCompleted: false };
     internal bool Available(TimeSpan now) => RetryAfter is not TimeSpan retry || retry <= now;
@@ -220,15 +220,14 @@ internal sealed class WindowSession
         return due < settled ? settled : due;
     }
 
-    // Locator health changes only with the page, so it is read a while after the
-    // renderer's first render and then once a minute. It never fails the sync.
     private async Task ReadLocatorHealth(Cdp cdp)
     {
-        var now = MonotonicClock.Now;
-        if (now < nextHealth) return;
-        nextHealth = now + TimeSpan.FromMinutes(1);
-        try { host.Health.Update(Id, LocatorHealthStatus.Parse(await cdp.Call(RendererMethod.LocatorHealth, TimeSpan.FromSeconds(2)))); }
+        if (MonotonicClock.Now < healthCheck.Next) return;
+        LocatorHealthStatus? status = null;
+        try { status = LocatorHealthStatus.Parse(await cdp.Call(RendererMethod.LocatorHealth, TimeSpan.FromSeconds(2))); }
         catch (Exception error) when (error is not OperationCanceledException) { DiagnosticLog.Record("locator-health-read", error, reason: "id=" + Id); }
+        if (Connection == cdp && !cdp.IsClosed)
+            host.Health.Update(Id, healthCheck.Observe(status, MonotonicClock.Now));
     }
 
     // The isolated renderer cannot call Electron's webview methods; a page-world
@@ -402,7 +401,7 @@ internal sealed class WindowSession
             var effects = WindowEffects.Plan(resync, previousPlaying, playing, LastVisible, nativeVisible);
             if (!effects.IsEmpty) await cdp.Run(effects.Script(), effects.Timeout);
             if (nativeVisible && LastVisible != true)
-                nextHealth = AfterRestore(nextHealth, MonotonicClock.Now);
+                healthCheck.Reset(AfterRestore(healthCheck.Next, MonotonicClock.Now));
             LastVisible = nativeVisible;
             host.Playback.Set(Id, playing);
             // Minimized windows have no reliable surface geometry. Leave the
@@ -576,7 +575,7 @@ internal sealed class WindowSession
         await cdp.Run(new RendererScript().Guard(document).Call(RendererMethod.Heartbeat), TimeSpan.FromSeconds(2));
         ReadyDocument = document;
         Stage = WindowInitStage.FeaturesReady;
-        nextHealth = MonotonicClock.Now + TimeSpan.FromSeconds(15);
+        healthCheck.Reset(MonotonicClock.Now + TimeSpan.FromSeconds(15));
         DiagnosticLog.Record("renderer-ready", reason: "id=" + Id + ";page=" + (CodexPageContract.IsDetached(PageUrl) ? "detached" : "main") +
             ";isolation=" + cdp.Isolation + (newlyConnected ? ";new" : ""));
         return new(true, initialized);

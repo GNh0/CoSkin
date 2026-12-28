@@ -371,6 +371,8 @@ export class Locator {
     this.now = options.now || (() => Date.now());
     /** @type {Map<string, ResolutionRecord>} */
     this.records = new Map();
+    /** @type {Set<string>} */
+    this.missingCore = new Set();
     /** @type {Map<string, Element[]> | null} */
     this.queryCache = null;
     /** @type {Map<string, TargetSpec | null>} */
@@ -764,6 +766,10 @@ export class Locator {
    */
   record(result, options) {
     if (options.record === false || options.primaryOnly) return result;
+    if (result.expect === "core") {
+      if (result.status === "missing" || result.status === "ambiguous") this.missingCore.add(result.name);
+      else this.missingCore.delete(result.name);
+    }
     this.records.set(result.name, {
       kind: result.kind,
       expect: result.expect,

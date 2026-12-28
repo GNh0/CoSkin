@@ -30,6 +30,44 @@ internal sealed record LocatorHealthStatus(string AppVersion, string Profile, in
     internal int Lost => Missing.Union(Ambiguous, StringComparer.Ordinal).Count();
 }
 
+// A tab switch can hide a core surface for several seconds. Require the
+// same loss across samples, then keep checking until the tray can clear it.
+internal sealed class LocatorHealthCheck
+{
+    private string? loss;
+    private TimeSpan since;
+    internal TimeSpan Next { get; private set; } = TimeSpan.MinValue;
+
+    internal void Reset(TimeSpan next)
+    {
+        loss = null;
+        Next = next;
+    }
+
+    internal LocatorHealthStatus? Observe(LocatorHealthStatus? status, TimeSpan now)
+    {
+        if (status is null)
+        {
+            Reset(now + TimeSpan.FromSeconds(loss is null ? 60 : 5));
+            return null;
+        }
+        if (!status.Degraded)
+        {
+            Reset(now + TimeSpan.FromMinutes(1));
+            return status;
+        }
+        var key = string.Join(";", status.Profile, string.Join(",", status.Missing), string.Join(",", status.Ambiguous));
+        if (loss != key)
+        {
+            loss = key;
+            since = now;
+        }
+        var confirmed = now - since >= TimeSpan.FromSeconds(10);
+        Next = now + TimeSpan.FromSeconds(confirmed ? 5 : 2);
+        return confirmed ? status : null;
+    }
+}
+
 /// <summary>
 /// Collects locator health per window, records a diagnostic line when a window's
 /// result changes, and produces the tray tooltip that names missing targets.
@@ -66,7 +104,29 @@ internal sealed class LocatorHealthBoard
         var lost = status.Lost;
         var total = Math.Max(status.Core, lost);
         var app = "Codex " + (status.AppVersion.Length > 0 ? status.AppVersion : "?");
-        var text = locale.Split('-', '_')[0].ToLowerInvariant() switch
+        var language = locale.Split('-', '_')[0].ToLowerInvariant();
+        if (lost == 1)
+        {
+            var (ko, ja, zh, en) = (status.Missing.FirstOrDefault() ?? status.Ambiguous.FirstOrDefault()) switch
+            {
+                "main.surface" => ("대화 영역", "会話エリア", "对话区", "chat area"),
+                "app.background" => ("앱 배경", "アプリの背景", "应用背景", "app background"),
+                "workspace.row" => ("작업 영역", "ワークスペース", "工作区", "workspace"),
+                "sidebar.surface" => ("사이드바", "サイドバー", "侧边栏", "sidebar"),
+                "sidebar.nav" => ("사이드바 메뉴", "サイドバーメニュー", "侧边栏菜单", "sidebar menu"),
+                "sidebar.entry-anchor" => ("테마 버튼 위치", "テーマボタンの位置", "主题按钮位置", "theme button location"),
+                _ => default
+            };
+            if (ko is not null)
+                return $"CoSkin · {app} · " + (language switch
+                {
+                    "ko" => $"{ko} 다시 찾는 중",
+                    "ja" => $"{ja}を再検出中",
+                    "zh" => $"正在重新查找{zh}",
+                    _ => $"Looking for the {en}"
+                });
+        }
+        var text = language switch
         {
             "ko" => $"CoSkin · {app}: {total}개 중 {lost}개 대상 못 찾음",
             "ja" => $"CoSkin · {app}: {total}個中{lost}個の対象が見つかりません",

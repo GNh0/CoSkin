@@ -263,6 +263,20 @@ function refreshFixture() {
   controller.releaseUnusedMedia = () => {};
   return { controller, counts };
 }
+test("tray refresh acknowledges before repaint and coalesces repeated requests", (t) => {
+  const { controller, counts } = refreshFixture();
+  const frames = [];
+  const previous = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = callback => frames.push(callback);
+  t.after(() => { if (previous) globalThis.requestAnimationFrame = previous; else delete globalThis.requestAnimationFrame; });
+  assert.equal(controller.refreshDecorations(), true);
+  assert.equal(controller.refreshDecorations(), true);
+  assert.deepEqual(counts, { disposed: 0, discovered: 0 });
+  assert.equal(frames.length, 1);
+  frames[0]();
+  assert.deepEqual(counts, { disposed: 1, discovered: 1 });
+});
+
 test("refresh while suspended or scrolling queues once and preserves decorations until safe", () => {
   const { controller, counts } = refreshFixture();
   controller.suspended = true;
