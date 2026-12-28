@@ -1,4 +1,4 @@
-CoSkin Next 0.2.0-alpha.5  ·  Windows x64
+CoSkin Next 0.2.0-alpha.6  ·  Windows x64
 
 테마 불러오기
 

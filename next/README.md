@@ -1,10 +1,10 @@
 # CoSkin Next
 
-한 번 고른 색과 배경으로 여섯 앱의 테마 파일을 만듭니다. **0.2.0-alpha.5**는 Windows x64용 독립 실행형 시험판입니다. 기존에 설치한 CoSkin이나 자동 업데이트 설정을 변경하지 않습니다. Codex 배경 적용, 채팅·폴더별 설정, 보관함 편집과 효과는 [CoSkin 0.1.28](https://github.com/GNh0/CoSkin/releases/tag/v0.1.28)에서 계속 사용할 수 있습니다.
+한 번 고른 색과 배경으로 여섯 앱의 테마 파일을 만듭니다. **0.2.0-alpha.6**는 Windows x64용 독립 실행형 시험판입니다. 기존에 설치한 CoSkin이나 자동 업데이트 설정을 변경하지 않습니다. Codex 배경 적용, 채팅·폴더별 설정, 보관함 편집과 효과는 [CoSkin 0.1.28](https://github.com/GNh0/CoSkin/releases/tag/v0.1.28)에서 계속 사용할 수 있습니다.
 
 ## 시작하기
 
-1. [시험판 ZIP](https://github.com/GNh0/CoSkin/releases/tag/v0.2.0-alpha.5)을 풀고 `CoSkin.exe`를 엽니다. 설치와 관리자 권한은 필요 없습니다.
+1. [시험판 ZIP](https://github.com/GNh0/CoSkin/releases/tag/v0.2.0-alpha.6)을 풀고 `CoSkin.exe`를 엽니다. 설치와 관리자 권한은 필요 없습니다.
 2. **파일 선택**에서 .coskin, PNG, JPG, WebP, GIF, MP4 또는 WebM을 엽니다. 기존 보관함에서 사용 중인 전체 테마가 있으면 처음 실행할 때 자동으로 불러옵니다. **현재 테마 열기**로 다시 불러올 수 있습니다.
 3. 바탕색과 강조색을 고릅니다. 대비가 낮으면 읽기 쉬운 색으로 조정합니다. 초록색 점은 실행 중인 앱입니다. 감지된 앱이 처음에 선택되며 다른 앱도 자유롭게 선택할 수 있습니다.
 4. 영상은 **미리보기 재생**으로 소리 없이 최대 30초까지 미리 봅니다. Esc 또는 **미리보기 중지**로 멈출 수 있습니다. Codex를 선택하면 아래 체크 상자에서 원본을 포함할지 정할 수 있습니다. 미리보기만으로는 영상이 저장되지 않습니다.
@@ -24,7 +24,7 @@ Tab과 Shift+Tab으로 이동하고 Enter 또는 Space로 선택합니다. 한�
 | Paseo 0.23.0 | [색상 플러그인](https://paseo.sh/docs/reference/plugins) | 임시 프로필에서 플러그인 등록·선택 후 화면 색 변경 확인 |
 | Antigravity 2.43.1 | [홈·대화 배경과 색상](https://antigravity.google/docs/themes/?tab=2-0) | 공식 CLI에서 테마 인식 확인. 앱 가져오기 화면 미확인 |
 
-T3 Code와 Paseo의 화면은 alpha.1에서 확인했습니다. 각 앱의 내보내기 형식은 그때와 같습니다. Orca에서는 이번 버전의 추가 버튼으로 임시 등록한 파일도 대조했습니다. Claude Code는 사진을 단순화한 벡터 배경을 사용합니다. 원본의 세부 묘사나 색이 달라질 수 있습니다. 이미지가 없으면 그라데이션을 만듭니다.
+T3 Code와 Paseo의 화면은 alpha.1에서 확인했습니다. 각 앱의 내보내기 형식은 그때와 같습니다. Orca에서는 alpha.5의 추가 버튼으로 임시 등록한 파일도 대조했습니다. Claude Code는 사진을 단순화한 벡터 배경을 사용합니다. 원본의 세부 묘사나 색이 달라질 수 있습니다. 이미지가 없으면 그라데이션을 만듭니다.
 
 ## 내 PC에 추가하기
 
@@ -47,6 +47,8 @@ T3 Code와 Paseo의 화면은 alpha.1에서 확인했습니다. 각 앱의 내�
 
 로컬 파일과 패키지, 기존 보관함에서 기본 배경 영상을 재생합니다. 미리보기는 Windows의 디코더와 임시 공간을 사용합니다. 코덱과 Media Foundation이 없거나 해상도 또는 형식이 지원되지 않으면 미리보기가 제한됩니다. Codex에서 지원되는지는 정식판의 가져오기 검사로 확인하세요.
 
+H.264 미리보기에서는 Windows 디코더가 지원할 때 작업 스레드를 4개로 설정합니다. 초당 처리할 픽셀이 4K UHD 30fps 이하인 경우에만 저지연 처리를 요청합니다. 더 높은 해상도·재생 속도이거나 속도를 확인할 수 없는 경우 디코더의 기본 대기 방식을 유지합니다. 다른 코덱은 기존 디코더 설정을 사용합니다.
+
 최대 30초, 긴 변 640픽셀, 초당 최대 약 20프레임으로 표시합니다. 색상과 밝기는 실제 앱과 다를 수 있습니다. 원본 파일은 다시 인코딩하지 않습니다. 창을 최소화하거나 다른 파일을 고르면 재생이 중지됩니다.
 
 ## 빌드와 검증
@@ -61,7 +63,7 @@ node tools/smoke.mjs target/release/coskin.exe
 python tools/package.py ../dist/next-build
 ```
 
-움직이는 테스트 영상의 경로를 `COSKIN_MOVIE` 환경 변수로 지정하고 `cargo test --release --locked real_decoder -- --ignored --nocapture`로 Windows 디코더까지 검사할 수 있습니다.
+움직이는 테스트 영상의 경로를 `COSKIN_MOVIE` 환경 변수로 지정하고 `cargo test --release --locked real_decoder -- --ignored --nocapture`로 Windows 디코더까지 검사할 수 있습니다. 동작이 계속되는 시험 파일이면 `COSKIN_MIN_FRAMES`에 표시할 최소 프레임 수를 지정해 끊김도 검사할 수 있습니다. 미리보기는 초당 최대 20장으로 제한됩니다.
 
 Claude Code가 설치되어 있으면 통합 테스트에 `--claude`를 추가해 임시 폴더에서 공식 테스트를 실행합니다.
 

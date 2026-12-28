@@ -241,15 +241,54 @@ fn open(stream: &IMFByteStream, ext: &str) -> windows::core::Result<IMFSourceRea
         reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
         reader.SetStreamSelection(VIDEO, true)?;
         let native = reader.GetNativeMediaType(VIDEO, 0)?;
-        dimensions(&native).map_err(|_| {
+        let size = dimensions(&native).map_err(|_| {
             windows::core::Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG)
         })?;
         let video = MFCreateMediaType()?;
         video.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         video.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
         reader.SetCurrentMediaType(VIDEO, None, &video)?;
+        // Optimize the H.264 preview only. Other codecs keep their defaults.
+        if native.GetGUID(&MF_MT_SUBTYPE).ok() == Some(MFVideoFormat_H264) {
+            let rate = native.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or_default();
+            let _ = tune_preview(&reader, short_queue(size, rate));
+        }
         Ok(reader)
     }
+}
+
+// Preserve pipeline parallelism beyond the pixel rate of UHD at 30 fps.
+// Both frame dimensions have already passed dimensions(). Rates are ratios.
+fn short_queue((w, h): (usize, usize), rate: u64) -> bool {
+    let (num, den) = (rate >> 32, rate & 0xffff_ffff);
+    num != 0 && den != 0 && (w * h) as u64 * num <= 3840 * 2160 * 30 * den
+}
+
+// A wide automatic worker pool retains many full-resolution pictures.
+// Change only the decoder, before reading the first sample. Older readers
+// and transforms may support only some of these optional settings.
+fn tune_preview(reader: &IMFSourceReader, short: bool) -> windows::core::Result<()> {
+    let mut transform = None;
+    let mut category = windows::core::GUID::zeroed();
+    unsafe {
+        reader.cast::<IMFSourceReaderEx>()?.GetTransformForStream(
+            VIDEO,
+            0,
+            Some(&mut category),
+            &mut transform,
+        )?;
+        if let Some(decoder) = transform
+            && category == MFT_CATEGORY_VIDEO_DECODER
+        {
+            let attrs = decoder.GetAttributes()?;
+            // Two workers lose preview frames on high-rate UHD recordings.
+            attrs.SetUINT32(&CODECAPI_AVDecNumWorkerThreads, 4)?;
+            if short {
+                attrs.SetUINT32(&MF_LOW_LATENCY, 1)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Default, Clone, Copy)]
@@ -419,6 +458,17 @@ mod tests {
         assert_eq!(img.data(), cropped.data());
     }
     #[test]
+    fn high_rate_or_unknown_streams_keep_decoder_parallelism() {
+        let uhd = (3840, 2160);
+        assert!(short_queue(uhd, 30_000u64 << 32 | 1001));
+        assert!(short_queue(uhd, 30u64 << 32 | 1));
+        assert!(!short_queue(uhd, 60_000u64 << 32 | 1001));
+        assert!(short_queue((1080, 1920), 60u64 << 32 | 1));
+        for invalid in [0, 1, 30u64 << 32] {
+            assert!(!short_queue(uhd, invalid))
+        }
+    }
+    #[test]
     #[ignore = "requires a local motion fixture and the corresponding Windows codec"]
     fn real_decoder() {
         let path = std::env::var_os("COSKIN_MOVIE").unwrap();
@@ -450,5 +500,8 @@ mod tests {
             start.elapsed()
         );
         assert!(changed >= 2);
+        if let Some(count) = std::env::var_os("COSKIN_MIN_FRAMES") {
+            assert!(frames.len() >= count.to_str().unwrap().parse::<usize>().unwrap())
+        }
     }
 }
