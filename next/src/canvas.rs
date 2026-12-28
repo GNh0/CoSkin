@@ -147,6 +147,10 @@ impl Canvas {
         );
     }
     pub fn text(&mut self, area: Box2, s: &str, color: u32, size: i32, bold: bool, align: u32) {
+        // DrawTextW can still read the first WCHAR when cchText is zero.
+        if s.is_empty() || area[2] <= 0. || area[3] <= 0. {
+            return;
+        }
         self.labels.push(Label {
             area,
             s: s.into(),
@@ -234,11 +238,11 @@ impl Canvas {
                         SelectObject(dc, font)
                     };
                     SetTextColor(dc, bgr(l.color));
-                    let wide: Vec<u16> = l.s.encode_utf16().collect();
+                    let wide: Vec<u16> = l.s.encode_utf16().chain(Some(0)).collect();
                     DrawTextW(
                         dc,
                         wide.as_ptr(),
-                        wide.len() as i32,
+                        (wide.len() - 1) as i32,
                         &mut rect,
                         l.align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
                     );
@@ -262,5 +266,19 @@ impl Canvas {
             }
             ReleaseDC(hwnd, target);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn omitted_status_labels_never_reach_draw_text() {
+        let mut canvas = Canvas::create(96, 40, 1.).unwrap();
+        for (status, width) in [("", 80.), ("실행 중", 0.), ("추가됨", 72.)] {
+            canvas.text([2., 2., width, 28.], status, 0, 13, false, DT_LEFT);
+        }
+        assert_eq!(canvas.labels.len(), 1);
+        assert_eq!(canvas.labels[0].s, "추가됨");
     }
 }

@@ -2,7 +2,7 @@
 //! the UI thread. Save jobs finish before the process exits.
 use crate::{
     canvas::{self, Box2},
-    export, motion, target,
+    export, motion, register, target,
     theme::{self, Result, Theme},
 };
 use std::{path::PathBuf, sync::Arc, thread};
@@ -29,9 +29,15 @@ pub enum Action {
     Keep,
     Show,
     Save,
+    Setup,
+    Back,
+    Destination(usize),
+    Switch,
+    Add,
 }
 
 enum Msg {
+    Added(usize, Result<()>),
     Preview(motion::Ticket, Option<Result<()>>),
     Ready(Box<Result<(Theme, Option<tiny_skia::Pixmap>)>>),
     Saved(Result<PathBuf>),
@@ -53,6 +59,8 @@ pub struct Studio {
     pub notice: String,
     pub error: bool,
     pub folder: Option<PathBuf>,
+    pub setup: Option<usize>,
+    pub registered: u8,
     pub hover: Option<Action>,
     pub focus: Option<Action>,
     pub controls: Vec<(Action, Box2)>,
@@ -129,6 +137,8 @@ pub fn open() -> Result<()> {
         notice: String::new(),
         error: false,
         folder: None,
+        setup: None,
+        registered: 0,
         hover: None,
         focus: None,
         pointer: None,
@@ -156,6 +166,13 @@ pub fn open() -> Result<()> {
             Event::RedrawRequested(_) => crate::layout::draw(&mut app),
             Event::UserEvent(Msg::Preview(ticket, result)) => app.playback(ticket, result),
             Event::UserEvent(Msg::Ready(data)) => app.ready(*data),
+            Event::UserEvent(Msg::Added(index, result)) => {
+                if matches!(app.phase, Phase::Closing) && result.is_ok() {
+                    *flow = ControlFlow::Exit
+                }
+                app.phase = Phase::Idle;
+                app.added(index, result)
+            }
             Event::UserEvent(Msg::Saved(result)) => {
                 if matches!(app.phase, Phase::Closing) && result.is_ok() {
                     *flow = ControlFlow::Exit
@@ -292,6 +309,7 @@ impl Studio {
                     }
                     KeyCode::Space | KeyCode::Enter if !event.repeat => self.act(self.focus),
                     KeyCode::Escape if self.player.is_some() => self.stop(),
+                    KeyCode::Escape if self.setup.is_some() => self.act(Some(Action::Back)),
                     KeyCode::Escape => self.focus = None,
                     _ => return,
                 }
@@ -358,6 +376,8 @@ impl Studio {
         self.redraw()
     }
     fn reset(&mut self) {
+        self.setup = None;
+        self.registered = 0;
         self.folder = None;
         self.error = false;
         if self.mask & 1 == 0
@@ -413,6 +433,28 @@ impl Studio {
             self.stop();
         }
         match key {
+            Setup => {
+                self.stop();
+                self.choose(self.mask.trailing_zeros() as usize)
+            }
+            Back => {
+                self.controls.clear();
+                self.pressed = None;
+                self.setup = None;
+                self.focus = None;
+                self.error = false;
+                self.notice = "저장 완료".into()
+            }
+            Destination(index) => self.choose(index),
+            Add => self.add(),
+            Switch => {
+                if let Some(index) = self.setup
+                    && !target::switch_to(index)
+                {
+                    self.running = running();
+                    self.notice = "앱 창을 직접 열어 주세요.".into()
+                }
+            }
             Preview => {
                 if self.player.is_some() {
                     self.stop()
@@ -505,8 +547,8 @@ impl Studio {
         self.reset();
         match result {
             Ok(dir) => {
-                self.notice = "저장 완료".into();
-                self.folder = Some(dir)
+                self.folder = Some(dir);
+                self.choose(self.mask.trailing_zeros() as usize);
             }
             Err(reason) => {
                 self.error = true;
@@ -532,6 +574,76 @@ impl Studio {
         }
         self.redraw()
     }
+    fn choose(&mut self, index: usize) {
+        if index >= 6 || self.mask & (1 << index) == 0 || self.folder.is_none() {
+            return;
+        }
+        self.pressed = None;
+        self.controls.clear();
+        self.setup = Some(index);
+        self.error = false;
+        self.notice = if self.registered & (1 << index) != 0 {
+            "추가됨 · 앱에서 적용"
+        } else {
+            "저장 완료"
+        }
+        .into();
+        self.focus = Some(Action::Destination(index));
+    }
+    fn add(&mut self) {
+        let (Some(index), Some(dir)) = (self.setup, &self.folder) else {
+            return;
+        };
+        if self.mask & (1 << index) == 0 || self.registered & (1 << index) != 0 {
+            return;
+        }
+        if matches!(index, 0 | 4) {
+            let text = if index == 0 {
+                std::ffi::OsString::from(export::codex_colors(&self.active))
+            } else {
+                dir.join("Paseo").into_os_string()
+            };
+            let result = register::copy(self.window.hwnd() as _, &text);
+            self.added(index, result);
+        } else {
+            self.phase = Phase::Saving;
+            self.focus = None;
+            self.notice = "테마 추가 중".into();
+            self.error = false;
+            let theme = self.active.clone();
+            let done = self.proxy.clone();
+            thread::spawn(move || {
+                let result = register::add(&theme, index);
+                let _ = done.send_event(Msg::Added(index, result));
+            });
+        }
+    }
+    fn added(&mut self, index: usize, result: Result<()>) {
+        self.error = result.is_err();
+        self.pressed = None;
+        self.controls.clear();
+        self.notice = match result {
+            Ok(()) if index == 0 => "색상 복사 완료",
+            Ok(()) if index == 4 => "경로 복사 완료",
+            Ok(()) => {
+                self.registered |= 1 << index;
+                "추가됨 · 앱에서 적용"
+            }
+            Err("conflict") => "같은 이름의 파일이나 연결된 폴더가 있어 그대로 두었습니다.",
+            Err("partial") => "coskin.png만 남았습니다. 테마 폴더를 확인하세요.",
+            Err("pending") => {
+                "Orca에서 등록을 확인하세요. 원본은 홈의 .coskin- 폴더에 남겨뒀습니다."
+            }
+            Err("profile") => "별도 프로필을 사용 중입니다. 저장 폴더에서 직접 추가하세요.",
+            Err("missing") => "기본 설정 폴더가 없습니다. 앱을 한 번 열고 다시 시도하세요.",
+            Err("clipboard") => "클립보드를 사용할 수 없습니다.",
+            Err("timeout" | "verify") => "앱에서 등록 여부를 확인하세요.",
+            Err("orca") => "Orca 실행 상태와 플러그인을 확인하세요.",
+            Err(_) => "저장 위치와 쓰기 권한을 확인하세요.",
+        }
+        .into();
+        self.redraw()
+    }
 }
 
 fn export_notice(mask: u8, keep: bool, origin: &str) -> &'static str {
@@ -549,7 +661,7 @@ fn export_notice(mask: u8, keep: bool, origin: &str) -> &'static str {
         (_, false, "poster") if poster || mask & 1 != 0 => "영상 대신 포스터 이미지를 저장합니다.",
         (_, false, "missing" | "poster") => "선택한 앱에는 색상만 내보냅니다.",
         (_, true, _) => "Codex 파일에는 모든 프로필과 원본 미디어도 포함됩니다.",
-        _ => "저장한 파일을 각 앱에서 불러오세요.",
+        _ => "내보낸 뒤 앱별로 테마를 추가할 수 있습니다.",
     }
 }
 #[cfg(test)]

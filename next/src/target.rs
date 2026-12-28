@@ -137,6 +137,28 @@ pub fn foreground() -> Option<Target> {
     Target::lookup(unsafe { GetForegroundWindow() })
 }
 
+// Called only by the explicit switch button. Never launch an executable
+// inferred from its name, send keys, or reuse a stale window handle.
+pub fn switch_to(app: usize) -> bool {
+    for t in scan().into_iter().filter(|t| t.app == app) {
+        if Target::lookup(t.hwnd) != Some(t) {
+            continue;
+        }
+        unsafe {
+            if IsWindowEnabled(t.hwnd) == 0 {
+                continue;
+            }
+            if IsIconic(t.hwnd) != 0 {
+                ShowWindowAsync(t.hwnd, SW_RESTORE);
+            } else if t.geometry().is_none() {
+                continue;
+            }
+            return SetForegroundWindow(t.hwnd) != 0;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

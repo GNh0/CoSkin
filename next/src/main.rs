@@ -5,6 +5,7 @@ mod export;
 mod layout;
 mod motion;
 mod package;
+mod register;
 mod studio;
 mod target;
 mod theme;

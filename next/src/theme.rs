@@ -23,7 +23,7 @@ pub struct Theme {
     pub anchor: [f32; 2],
 }
 
-fn local(path: &Path) -> bool {
+pub(crate) fn local(path: &Path) -> bool {
     use std::path::{Component, Prefix};
     use windows_sys::Win32::{
         Storage::FileSystem::GetDriveTypeW,

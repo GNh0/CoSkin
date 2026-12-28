@@ -1,5 +1,6 @@
 //! Layout coordinates are device-independent. The same bounds drive keyboard
 //! focus, mouse hit tests and rendering, including after a monitor change.
+mod setup;
 use crate::{
     canvas::{Box2, Canvas, rgb},
     studio::{Action, Studio},
@@ -48,7 +49,7 @@ fn control(c: &mut Canvas, s: &mut Studio, key: Action, area: Box2) -> bool {
 }
 fn button(c: &mut Canvas, s: &mut Studio, key: Action, area: Box2, text: &str) {
     let hot = control(c, s, key, area);
-    if key == Action::Save {
+    if matches!(key, Action::Save | Action::Add | Action::Switch) {
         let bg = if s.mask == 0 || s.busy() {
             0x858ba9
         } else if hot {
@@ -190,6 +191,11 @@ pub fn draw(s: &mut Studio) {
     let right = w - split - 2. * pad;
     let rx = split + pad;
     s.controls.clear();
+    if let Some(index) = s.setup {
+        setup::draw(&mut c, s, index, [w, h, pad, foot]);
+        c.present(s.window.hwnd() as _);
+        return;
+    }
     c.fill([0., 0., split, bottom], 0., PAPER, 255);
     c.fill([split, 0., 1., bottom], 0., LINE, 255);
     c.text(
@@ -446,7 +452,7 @@ pub fn draw(s: &mut Studio) {
     );
     c.fill([0., bottom, w, 1.], 0., LINE, 255);
     if let Some(dir) = s.folder.as_ref().filter(|_| !s.busy()) {
-        let width = w - 2. * pad - 314.;
+        let width = w - 2. * pad - 324.;
         c.text(
             [pad, bottom + foot / 2. - 23., width, 22.],
             &s.notice,
@@ -466,9 +472,9 @@ pub fn draw(s: &mut Studio) {
         button(
             &mut c,
             s,
-            Action::Show,
-            [w - pad - 290., bottom + foot / 2. - 18., 108., 36.],
-            "저장 폴더 열기",
+            Action::Setup,
+            [w - pad - 300., bottom + foot / 2. - 18., 118., 36.],
+            "앱에서 사용하기",
         )
     } else {
         let color = if s.error { 0x9a3443 } else { MUTED };

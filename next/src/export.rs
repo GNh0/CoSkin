@@ -65,11 +65,10 @@ fn publish(from: &Path, dir: &Path) -> Result<()> {
     }
     Err("locked")
 }
-fn write(t: &Theme, dir: &Path, apps: u8) -> Result<()> {
+pub(super) fn write(t: &Theme, dir: &Path, apps: u8) -> Result<()> {
     let has = |n: u32| apps & (1u8 << n) != 0;
     let (bg, fg, primary, mode) = (&t.canvas, &t.ink, &t.accent, t.mode());
     let shade = |p| mix(bg, fg, p);
-    let dark = mode == "dark";
     let on_primary = Theme::palette(primary, Some(bg), None).ink;
     let muted = (74..=100)
         .map(shade)
@@ -133,14 +132,7 @@ fn write(t: &Theme, dir: &Path, apps: u8) -> Result<()> {
         } else {
             bytes(dir, file, &crate::package::save(t, portable.as_deref())?)?;
         }
-        let codex = json!({"codeThemeId":"codex","variant":mode,"theme":{"ink":fg,"surface":bg,"accent":primary,"opaqueWindows":true,"contrast":60,"fonts":{"code":null,"ui":null},"semanticColors":{
-            "skill":primary,"diffAdded":if dark{"#82d9ba"}else{"#177152"},"diffRemoved":if dark{"#f79a9e"}else{"#a63744"}
-        }}});
-        bytes(
-            dir,
-            "Codex/theme.txt",
-            format!("codex-theme-v1:{codex}").as_bytes(),
-        )?;
+        bytes(dir, "Codex/theme.txt", codex_colors(t).as_bytes())?;
     }
     if has(2) {
         doc(
@@ -193,6 +185,15 @@ fn write(t: &Theme, dir: &Path, apps: u8) -> Result<()> {
         bytes(dir, "Claude/hooks/register.js", js.as_bytes())?;
     }
     bytes(dir, "README.txt", include_bytes!("../IMPORT.txt"))
+}
+
+pub fn codex_colors(t: &Theme) -> String {
+    let (bg, fg, primary, mode) = (&t.canvas, &t.ink, &t.accent, t.mode());
+    let dark = mode == "dark";
+    let codex = json!({"codeThemeId":"codex","variant":mode,"theme":{"ink":fg,"surface":bg,"accent":primary,"opaqueWindows":true,"contrast":60,"fonts":{"code":null,"ui":null},"semanticColors":{
+        "skill":primary,"diffAdded":if dark{"#82d9ba"}else{"#177152"},"diffRemoved":if dark{"#f79a9e"}else{"#a63744"}
+    }}});
+    format!("codex-theme-v1:{codex}")
 }
 
 #[cfg(test)]

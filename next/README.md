@@ -1,14 +1,15 @@
 # CoSkin Next
 
-한 번 고른 색과 배경으로 여섯 앱의 테마 파일을 만듭니다. **0.2.0-alpha.4**는 Windows x64용 독립 실행형 시험판입니다. 기존에 설치한 CoSkin이나 자동 업데이트 설정을 변경하지 않습니다. Codex 배경 적용, 채팅·폴더별 설정, 보관함 편집과 효과는 [CoSkin 0.1.28](https://github.com/GNh0/CoSkin/releases/tag/v0.1.28)에서 계속 사용할 수 있습니다.
+한 번 고른 색과 배경으로 여섯 앱의 테마 파일을 만듭니다. **0.2.0-alpha.5**는 Windows x64용 독립 실행형 시험판입니다. 기존에 설치한 CoSkin이나 자동 업데이트 설정을 변경하지 않습니다. Codex 배경 적용, 채팅·폴더별 설정, 보관함 편집과 효과는 [CoSkin 0.1.28](https://github.com/GNh0/CoSkin/releases/tag/v0.1.28)에서 계속 사용할 수 있습니다.
 
 ## 시작하기
 
-1. [시험판 ZIP](https://github.com/GNh0/CoSkin/releases/tag/v0.2.0-alpha.4)을 풀고 `CoSkin.exe`를 엽니다. 설치와 관리자 권한은 필요 없습니다.
+1. [시험판 ZIP](https://github.com/GNh0/CoSkin/releases/tag/v0.2.0-alpha.5)을 풀고 `CoSkin.exe`를 엽니다. 설치와 관리자 권한은 필요 없습니다.
 2. **파일 선택**에서 .coskin, PNG, JPG, WebP, GIF, MP4 또는 WebM을 엽니다. 기존 보관함에서 사용 중인 전체 테마가 있으면 처음 실행할 때 자동으로 불러옵니다. **현재 테마 열기**로 다시 불러올 수 있습니다.
 3. 바탕색과 강조색을 고릅니다. 대비가 낮으면 읽기 쉬운 색으로 조정합니다. 초록색 점은 실행 중인 앱입니다. 감지된 앱이 처음에 선택되며 다른 앱도 자유롭게 선택할 수 있습니다.
 4. 영상은 **미리보기 재생**으로 소리 없이 최대 30초까지 미리 봅니다. Esc 또는 **미리보기 중지**로 멈출 수 있습니다. Codex를 선택하면 아래 체크 상자에서 원본을 포함할지 정할 수 있습니다. 미리보기만으로는 영상이 저장되지 않습니다.
-5. 저장할 위치를 고릅니다. 새 하위 폴더가 만들어지며 저장한 경로를 창 하단에서 확인할 수 있습니다. [가져오기 안내](IMPORT.txt)에 따라 각 앱에서 파일을 불러오고 테마를 선택합니다.
+5. **테마 내보내기**에서 저장할 위치를 고르면 새 폴더가 만들어집니다. 다음 화면에서 앱 이름을 누르고 원하는 테마만 추가하세요. 등록과 적용은 별개입니다. [앱별 사용법](IMPORT.txt)에 따라 각 앱에서 직접 선택합니다.
+6. **편집으로** 돌아온 후 **앱에서 사용하기**로 등록 화면을 다시 열 수 있습니다. 실행 중인 앱으로 이동하는 버튼은 해당 창을 앞으로 가져옵니다. 새 프로그램을 실행하거나 앱에 키 입력을 보내지 않습니다.
 
 Tab과 Shift+Tab으로 이동하고 Enter 또는 Space로 선택합니다. 한국어 화면이며 직접 그린 개별 버튼과 체크 상태를 Windows 화면 읽기 도구에 아직 제공하지 않습니다.
 
@@ -17,13 +18,22 @@ Tab과 Shift+Tab으로 이동하고 Enter 또는 Space로 선택합니다. 한�
 | 앱 | 내보내는 내용 | Windows에서 확인한 범위 |
 | --- | --- | --- |
 | Codex | 자체 색상 문자열과 .coskin | CoSkin 0.1.28의 가져오기 및 테마 엔진 검사에서 정적·원본 유지 두 형식 통과. Codex 자체 색상 가져오기 화면 미확인 |
-| Claude 데스크톱 20.3155.2.0 | [Code 탭의 로컬 세션 배경](https://code.claude.com/docs/en/plugins/mods/interface#put-a-backdrop-behind-the-conversation) | Claude Code 2.1.358 플러그인 검사, [공식 테스트](https://code.claude.com/docs/en/plugins/mods/test)에서 명령과 Desktop Backdrop 표시 요청 통과. 실제 세션 화면 미확인 |
+| Claude 데스크톱 20.3155.2.0 | [Code 탭의 로컬 세션 배경](https://code.claude.com/docs/en/plugins/mods/interface#put-a-backdrop-behind-the-conversation) | Claude Code 2.1.358의 개인 플러그인 인식 및 검사, [공식 테스트](https://code.claude.com/docs/en/plugins/mods/test)에서 명령과 Desktop Backdrop 표시 요청 통과. 실제 세션 화면 미확인 |
 | Orca 1.4.324 | [색상 테마](https://orca.dev/docs/settings) | 공식 검사 및 데이터 플러그인 임시 등록·제거. 실제 테마 선택 미확인 |
 | T3 Code 0.1.18 | [테마와 대화 배경](https://t3.codes/docs/appearance) | 임시 프로필에서 서버 테마 선택 후 대화창 배경 확인 |
 | Paseo 0.23.0 | [색상 플러그인](https://paseo.sh/docs/reference/plugins) | 임시 프로필에서 플러그인 등록·선택 후 화면 색 변경 확인 |
 | Antigravity 2.43.1 | [홈·대화 배경과 색상](https://antigravity.google/docs/themes/?tab=2-0) | 공식 CLI에서 테마 인식 확인. 앱 가져오기 화면 미확인 |
 
-T3 Code와 Paseo의 화면 확인, Orca의 임시 등록은 alpha.1에서 진행했습니다. 이 세 앱의 변환 규칙은 동일합니다. Claude Code는 사진을 단순화한 벡터 배경을 사용합니다. 원본의 세부 묘사나 색이 달라질 수 있습니다. 이미지가 없으면 그라데이션을 만듭니다.
+T3 Code와 Paseo의 화면은 alpha.1에서 확인했습니다. 각 앱의 내보내기 형식은 그때와 같습니다. Orca에서는 이번 버전의 추가 버튼으로 임시 등록한 파일도 대조했습니다. Claude Code는 사진을 단순화한 벡터 배경을 사용합니다. 원본의 세부 묘사나 색이 달라질 수 있습니다. 이미지가 없으면 그라데이션을 만듭니다.
+
+## 내 PC에 추가하기
+
+테마를 내보내기만 하면 앱 설정은 바뀌지 않습니다. 내보낸 폴더를 변조해도 등록 코드로 사용하지 않도록, 추가 버튼을 누를 때 편집 중인 테마에서 필요한 파일을 새로 만듭니다. 작업은 앱별로 진행되며 사용자가 선택한 앱의 항목만 추가합니다.
+
+- Claude Code는 [개인 플러그인](https://code.claude.com/docs/en/skills)에 세션 명령과 배경을 그리는 코드를 등록합니다. 추가 후 새 로컬 Code 세션에서 `/coskin`을 입력하면 현재 세션의 테마를 교체합니다. `/coskin-off`는 테마를 지우며 이전 설정을 복원하지 않습니다.
+- Orca는 이 PC의 기본 설치 위치에 있는 공식 CLI를 통해 로컬 앱에 색상 데이터만 등록합니다. 원격 서버로 연결하거나 코드 실행 권한을 승인하지 않습니다. 설치가 시간 안에 확인되지 않으면 홈의 `.coskin-*` 임시 폴더가 남을 수 있습니다.
+- T3 Code는 이 PC의 기본 서버 폴더에, Antigravity는 [개인 플러그인 폴더](https://antigravity.google/docs/customization-discovery/?tab=cli)에 추가합니다. 기본 설정 폴더가 없거나 다른 프로필로 감지되는 경우 저장 폴더를 직접 사용하세요. Claude Code·T3 Code·Antigravity는 내용이 같은 항목을 재사용합니다. 내용이 다르거나 폴더가 다른 위치로 연결되어 있으면 덮어쓰지 않습니다. Orca는 기존 CoSkin 플러그인을 교체하지 않습니다.
+- Codex와 Paseo는 복사 버튼으로 색상 문자열 또는 플러그인 경로를 복사합니다. Paseo의 코드 실행 허용 여부는 앱에서 직접 결정하세요.
 
 ## 무엇이 저장되나요?
 
