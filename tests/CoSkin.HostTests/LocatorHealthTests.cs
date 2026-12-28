@@ -22,18 +22,29 @@ internal static class LocatorHealthTests
         var healthy = LocatorHealthStatus.Parse(Health("[]"))!;
         static TimeSpan At(double seconds) => TimeSpan.FromSeconds(seconds);
         check(monitor.Observe(healthy, At(0)) == healthy && monitor.Next == At(60), "정상 화면은 분당 한 번만 확인");
-        check(monitor.Observe(main, At(60)) is null && monitor.Next == At(62), "첫 누락은 경고 전에 2초 뒤 재검사");
-        check(monitor.Observe(main, At(68)) is null && monitor.Observe(healthy, At(70)) == healthy &&
+        check(monitor.Observe(main, At(60)) is { Pending: true } && monitor.Next == At(62), "첫 누락은 경고 전에 2초 뒤 재검사");
+        check(monitor.Observe(main, At(68)) is { Pending: true } && monitor.Observe(healthy, At(70)) == healthy &&
             monitor.Next == At(130), "8.2초 만에 돌아온 중앙 영역은 경고 없이 정상 주기로 복귀");
-        check(monitor.Observe(main, At(130)) is null && monitor.Observe(entry, At(138)) is null &&
-            monitor.Observe(entry, At(140)) is null, "서로 다른 영역의 누락 시간을 합산하지 않음");
+        check(monitor.Observe(main, At(130)) is { Pending: true } && monitor.Observe(entry, At(138)) is { Pending: true } &&
+            monitor.Observe(entry, At(140)) is { Pending: true }, "서로 다른 영역의 누락 시간을 합산하지 않음");
         check(monitor.Observe(entry, At(148)) == entry && monitor.Next == At(153), "지속 누락은 실제 경고 후 5초마다 복구 확인");
         check(monitor.Observe(healthy, At(153)) == healthy && monitor.Next == At(213), "복구를 발견한 첫 검사에서 경고 해제");
         monitor.Observe(main, At(213));
         monitor.Reset(At(245));
-        check(monitor.Observe(main, At(245)) is null, "숨긴 시간이나 이전 문서 상태가 경고에 포함되지 않음");
+        check(monitor.Observe(main, At(245)) is { Pending: true }, "숨긴 시간이나 이전 문서 상태가 경고에 포함되지 않음");
         check(monitor.Observe(null, At(247)) is null && monitor.Next == At(252) &&
-            monitor.Observe(main, At(257)) is null, "응답하지 않은 검사는 누락을 확정하지 않음");
+            monitor.Observe(main, At(257)) is { Pending: true }, "응답하지 않은 검사는 누락을 확정하지 않음");
+
+        var split = LocatorHealthStatus.Parse(Health("[]", "[\"composer.surface\"]"))!;
+        check(monitor.Observe(split, At(270)) == split && !split.Degraded && split.Lost == 0 &&
+            split.Ambiguous.Length == 1 && monitor.Next == At(330), "선택 영역의 중복은 진단에만 남기고 정상 검사 주기 유지");
+        var doubleInput = LocatorHealthStatus.Parse(Health("[\"main.surface\"]", "[\"composer.surface\"]"))!;
+        check(monitor.Observe(main, At(330)) is { Pending: true } && monitor.Observe(doubleInput, At(334)) is { Pending: true } &&
+            monitor.Observe(main, At(340)) == main, "입력창 수가 바뀌어도 중앙 영역의 지속 누락은 표시");
+        var later = Health("[\"main.surface\"]");
+        later["lossRevision"] = 2;
+        check(monitor.Observe(LocatorHealthStatus.Parse(later), At(345)) is { Pending: true },
+            "검사 사이 복구 후 다시 발생한 누락에 이전 누락 시간을 합산하지 않음");
 
         check(LocatorHealthBoard.Tip("ko-KR", main).EndsWith("대화 영역 다시 찾는 중") &&
             LocatorHealthBoard.Tip("en", entry).EndsWith("theme button location") &&
@@ -42,11 +53,13 @@ internal static class LocatorHealthTests
         var board = new LocatorHealthBoard { Locale = () => "ko" };
         var tips = new List<string?>();
         board.TipChanged += tips.Add;
+        board.Update("1", main with { Pending = true });
+        check(tips.Count == 0 && board.Tip() is null, "일시 누락은 진단에만 남기고 경고 보류");
         board.Update("1", LocatorHealthStatus.Parse(Health("[]")));
         check(tips.Count == 0 && board.Tip() is null, "모든 대상을 찾으면 트레이 안내 없음");
-        board.Update("1", LocatorHealthStatus.Parse(Health("[\"composer.surface\"]", "[\"main.surface\"]")));
+        board.Update("1", LocatorHealthStatus.Parse(Health("[\"sidebar.surface\",\"main.surface\"]", "[\"main.surface\"]")));
         check(tips.LastOrDefault() == "CoSkin · Codex 26.1209: 14개 중 2개 대상 못 찾음", "못 찾은 대상 수를 트레이에 표시: " + tips.LastOrDefault());
-        board.Update("1", LocatorHealthStatus.Parse(Health("[\"composer.surface\"]", "[\"main.surface\"]")));
+        board.Update("1", LocatorHealthStatus.Parse(Health("[\"sidebar.surface\",\"main.surface\"]", "[\"main.surface\"]")));
         check(tips.Count == 1, "같은 결과는 트레이를 다시 갱신하지 않음");
         board.Remove("1");
         check(tips.Count == 2 && tips[^1] is null, "창이 닫히면 기본 안내로 복원");

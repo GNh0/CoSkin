@@ -318,6 +318,7 @@ export class CodexAdapter {
       profileReason: policy.profileReason,
       hotfix: policy.applicable ? policy.hotfix : null,
       revision: this.healthRevision,
+      lossRevision: locator.lossRevision,
       history: this.healthHistory.map((entry) => ({ ...entry })),
       ...locator.health(),
     };

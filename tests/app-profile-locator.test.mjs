@@ -239,12 +239,17 @@ test("a changed main marker still resolves through a workspace chat, never a dia
   const document = load();
   const main = byFixtureId(document, "main");
   for (const name of ["data-app-shell-main-surface", "data-app-shell-focus-area"]) stripAttribute(document, name);
+  main.append(new FakeElement(document, "div", { role: "dialog", $rect: [0, 0, 0, 0] }));
+  main.append(new FakeElement(document, "aside", {}));
   const workspace = byFixtureId(document, "workspace");
   const decoy = new FakeElement(document, "main", { $rect: [0, 0, 800, 600] });
   workspace.append(decoy);
   const dialog = new FakeElement(document, "div", { role: "dialog" });
   dialog.append(main.cloneNode(true));
   workspace.append(dialog);
+  const side = new FakeElement(document, "aside", {});
+  side.append(main.cloneNode(true));
+  workspace.append(side);
   const adapter = new CodexAdapter(document, "26.1218.51550");
   const result = adapter.locator.resolve("main.surface");
   assert.equal(result.elements.length, 1);
@@ -441,6 +446,63 @@ const compiled = await build({
 const { Controller } = await import(
   "data:text/javascript;base64," + Buffer.from(compiled.outputFiles[0].text).toString("base64")
 );
+
+function recoveryFixture(t) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const document = load();
+  const controller = Object.create(Controller.prototype);
+  const adapter = controller.adapter = new CodexAdapter(document, "26.1218.51550");
+  const paint = () => { discover(adapter); controller.watchMissing(); };
+  controller.schedule = t.mock.fn(paint);
+  paint();
+  controller.locatorHealth();
+  const hide = id => {
+    const el = byFixtureId(document, id), bounds = el.rect;
+    el.rect = [0, 0, 0, 0];
+    paint();
+    return () => { el.rect = bounds; };
+  };
+  return { controller, adapter, hide, document };
+}
+
+test("a new main loss starts at 250ms even when an anchor is on its longest retry", (t) => {
+  const { controller, document, hide } = recoveryFixture(t);
+  const nav = document.querySelector("aside nav");
+  nav.remove();
+  assert.ok(controller.locatorHealth().summary.missing.includes("sidebar.nav"));
+  for (const ms of [250, 500, 1000, 2000, 3000, 3000, 5000, 10000, 15000, 15000]) t.mock.timers.tick(ms);
+  const restore = hide("main");
+  restore();
+  t.mock.timers.tick(250);
+  assert.equal(controller.schedule.mock.callCount(), 1);
+  assert.ok(controller.locatorHealth().summary.missing.includes("sidebar.nav"));
+  controller.stopRecovery();
+});
+
+test("a health read after 9.8s rechecks main and queues one paint before warning", (t) => {
+  const { controller, hide } = recoveryFixture(t);
+  const restore = hide("main");
+  for (const ms of [250, 500, 1000, 2000, 3000, 3000, 50]) t.mock.timers.tick(ms);
+  const first = controller.locatorHealth();
+  assert.deepEqual(first.summary.missing, ["main.surface"]);
+  restore();
+  assert.equal(controller.locatorHealth().summary.coreFound, 6);
+  t.mock.timers.tick(60000);
+  assert.equal(controller.schedule.mock.callCount(), 1);
+  hide("main");
+  assert.notEqual(controller.locatorHealth().lossRevision, first.lossRevision);
+  controller.stopRecovery();
+});
+
+test("an anchor found by health before the timer still schedules its paint", (t) => {
+  const { controller, hide } = recoveryFixture(t);
+  const restore = hide("workspace");
+  assert.ok(controller.locatorHealth().summary.missing.includes("workspace.row"));
+  restore();
+  assert.equal(controller.locatorHealth().summary.coreFound, 6);
+  t.mock.timers.tick(60000);
+  assert.equal(controller.schedule.mock.callCount(), 1);
+});
 
 test("after a zero-sized main returns without a mutation only the missing hook is retried", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

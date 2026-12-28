@@ -373,6 +373,7 @@ export class Locator {
     this.records = new Map();
     /** @type {Set<string>} */
     this.missingCore = new Set();
+    this.lossRevision = 0;
     /** @type {Map<string, Element[]> | null} */
     this.queryCache = null;
     /** @type {Map<string, TargetSpec | null>} */
@@ -767,8 +768,10 @@ export class Locator {
   record(result, options) {
     if (options.record === false || options.primaryOnly) return result;
     if (result.expect === "core") {
-      if (result.status === "missing" || result.status === "ambiguous") this.missingCore.add(result.name);
-      else this.missingCore.delete(result.name);
+      if (result.status === "missing" || result.status === "ambiguous") {
+        if (!this.missingCore.has(result.name)) this.lossRevision++;
+        this.missingCore.add(result.name);
+      } else this.missingCore.delete(result.name);
     }
     this.records.set(result.name, {
       kind: result.kind,

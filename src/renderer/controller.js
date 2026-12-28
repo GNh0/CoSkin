@@ -256,9 +256,10 @@ export class Controller {
     return guestBridgeSource();
   }
   locatorHealth() {
-    if (this.suspended || globalThis.document?.hidden) return null;
+    if (this.disposed || this.suspended || globalThis.document?.hidden) return null;
+    this.retryMissing();
     const report = this.adapter.locatorHealth?.() ?? null;
-    if (report?.summary?.missing?.length) this.watchMissing();
+    this.watchMissing();
     return report;
   }
   compatibilityDiagnostics() {
@@ -550,11 +551,27 @@ export class Controller {
   }
   // An inactive tab can go from 0x0 to visible without a DOM mutation. Once
   // its decoration is gone, its ResizeObserver no longer sees that change.
+  retryMissing() {
+    const locator = this.adapter.locator;
+    if (!locator?.missingCore?.size) return;
+    let recovered = false;
+    for (const name of locator.missingCore)
+      if (locator.resolve(name).status === "found") recovered = true;
+    if (recovered) {
+      this.adapter.paintDiscovery.invalidate();
+      this.schedule();
+    }
+  }
   watchMissing() {
     const locator = this.adapter.locator;
     if (!locator?.missingCore?.size || this.suspended || this.disposed) {
       if (this.recoveryTimer != null || this.recoveryAttempt) this.stopRecovery();
       return;
+    }
+    if (this.recoveryRevision !== locator.lossRevision) {
+      this.stopRecovery();
+      /** @type {number} */
+      this.recoveryRevision = locator.lossRevision;
     }
     if (this.recoveryTimer != null) return;
     /** @type {number} */
@@ -563,15 +580,7 @@ export class Controller {
       this.recoveryTimer = undefined;
       if (this.disposed || this.suspended || globalThis.document?.hidden) return;
       this.recoveryAttempt = Math.min(recoveryDelays.length - 1, attempt + 1);
-      if (locator === this.adapter.locator)
-        for (const name of locator.missingCore) {
-          // Preserve the recorded target until a real paint pass confirms it.
-          const record = !!locator.profile.anchors?.[name];
-          if (locator.resolve(name, { record }).status !== "found") continue;
-          this.adapter.paintDiscovery.invalidate();
-          this.schedule();
-          return;
-        }
+      this.retryMissing();
       this.watchMissing();
     }, recoveryDelays[attempt]);
   }

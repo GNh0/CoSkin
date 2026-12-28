@@ -2,20 +2,20 @@ namespace CoSkin;
 
 /// <summary>One window's locator health, read from the renderer's <c>locatorHealth()</c> summary.</summary>
 internal sealed record LocatorHealthStatus(string AppVersion, string Profile, int Core, int CoreFound,
-    string[] Missing, string[] Ambiguous, string[] Fallback)
+    string[] Missing, string[] Ambiguous, string[] Fallback, int LossRevision = 0, bool Pending = false)
 {
     internal static LocatorHealthStatus? Parse(JsonNode? node)
     {
         if (node is not JsonObject health || health["summary"] is not JsonObject summary) return null;
         static string Text(JsonNode? value) =>
             value is JsonValue text && text.TryGetValue<string>(out var result) ? Bounded(result) : "";
-        static int Count(JsonNode? value) =>
-            value is JsonValue number && number.TryGetValue<int>(out var result) ? Math.Clamp(result, 0, 1000) : 0;
+        static int Count(JsonNode? value, int limit = 1000) =>
+            value is JsonValue number && number.TryGetValue<int>(out var result) ? Math.Clamp(result, 0, limit) : 0;
         static string[] Names(JsonNode? value) => value is JsonArray list
             ? list.Select(Text).Where(name => name.Length > 0).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Take(32).ToArray()
             : [];
         return new(Text(health["appVersion"]), Text(health["profile"]), Count(summary["core"]), Count(summary["coreFound"]),
-            Names(summary["missing"]), Names(summary["ambiguous"]), Names(summary["fallback"]));
+            Names(summary["missing"]), Names(summary["ambiguous"]), Names(summary["fallback"]), Count(health["lossRevision"], int.MaxValue));
     }
     // Page data: keep log lines short and free of separators and control characters.
     private static string Bounded(string value)
@@ -24,10 +24,12 @@ internal sealed record LocatorHealthStatus(string AppVersion, string Profile, in
         return clean.Trim();
     }
     /// <summary>What changes when the page changes in a way worth one log line.</summary>
-    internal string Key => string.Join(";", Profile, string.Join(",", Missing), string.Join(",", Ambiguous), string.Join(",", Fallback));
-    internal bool Degraded => Missing.Length > 0 || Ambiguous.Length > 0;
-    /// <summary>Targets not usable: an ambiguous core target is also listed as missing, so count it once.</summary>
-    internal int Lost => Missing.Union(Ambiguous, StringComparer.Ordinal).Count();
+    internal string Key => string.Join(";", LossKey, Pending, string.Join(",", Ambiguous), string.Join(",", Fallback));
+    internal string LossKey => string.Join(";", Profile, LossRevision, string.Join(",", Missing));
+    // The renderer includes ambiguous core targets in Missing. Optional
+    // duplicates (e.g. two composers) belong only in diagnostics.
+    internal bool Degraded => Lost > 0;
+    internal int Lost => Missing.Length;
 }
 
 // A tab switch can hide a core surface for several seconds. Require the
@@ -56,7 +58,7 @@ internal sealed class LocatorHealthCheck
             Reset(now + TimeSpan.FromMinutes(1));
             return status;
         }
-        var key = string.Join(";", status.Profile, string.Join(",", status.Missing), string.Join(",", status.Ambiguous));
+        var key = status.LossKey;
         if (loss != key)
         {
             loss = key;
@@ -64,7 +66,7 @@ internal sealed class LocatorHealthCheck
         }
         var confirmed = now - since >= TimeSpan.FromSeconds(10);
         Next = now + TimeSpan.FromSeconds(confirmed ? 5 : 2);
-        return confirmed ? status : null;
+        return confirmed ? status : status with { Pending = true };
     }
 }
 
@@ -86,7 +88,7 @@ internal sealed class LocatorHealthBoard
         var previous = windows.TryGetValue(window, out var known) ? known : null;
         windows[window] = status;
         if (previous?.Key != status.Key)
-            DiagnosticLog.Record(status.Degraded ? "locator-health-degraded" : "locator-health",
+            DiagnosticLog.Record(status.Pending ? "locator-health-pending" : status.Degraded ? "locator-health-degraded" : "locator-health",
                 reason: "id=" + window + ";app=" + status.AppVersion + ";profile=" + status.Profile + ";core=" + status.CoreFound + "/" + status.Core +
                     ";missing=" + string.Join(",", status.Missing) + ";ambiguous=" + string.Join(",", status.Ambiguous) + ";fallback=" + string.Join(",", status.Fallback));
         Publish();
@@ -97,7 +99,7 @@ internal sealed class LocatorHealthBoard
     }
     internal LocatorHealthStatus? Worst() => windows.Values
         .OrderByDescending(status => status.Lost)
-        .FirstOrDefault(status => status.Degraded);
+        .FirstOrDefault(status => status.Degraded && !status.Pending);
     internal string? Tip() => Worst() is { } worst ? Tip(Locale(), worst) : null;
     internal static string Tip(string locale, LocatorHealthStatus status)
     {
@@ -107,7 +109,7 @@ internal sealed class LocatorHealthBoard
         var language = locale.Split('-', '_')[0].ToLowerInvariant();
         if (lost == 1)
         {
-            var (ko, ja, zh, en) = (status.Missing.FirstOrDefault() ?? status.Ambiguous.FirstOrDefault()) switch
+            var (ko, ja, zh, en) = status.Missing[0] switch
             {
                 "main.surface" => ("대화 영역", "会話エリア", "对话区", "chat area"),
                 "app.background" => ("앱 배경", "アプリの背景", "应用背景", "app background"),
