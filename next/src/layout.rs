@@ -1,0 +1,361 @@
+//! Layout coordinates are device-independent. The same bounds drive keyboard
+//! focus, mouse hit tests and rendering, including after a monitor change.
+use crate::{
+    canvas::{Box2, Canvas, rgb},
+    studio::{Action, Studio},
+    target,
+};
+use tao::platform::windows::WindowExtWindows;
+use windows_sys::Win32::Graphics::Gdi::{DT_CENTER, DT_LEFT, DT_RIGHT};
+
+const PAPER: u32 = 0xf3f5f9;
+const INK: u32 = 0x202432;
+const MUTED: u32 = 0x606979;
+const LINE: u32 = 0xdfe3eb;
+const INDIGO: u32 = 0x414fa1;
+const WHITE: u32 = 0xffffff;
+
+fn inset([x, y, w, h]: Box2, n: f32) -> Box2 {
+    [x + n, y + n, w - 2. * n, h - 2. * n]
+}
+fn control(c: &mut Canvas, s: &mut Studio, key: Action, area: Box2) -> bool {
+    if s.busy() || (key == Action::Save && s.mask == 0) {
+        return false;
+    }
+    s.controls.push((key, area));
+    if s.focus == Some(key) {
+        c.fill(inset(area, -2.), 9., 0x8496e1, 255);
+        c.fill(area, 7., WHITE, 255);
+    }
+    if s.hover == Some(key) {
+        c.fill(area, 7., 0xe6eaf7, 255);
+        return true;
+    }
+    false
+}
+fn button(c: &mut Canvas, s: &mut Studio, key: Action, area: Box2, text: &str) {
+    let hot = control(c, s, key, area);
+    if key == Action::Save {
+        let bg = if s.mask == 0 || s.busy() {
+            0x858ba9
+        } else if hot {
+            0x303e86
+        } else {
+            INDIGO
+        };
+        c.fill(area, 10., bg, 255);
+        c.text(area, text, WHITE, 14, true, DT_CENTER)
+    } else {
+        c.text(area, text, INDIGO, 13, true, DT_CENTER)
+    }
+}
+fn preview(c: &mut Canvas, s: &Studio, area: Box2) {
+    let [x, y, w, h] = area;
+    let bg = rgb(&s.active.canvas);
+    let ink = rgb(&s.active.ink);
+    let accent = rgb(&s.active.accent);
+    c.fill(area, 15., bg, 255);
+    if let Some(photo) = &s.picture {
+        c.cover(area, photo, s.active.anchor)
+    }
+    let rail = (w * 0.2).round();
+    let cx = x + (w + rail) * 0.5;
+    c.fill([x + rail, y, 1., h], 0., ink, 40);
+    c.fill([x + 15., y + 18., 17., 14.], 3., ink, 224);
+    c.fill([x + 16.6, y + 19.5, 14., 11.], 2., bg, 255);
+    c.fill([x + 21., y + 19., 1.5, 12.], 0., ink, 236);
+    for (i, factor) in [0.77, 1., 0.92, 0.63].into_iter().enumerate() {
+        c.fill(
+            [x + 15., y + 58. + 19. * i as f32, (rail - 29.) * factor, 5.],
+            2.5,
+            if i == 0 { accent } else { ink },
+            if i == 0 { 235 } else { 84 },
+        );
+    }
+    let top = y + h * 0.5 - 20.;
+    c.text(
+        [x + rail, top - 46., w - rail, 32.],
+        "새 대화",
+        ink,
+        19,
+        true,
+        DT_CENTER,
+    );
+    let width = (w - rail) * 0.82;
+    let prompt = [cx - width / 2., top, width, 86.];
+    c.fill(prompt, 15., ink, 56);
+    c.fill(inset(prompt, 1.), 14., bg, 245);
+    c.text(
+        [prompt[0] + 15., top + 12., width - 30., 20.],
+        "메시지를 입력하세요",
+        ink,
+        12,
+        false,
+        DT_LEFT,
+    );
+    let px = prompt[0] + 20.;
+    let py = top + 62.;
+    c.stroke(&[[px - 5., py], [px + 5., py]], 1.4, ink);
+    c.stroke(&[[px, py - 5.], [px, py + 5.]], 1.4, ink);
+    let send = cx + width / 2. - 24.;
+    c.fill([send - 12., py - 12., 24., 24.], 12., accent, 255);
+    c.stroke(&[[send, py + 5.], [send, py - 5.]], 1.6, bg);
+    c.stroke(
+        &[[send - 4., py - 1.], [send, py - 5.], [send + 4., py - 1.]],
+        1.6,
+        bg,
+    );
+}
+fn colors(c: &mut Canvas, s: &mut Studio, area: Box2, key: Action, label: &str, value: &str) {
+    let [x, y, w, h] = area;
+    c.text([x, y - 27., w, 21.], label, MUTED, 13, false, DT_LEFT);
+    let hot = control(c, s, key, area);
+    c.fill(area, 9., if hot { INDIGO } else { 0xd3d9e5 }, 255);
+    c.fill(inset(area, 1.), 8., WHITE, 255);
+    c.fill([x + 11., y + 8., h - 16., h - 16.], 6., rgb(value), 255);
+    c.text(
+        [x + 44., y, w - 62., h],
+        &value.to_ascii_uppercase(),
+        INK,
+        14,
+        true,
+        DT_LEFT,
+    );
+    c.stroke(
+        &[
+            [x + w - 22., y + 19.],
+            [x + w - 18., y + 23.],
+            [x + w - 14., y + 19.],
+        ],
+        1.35,
+        MUTED,
+    );
+}
+pub fn draw(s: &mut Studio) {
+    let size = s.window.inner_size();
+    let scale = s.window.scale_factor() as f32;
+    let Some(mut c) = Canvas::create(size.width, size.height, scale) else {
+        return;
+    };
+    let (w, h) = (size.width as f32 / scale, size.height as f32 / scale);
+    if w < 400. || h < 340. {
+        return;
+    }
+    let split = (w * 0.55).round();
+    let pad = if w < 812. || h < 590. { 21. } else { 32. };
+    let foot = if h < 600. { 72. } else { 88. };
+    let bottom = h - foot;
+    let left = split - 2. * pad;
+    let right = w - split - 2. * pad;
+    let rx = split + pad;
+    s.controls.clear();
+    c.fill([0., 0., split, bottom], 0., PAPER, 255);
+    c.fill([split, 0., 1., bottom], 0., LINE, 255);
+    c.text(
+        [pad, pad, left - 96., 34.],
+        "테마 미리보기",
+        INK,
+        20,
+        true,
+        DT_LEFT,
+    );
+    button(
+        &mut c,
+        s,
+        Action::Library,
+        [split - pad - 88., pad, 88., 34.],
+        "현재 테마",
+    );
+    let top = pad + 54.;
+    let color_y = bottom - pad - 42.;
+    let media_y = color_y - 79.;
+    preview(&mut c, s, [pad, top, left, media_y - top - 15.]);
+    let source = match s.active.origin {
+        "image" => "배경 이미지",
+        "poster" => "영상 미리보기",
+        "missing" => "포스터 없음",
+        _ => "색상만 사용",
+    };
+    c.text(
+        [pad, media_y, left - 172., 34.],
+        source,
+        MUTED,
+        13,
+        false,
+        DT_LEFT,
+    );
+    if s.picture.is_some() {
+        button(
+            &mut c,
+            s,
+            Action::Remove,
+            [split - pad - 166., media_y, 50., 34.],
+            "제거",
+        )
+    }
+    let file = [split - pad - 111., media_y, 111., 34.];
+    let hot = control(&mut c, s, Action::Photo, file);
+    c.fill(file, 8., if hot { INDIGO } else { 0xd3d9e5 }, 255);
+    c.fill(inset(file, 1.), 7., WHITE, 255);
+    let [fx, fy, _, _] = file;
+    c.stroke(&[[fx + 12., fy + 17.], [fx + 24., fy + 17.]], 1.5, INK);
+    c.stroke(&[[fx + 18., fy + 11.], [fx + 18., fy + 23.]], 1.5, INK);
+    c.text(
+        [fx + 30., fy, 73., 34.],
+        "파일 선택",
+        INK,
+        13,
+        true,
+        DT_CENTER,
+    );
+    let col = (left - 14.) / 2.;
+    let active = s.active.clone();
+    colors(
+        &mut c,
+        s,
+        [pad, color_y, col, 42.],
+        Action::Canvas,
+        "바탕색",
+        &active.canvas,
+    );
+    colors(
+        &mut c,
+        s,
+        [pad + col + 14., color_y, col, 42.],
+        Action::Accent,
+        "강조색",
+        &active.accent,
+    );
+
+    c.text(
+        [rx, pad, right - 93., 34.],
+        "내보낼 앱",
+        INK,
+        20,
+        true,
+        DT_LEFT,
+    );
+    button(
+        &mut c,
+        s,
+        Action::All,
+        [w - pad - 85., pad, 85., 34.],
+        if s.mask == 63 {
+            "전체 해제"
+        } else {
+            "전체 선택"
+        },
+    );
+    let row = (bottom - pad - top - 40.) / 6.;
+    let checked = [
+        "파일 확인",
+        "형식 확인",
+        "형식 확인",
+        "화면 확인",
+        "화면 확인",
+        "미검증",
+    ];
+    let photo = s.picture.is_some();
+    for (i, app) in target::APPS.iter().enumerate() {
+        let y = top + i as f32 * row;
+        let mid = (y + row / 2.).round();
+        let chosen = s.mask & (1 << i) != 0;
+        c.fill([rx, y, right, 1.], 0., LINE, 255);
+        control(&mut c, s, Action::App(i), [rx, y + 3., right, row - 6.]);
+        let x = rx + 5.;
+        let box_area = [x, mid - 9., 18., 18.];
+        c.fill(box_area, 5., if chosen { INDIGO } else { 0xa7afbd }, 255);
+        if chosen {
+            c.stroke(
+                &[[x + 4., mid], [x + 8., mid + 4.], [x + 14., mid - 4.]],
+                2.,
+                WHITE,
+            );
+        } else {
+            c.fill(inset(box_area, 1.), 4., WHITE, 255)
+        }
+        let title = if i == 1 { "Claude Code" } else { app };
+        c.text(
+            [rx + 37., mid - 21., right - 122., 23.],
+            title,
+            INK,
+            16,
+            true,
+            DT_LEFT,
+        );
+        let desc = match i {
+            0 => "앱 색상 · .coskin",
+            1 => "Code 탭 배경",
+            3 if photo => "앱 색상과 대화 배경",
+            5 if photo => "앱 색상과 홈·대화 배경",
+            _ => "앱 색상",
+        };
+        c.text(
+            [rx + 37., mid + 2., right - 96., 19.],
+            desc,
+            MUTED,
+            12,
+            false,
+            DT_LEFT,
+        );
+        if s.running[i] {
+            c.fill([rx + right - 74., mid - 3.5, 7., 7.], 3.5, 0x16815c, 255)
+        }
+        c.text(
+            [rx + right - 64., mid - 13., 60., 26.],
+            checked[i],
+            if chosen { INDIGO } else { MUTED },
+            12,
+            false,
+            DT_RIGHT,
+        );
+    }
+    c.fill([rx, top + row * 6., right, 1.], 0., LINE, 255);
+    c.text(
+        [rx, bottom - pad - 28., right, 28.],
+        "출시 전 검사 결과입니다. 초록색 점은 실행 중인 앱입니다.",
+        MUTED,
+        12,
+        false,
+        DT_LEFT,
+    );
+    c.fill([0., bottom, w, 1.], 0., LINE, 255);
+    let has_dir = s.folder.is_some() && !s.busy();
+    c.text(
+        [
+            pad,
+            bottom,
+            w - 2. * pad - if has_dir { 314. } else { 186. },
+            foot,
+        ],
+        &s.notice,
+        if s.error { 0x9a3443 } else { MUTED },
+        13,
+        false,
+        DT_LEFT,
+    );
+    if has_dir {
+        button(
+            &mut c,
+            s,
+            Action::Show,
+            [w - pad - 290., bottom + foot / 2. - 18., 108., 36.],
+            "저장 폴더 열기",
+        )
+    }
+    let label = if s.busy() {
+        "처리 중".into()
+    } else if s.mask == 0 {
+        "테마 저장".into()
+    } else {
+        format!("{}개 앱용 파일 저장", s.mask.count_ones())
+    };
+    button(
+        &mut c,
+        s,
+        Action::Save,
+        [w - pad - 164., bottom + foot / 2. - 22., 164., 44.],
+        &label,
+    );
+    c.present(s.window.hwnd() as _);
+}

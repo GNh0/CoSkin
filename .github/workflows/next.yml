@@ -1,0 +1,30 @@
+name: CoSkin Next
+on:
+  push:
+    branches: [GNh0/coskin-next]
+  pull_request:
+    paths:
+      - 'next/**'
+      - '.github/workflows/next.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: next
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: rustup update stable --no-self-update
+      - run: cargo +stable fmt --check
+      - run: cargo +stable test --release --locked
+      - run: cargo +stable build --release --locked
+      - run: node tools/smoke.mjs target/release/coskin.exe
+      - run: python tools/package.py ../dist/next-build
