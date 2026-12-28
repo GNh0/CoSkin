@@ -43,6 +43,7 @@ import {
  * @property {string} computer
  * @property {string} fileTree
  * @property {string} surfaceBacking
+ * @property {string} workspace
  * @property {string} surfaceFade
  * @property {string} gradientBand
  * @property {string} titlebar

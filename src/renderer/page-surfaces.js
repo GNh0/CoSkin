@@ -1,5 +1,5 @@
 // @ts-check
-import { defaultPaint as paint, selectors } from "./profile-selectors.js";
+import { defaultPaint as paint, protectedContent, selectors } from "./profile-selectors.js";
 
 // Native feature pages (Spaces/Sites and review inbox) use the app frame
 // instead of the chat's main marker. Keep controls and embedded content intact.
@@ -7,7 +7,8 @@ import { defaultPaint as paint, selectors } from "./profile-selectors.js";
 export const featureFrameSelector = paint.featureFrame;
 export const featureWorkspaceSelector = paint.workspaceRow;
 const protectedSelector = selectors(
-  '[hidden],[aria-hidden="true"],[data-coskin-ui],[data-coskin-decoration],[data-coskin-transition],iframe,webview,[role="dialog"],[role="menu"],[role="listbox"],[role="tooltip"],[popover],article,pre,canvas,video,input,textarea,[contenteditable="true"],.monaco-editor,.cm-editor',
+  '[hidden],[aria-hidden="true"]',
+  protectedContent,
   paint.pageProtect,
 );
 const layoutSelector = paint.pageLayout;

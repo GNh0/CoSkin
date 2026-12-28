@@ -1,5 +1,6 @@
 // @ts-check
 import { featurePagePaintSources } from "./page-surfaces.js";
+import { defaultPaint, ownedSelector, paintOf, protectedFooterSelector } from "./profile-selectors.js";
 import { defaultCompatibility } from "./app-compatibility.js";
 import {
   ComposerMaskStrategy,
@@ -35,19 +36,11 @@ const maskStrategy = new ComposerMaskStrategy();
 
 // Codex paint hooks come from the app profile's "paint" section; code owns
 // the boundaries. External webviews and editor content are excluded.
-const defaultPaint = defaultCompatibility.paint;
-/** @param {{ paint?: PaintHooks } | null | undefined} profile */
-const paintOf = (profile) => profile?.paint || defaultPaint;
 /** @param {PaintHooks} paint */
 const composerSelector = (paint) => paint.composerBody + "," + paint.composerRail;
 /** @param {PaintHooks} paint */
 const shellAnchorSelector = (paint) => paint.mainShell + "," + paint.paneShell;
-const protectedFooterSelector =
-  '[data-coskin-ui],[data-coskin-decoration],[data-coskin-transition],iframe,webview,[role="dialog"],[role="menu"],[role="listbox"],[role="tooltip"],[popover]';
 const contentBoundarySelector = paintBoundarySelector;
-export const surfaceBackingSelector = defaultPaint.surfaceBacking;
-export const surfaceFadeSelector = defaultPaint.surfaceFade;
-
 /** @param {Element} element @param {DOMRect} bounds */
 function coversShell(element, bounds) {
   const rect = element.getBoundingClientRect();
@@ -178,6 +171,7 @@ export function discoverPaintSources(
 ) {
   const context = discoveryContext(root, retained, profile, snapshot);
   const paint = paintOf(profile);
+  const { snapshot: pass } = context;
   if (target === "summary.surface")
     return [...root.querySelectorAll(paint.summaryHeader)]
       .filter(
@@ -185,8 +179,8 @@ export function discoverPaintSources(
           element.isConnected && !element.closest("[data-coskin-ui]"),
       )
       .map((element) => ({ element, clearImage: false, summaryHeader: true }));
-  const composer = target === "composer.surface";
-  if (!composer && target !== "app.background" && target !== "main.surface")
+  const composer = target === "composer.surface", app = target === "app.background";
+  if (!composer && !app && target !== "main.surface")
     return [];
   /** @type {PaintSource[]} */
   const sources = [];
@@ -195,17 +189,15 @@ export function discoverPaintSources(
     : paint.shell +
       "," +
       paint.footer +
-      (target === "app.background" ? "," + paint.threadFooter : "");
-  for (const element of context.snapshot.query(root, selector)) {
+      (app ? "," + paint.threadFooter : "");
+  for (const element of pass.query(root, selector)) {
     if (
       !element.isConnected ||
-      element.closest(
-        "[data-coskin-ui],[data-coskin-decoration],[data-coskin-transition]",
-      ) ||
+      element.closest(ownedSelector) ||
       (!composer && element.closest(contentBoundarySelector))
     )
       continue;
-    const rect = element.getBoundingClientRect();
+    const rect = pass.rect(element);
     if (rect.width <= 0 || rect.height <= 0) continue;
     if (composer) {
       sources.push({
@@ -215,7 +207,7 @@ export function discoverPaintSources(
       });
       continue;
     }
-    if (target === "app.background" && element.matches(paint.threadFooter)) {
+    if (app && element.matches(paint.threadFooter)) {
       // Focus mode can paint the footer itself. Its interactive sibling keeps
       // its own input/button paint; only this structural wrapper is cleared.
       if (nativeComposerFooter(element, paint))
@@ -231,7 +223,7 @@ export function discoverPaintSources(
         style.pointerEvents === "none" &&
         style.position === "absolute" &&
         (gradient ||
-          (target === "app.background" && solidComposerBackdrop(element, paint))) &&
+          (app && solidComposerBackdrop(element, paint))) &&
         !element.querySelector('button,input,textarea,[contenteditable="true"]')
       )
         sources.push({ element, clearImage: gradient });
@@ -244,7 +236,7 @@ export function discoverPaintSources(
     ) {
       const main =
         element.closest(paint.mainMarker) || element.closest(paint.mainFocus);
-      const bounds = main?.getBoundingClientRect();
+      const bounds = main && pass.rect(main);
       if (
         !bounds ||
         rect.width * rect.height < bounds.width * bounds.height * 0.8
@@ -271,42 +263,24 @@ export function discoverPaintSources(
         sources.push({ element, clearImage: false });
       }
   }
-  // Codex 26.1209 paints an opaque, pointer-events-none backing behind the main
-  // pane. It holds no content, so clearing it reveals the app background.
-  if (target === "app.background")
-    for (const element of root.querySelectorAll(paint.surfaceBacking)) {
-      if (
-        !element.isConnected ||
-        element.closest("[data-coskin-ui],[data-coskin-decoration]") ||
-        element.children.length
-      )
-        continue;
-      const rect = element.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0)
-        sources.push({ element, clearImage: false });
+  // The main backing and its top fade are both empty. Only the fade needs
+  // its gradient removed. Do not touch text, controls or embedded surfaces.
+  if (app) {
+    for (const element of pass.query(root, paint.surfaceBacking + "," + paint.surfaceFade)) {
+      if (!element.isConnected || element.children.length || element.textContent?.trim() ||
+          element.closest(context.boundary)) continue;
+      const { width, height } = pass.rect(element);
+      if (width <= 0 || height <= 0) continue;
+      const fade = element.matches(paint.surfaceFade);
+      if (!fade && Number(pass.style(element).zIndex) > 0) continue;
+      sources.push({ element, clearImage: fade });
     }
-  // Its header fade is a light gradient image that reads as a white band over
-  // a wallpaper; clear the image as well as the color.
-  if (target === "app.background")
-    for (const element of root.querySelectorAll(paint.surfaceFade)) {
-      if (
-        !element.isConnected ||
-        element.closest("[data-coskin-ui],[data-coskin-decoration]") ||
-        element.children.length
-      )
-        continue;
-      const rect = element.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0)
-        sources.push({ element, clearImage: true });
-    }
-  // A thread with a profile (pet) header paints the same light fade without the
-  // data-app-shell-fade marker: an unmarked, click-through gradient band
-  // spanning the top of the main surface. Only its image and color are cleared;
-  // the avatar and name inside it keep their own paint.
-  if (target === "app.background")
-    for (const main of root.querySelectorAll(paint.mainMarker)) {
-      const bounds = main.getBoundingClientRect();
+    // A profile header can use an unmarked gradient band. Preserve the avatar and name.
+    for (const main of pass.query(root, paint.mainMarker)) {
+      const bounds = pass.rect(main);
       if (bounds.width < 180 || bounds.height < 180) continue;
+      const underlay = pseudoStrategy.workspaceBackdrop(main, context);
+      if (underlay) sources.push(underlay);
       for (const element of main.querySelectorAll(paint.gradientBand)) {
         if (
           !element.isConnected ||
@@ -314,7 +288,7 @@ export function discoverPaintSources(
           element.closest(contentBoundarySelector)
         )
           continue;
-        const rect = element.getBoundingClientRect();
+        const rect = pass.rect(element);
         if (
           rect.width < bounds.width * 0.6 ||
           rect.height <= 0 ||
@@ -330,14 +304,13 @@ export function discoverPaintSources(
         sources.push({ element, clearImage: true });
       }
     }
-  if (target === "app.background")
     for (const element of root.querySelectorAll(paint.titlebar)) {
       if (
         !element.isConnected ||
         element.closest("[data-coskin-ui],[data-coskin-decoration]")
       )
         continue;
-      const rect = element.getBoundingClientRect();
+      const rect = pass.rect(element);
       if (rect.width <= 0 || rect.height <= 0) continue;
       // Codex 26.1209 also marks each pane's header as a titlebar. Only the
       // window's own top bar keeps the readable chrome fill; pane headers sit
@@ -345,12 +318,13 @@ export function discoverPaintSources(
       if (rect.top > 4) sources.push({ element, clearImage: false, chromeText: true });
       else sources.push({ element, clearImage: false, chromeHeader: true });
     }
+  }
   const plans = new Map(sources.map((source) => [source.element, source]));
   if (!composer)
     for (const source of maskStrategy.discover(context, (/** @type {Element} */ footer) =>
       nativeComposerFooter(footer, paint),
     )) {
-      if (target !== "app.background" && !source.clearImage) continue;
+      if (!app && !source.clearImage) continue;
       const old = plans.get(source.element);
       plans.set(source.element, {
         ...old,
@@ -359,7 +333,7 @@ export function discoverPaintSources(
       });
     }
   for (const source of plans.values())
-    source.pseudoBackdrops = pseudoStrategy.discover(source.element, context);
+    source.pseudoBackdrops ??= pseudoStrategy.discover(source.element, context);
   if (!composer)
     for (const source of pseudoStrategy.discoverPaneBackdrops(context))
       if (!plans.has(source.element)) plans.set(source.element, source);

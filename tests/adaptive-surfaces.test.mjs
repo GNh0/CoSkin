@@ -143,15 +143,111 @@ test("26.1218 paints an opaque ::before on the decorative aria-hidden backing, s
   const key = "--coskin-native-before-background";
   assert.equal(backing.style.getPropertyValue(key), "transparent");
   assert.equal(backing.style.getPropertyValue("--coskin-native-after-background"), "");
+  backing.pseudos["::before"] = { ...part, zIndex: "45" };
+  app.updatePaintSurfaces();
+  assert.equal(backing.style.getPropertyValue(key), "");
+  backing.pseudos["::before"] = part;
+  app.updatePaintSurfaces();
+  assert.equal(backing.style.getPropertyValue(key), "transparent");
   app.dispose();
   assert.equal(backing.style.getPropertyValue(key), "");
-  for (const unsafe of [{ content: '"label"' }, { width: "24px" }, { pointerEvents: "auto" }]) {
+  for (const unsafe of [{ content: '"label"' }, { width: "24px" }, { pointerEvents: "auto" }, { zIndex: "45" }]) {
     backing.pseudos["::before"] = { ...part, ...unsafe };
     assert.equal(find().pseudoBackdrops.length, 0);
   }
   backing.pseudos["::before"] = part;
+  backing.computed.zIndex = "50";
+  assert.equal(find(), undefined);
+  backing.computed.zIndex = "-1";
+  backing.pseudos["::before"] = { ...part, zIndex: "auto" };
+  assert.deepEqual([...find().pseudoBackdrops], ["before"]);
   backing.append(full(api, "button"));
   assert.ok(!find()?.pseudoBackdrops?.length);
+});
+
+test("a renamed workspace underlay needs one unambiguous, inert match behind the main page", () => {
+  const api = fixture();
+  const workspace = full(api, "div", { "data-app-shell-workspace": "true" });
+  const active = full(api);
+  api.main.remove();
+  api.root.append(workspace);
+  workspace.append(active);
+  active.append(api.main);
+  const add = () => {
+    const el = full(api, "div", { "data-future-panel": "true", "aria-hidden": "true" },
+      { position: "absolute", pointerEvents: "none" });
+    el.pseudos = {
+      "::before": { content: '""', position: "absolute", pointerEvents: "none", zIndex: "-1",
+        width: el.rect.width + "px", height: el.rect.height + "px", backgroundColor: "rgb(21, 24, 29)" },
+    };
+    workspace.prepend(el);
+    return el;
+  };
+  const backing = add(), part = backing.pseudos["::before"];
+  const find = (target, profile) => api.sources(target, new Map(), profile).find(s => s.element === backing);
+  assert.deepEqual([...find().pseudoBackdrops], ["before"]);
+  assert.equal(find().clearImage, false);
+  for (const target of ["main.surface", "composer.surface"]) assert.equal(find(target), undefined);
+  const app = api.decorate();
+  app.set({ background: { color: "#101727", opacity: .55 } });
+  const key = "--coskin-native-before-background";
+  assert.equal(backing.style.getPropertyValue(key), "transparent");
+  assert.equal(backing.style.getPropertyValue("background-color"), "transparent");
+  app.dispose();
+  assert.equal(backing.style.getPropertyValue("background-color"), "");
+  assert.equal(backing.style.getPropertyValue(key), "");
+  const duplicate = add();
+  assert.equal(find(), undefined);
+  duplicate.computed.zIndex = "-1";
+  duplicate.pseudos = {};
+  for (const fill of ["transparent", "rgba(255, 255, 255, 0)", "oklab(0.2 0 0 / 0)"]) {
+    duplicate.computed.backgroundColor = fill;
+    assert.ok(find());
+  }
+  duplicate.computed.backgroundColor = "rgb(12, 16, 26)";
+  duplicate.setAttribute("data-app-shell-surface-backing", "true");
+  assert.equal(find(), undefined);
+  duplicate.computed.backgroundColor = "transparent";
+  assert.equal(api.sources("app.background", new Map([[duplicate, {}]])).find(s => s.element === backing), undefined);
+  duplicate.computed.display = "none";
+  assert.ok(find());
+  duplicate.remove();
+  for (const [obj, key, bad] of [
+    [part, "zIndex", "auto"], [part, "pointerEvents", "auto"], [part, "content", '"label"'],
+    [backing.computed, "position", "relative"], [backing.computed, "pointerEvents", "auto"], [backing.computed, "zIndex", "50"],
+    [backing.rect, "x", backing.rect.x + 150], [backing.rect, "height", 90],
+    [backing, "textContent", "keep"], [api.main.computed, "visibility", "hidden"],
+  ]) {
+    const initial = obj[key];
+    obj[key] = bad;
+    assert.equal(find(), undefined, key);
+    obj[key] = initial;
+  }
+  for (const [el, key, value] of [
+    [workspace, "inert", ""], [workspace, "aria-hidden", "true"],
+    [workspace, "role", "dialog"], [backing, "role", "status"], [backing, "hidden", ""],
+  ]) {
+    el.setAttribute(key, value);
+    assert.equal(find(), undefined, key);
+    el.removeAttribute(key);
+  }
+  assert.equal(find("app.background", { ...api.defaultCompatibility, protect: ["[data-future-panel]"] }), undefined);
+  backing.computed.zIndex = "-1";
+  part.zIndex = "auto";
+  assert.deepEqual([...find().pseudoBackdrops], ["before"]);
+  delete backing.pseudos["::before"];
+  backing.computed.backgroundColor = "rgb(0, 0, 0)";
+  const flat = api.decorate();
+  flat.set({ background: { color: "#101727" } });
+  assert.equal(backing.style.getPropertyValue("background-color"), "transparent");
+  backing.rect.x += 24;
+  flat.updatePaintSurfaces();
+  assert.equal(backing.style.getPropertyValue("background-color"), "transparent");
+  flat.dispose();
+  backing.rect.x -= 24;
+  assert.ok(find());
+  backing.append(full(api, "button"));
+  assert.equal(find(), undefined);
 });
 
 test("full-pane empty pseudo backgrounds share ownership and restore without leaving style sheets after the last decoration", () => {

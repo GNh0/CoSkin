@@ -2,12 +2,11 @@
 import { defaultCompatibility } from "./app-compatibility.js";
 import { featurePageContentRoots } from "./page-surfaces.js";
 
-import { defaultPaint, paintOf, selectors } from "./profile-selectors.js";
+import { defaultPaint, paintOf, protectedContent, selectors } from "./profile-selectors.js";
 
 // Pane, shell and content-boundary hooks come from the app profile; the
 // generic boundary (CoSkin layers, embedded/editor/media content) is code-owned.
-const genericBoundary =
-  '[data-coskin-ui],[data-coskin-decoration],[data-coskin-transition],iframe,webview,[role="dialog"],[role="menu"],[role="listbox"],[role="tooltip"],[popover],article,pre,canvas,video,input,textarea,button,[contenteditable="true"],.monaco-editor,.cm-editor,[role="listitem"]';
+const genericBoundary = protectedContent + ',button,[role="listitem"]';
 /** @typedef {import("./app-profiles.js").ProfilePaint} ProfilePaint */
 /** @typedef {import("./app-compatibility.js").CompatibilityProfile} CompatibilityProfile */
 /** @typedef {Record<string, string>} SnapshotStyle */
@@ -255,14 +254,14 @@ function visible(el, ctx, allowHidden = false) {
  * @param {DOMRect} rect
  * @param {DOMRect} bounds
  */
-export function coversPane(rect, bounds, coverage = 0.85) {
+export function coversPane(rect, bounds, coverage = 0.85, tolerance = 0.08) {
   return (
     rect.width >= bounds.width * coverage &&
     rect.height >= bounds.height * coverage &&
-    rect.width <= bounds.width * 1.08 &&
-    rect.height <= bounds.height * 1.08 &&
-    Math.abs(rect.left - bounds.left) <= bounds.width * 0.08 &&
-    Math.abs(rect.top - bounds.top) <= bounds.height * 0.08
+    rect.width <= bounds.width * (1 + tolerance) &&
+    rect.height <= bounds.height * (1 + tolerance) &&
+    Math.abs(rect.left - bounds.left) <= bounds.width * tolerance &&
+    Math.abs(rect.top - bounds.top) <= bounds.height * tolerance
   );
 }
 
@@ -343,6 +342,37 @@ export class ShellSurfaceStrategy {
 }
 
 export class PseudoBackdropStrategy {
+  // Some builds put the backing beside the active page, outside the pane.
+  // Do not guess across workspaces, inside content or between overlapping layers.
+  /** @param {Element} main @param {DiscoveryContext} ctx @returns {SurfacePlan | undefined} */
+  workspaceBackdrop(main, ctx) {
+    const paint = paintOf(ctx.profile);
+    const parent = main.closest(paint.workspace);
+    if (!ctx.profile.pseudo.enabled || !parent || parent.children.length > 32 || !visible(main, ctx)) return;
+    const { snapshot } = ctx, bounds = snapshot.rect(main);
+    let match;
+    for (const el of parent.children) {
+      if (!el.matches('div[aria-hidden="true"]') || el.matches("[role],[hidden],[inert],[tabindex]") ||
+          el.children.length || el.textContent?.trim() || !visible(el, ctx, true)) continue;
+      const retained = ctx.retained.has(el);
+      const tolerance = retained ? 0.05 : 0.02;
+      if (!coversPane(snapshot.rect(el), bounds, 1 - tolerance, tolerance)) continue;
+      const s = snapshot.style(el);
+      if (s.position !== "absolute" || s.pointerEvents !== "none" || Number(s.zIndex) > 0) continue;
+      const pseudoBackdrops = this.discover(el, ctx, true);
+      // A pass after we cleared a flat fill sees our own transparent override.
+      const filled = retained || s.backgroundColor &&
+        !/^(?:transparent|(?:rgba\([^,]+,[^,]+,[^,]+,|.*\/)\s*0(?:\.0+)?%?\))$/.test(s.backgroundColor);
+      if (!pseudoBackdrops.length && !filled) continue;
+      if (el.matches(paint.surfaceBacking)) return;
+      // A flat fill without a pseudo-element needs independent evidence that
+      // the host itself sits behind the page. Never remove an image or border.
+      if (!pseudoBackdrops.length && !(Number(s.zIndex) < 0)) continue;
+      if (match) return;
+      match = { element: el, clearImage: false, pseudoBackdrops };
+    }
+    return match;
+  }
   /**
    * @param {DiscoveryContext} ctx
    * @returns {SurfacePlan[]}
@@ -387,12 +417,11 @@ export class PseudoBackdropStrategy {
    * @param {DiscoveryContext} ctx
    * @returns {string[]}
    */
-  discover(element, ctx) {
+  discover(element, ctx, backing = element.matches(paintOf(ctx.profile).surfaceBacking)) {
     if (!ctx.profile.pseudo.enabled) return [];
     // Codex's pane backing is hidden from accessibility, not from paint.
     // Only its empty, non-interactive underlay is disposable. The ::after
     // above the chat carries native chrome and must remain untouched.
-    const backing = element.matches(paintOf(ctx.profile).surfaceBacking);
     if (!visible(element, ctx, backing) || (backing && element.children.length)) return [];
     const bounds = ctx.snapshot.rect(element);
     if (bounds.width < 180 || bounds.height < 180) return [];
@@ -410,7 +439,11 @@ export class PseudoBackdropStrategy {
         !["absolute", "fixed"].includes(s.position)
       )
         continue;
-      if (s.pointerEvents !== "none" && (backing || !(Number(s.zIndex) < 0))) continue;
+      const z = Number(s.zIndex) || 0;
+      if (backing) {
+        const host = Number(ctx.snapshot.style(element).zIndex) || 0;
+        if (s.pointerEvents !== "none" || host > 0 || z > 0 || (!z && !host)) continue;
+      } else if (s.pointerEvents !== "none" && z >= 0) continue;
       /** @type {(value: string, extent: number, start: string, end: string) => number} */
       const size = (value, extent, start, end) => {
         if (value !== "auto") return parseFloat(value);

@@ -248,6 +248,7 @@
     "computer": "[data-codex-cloud-computer],[data-dot-computer-preview]",
     "fileTree": "file-tree-container[data-file-tree-virtualized=\"true\"]",
     "surfaceBacking": "[data-app-shell-surface-backing=\"true\"]",
+    "workspace": "[data-app-shell-workspace=\"true\"]",
     "surfaceFade": "[data-app-shell-fade=\"true\"]",
     "gradientBand": ".pointer-events-none",
     "titlebar": "header.h-toolbar.draggable,[data-app-shell-titlebar=\"true\"]",
@@ -323,7 +324,7 @@
       "[data-file-tree-virtualized]",
       "[role=\"tooltip\"][data-side=\"right\"]"
     ],
-    "discoverySelf": "[data-thread-scroll-footer],[data-codex-composer-root],[data-composer-body],[data-app-shell-main-surface],[data-app-shell-focus-area=\"main\"]",
+    "discoverySelf": "[data-thread-scroll-footer],[data-codex-composer-root],[data-composer-body],[data-app-shell-main-surface],[data-app-shell-focus-area=\"main\"],[data-app-shell-workspace],[data-app-shell-workspace] > div[aria-hidden=\"true\"]",
     "contentMarkers": "[data-message-id],[data-message-author-role],.message-bubble,[data-file-tree-virtualized]",
     "observedAttributes": [
       "data-composer-surface-variant",
@@ -334,6 +335,8 @@
       "data-project-id",
       "data-state",
       "data-app-shell-main-surface",
+      "data-app-shell-surface-backing",
+      "data-app-shell-workspace",
       "data-app-shell-frame",
       "data-app-shell-page-surface",
       "data-app-shell-workspace-row",

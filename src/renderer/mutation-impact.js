@@ -10,10 +10,8 @@ import { featurePageMutationNeedsDiscovery } from "./page-surfaces.js";
 import { compatibilityMutationNeedsDiscovery } from "./surface-discovery.js";
 import { defaultCompatibility } from "./app-compatibility.js";
 import { paintBoundarySelector } from "./surface-discovery.js";
-import { paintOf } from "./profile-selectors.js";
+import { ownedSelector, paintOf } from "./profile-selectors.js";
 
-const ownedSelector =
-  "[data-coskin-ui],[data-coskin-decoration],[data-coskin-transition]";
 // Generic structure; the Codex markers worth a rediscovery come from the app
 // profile ("paint.discoveryMarkers"), together with the greeting hooks.
 const genericDiscovery = [

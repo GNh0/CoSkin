@@ -143,14 +143,19 @@ export class Decoration {
     this.updatePaintSurfaces();
   }
   updatePaintSurfaces() {
+    if (!this.target.paintSources && !this.paintSources.size) return;
     const descriptors = this.target.paintSources?.(this.paintSources) || [];
-    const current = descriptors.map((source) => source.element);
+    const current = new Map(descriptors.map(source => [source.element, source]));
     for (const [element, original] of this.paintSources) {
-      if (current.includes(element)) continue;
-      this.restorePaintSurface(original);
-      this.paintSources.delete(element);
+      const next = current.get(element);
+      if (!next || next.pseudoOnly && !original.pseudoOnly ||
+          next.preserveBackground && !original.preserveBackground ||
+          original.clearImage && !next.clearImage ||
+          original.clearShadow && !next.clearShadow ||
+          original.clearBorder && !next.clearBorder) this.restorePaintSurface(original);
     }
-    for (const source of descriptors) {
+    this.paintSources = current;
+    for (const source of current.values()) {
       const {
         element,
         clearImage,
@@ -161,7 +166,6 @@ export class Decoration {
         clearBorder,
         clearShadow,
       } = source;
-      this.paintSources.set(element, source);
       if (this.style?.background && !source.pseudoOnly) {
         const paint =
           summaryHeader || chromeHeader || panelBackdrop
@@ -302,58 +306,7 @@ export class Decoration {
           "transparent",
           "important",
         );
-        for (const surface of this.paintSurfaces) {
-          if (surface.pseudoOnly) continue;
-          if (surface.clearBorder)
-            this.paintScope.set(surface.element, "border-color", "transparent");
-          if (surface.clearShadow)
-            this.paintScope.set(surface.element, "box-shadow", "none");
-          if (!surface.preserveBackground)
-            this.paintScope.set(
-              surface.element,
-              "background-color",
-              surface.summaryHeader ||
-                surface.chromeHeader ||
-                surface.panelBackdrop
-                ? rgba(
-                    v.color,
-                    surface.chromeHeader
-                      ? 0.96
-                      : surface.panelBackdrop
-                        ? 0.45
-                        : (v.opacity ?? 1),
-                  )
-                : "transparent",
-              "important",
-            );
-          if (surface.chromeHeader || surface.chromeText)
-            this.paintChromeText(surface.element);
-          if (surface.summaryHeader)
-            this.paintScope.set(
-              surface.element,
-              "--coskin-summary-header-paint",
-              rgba(v.color, v.opacity ?? 1),
-            );
-          if (surface.fileTree) {
-            this.paintScope.set(
-              surface.element,
-              "--trees-bg-override",
-              "transparent",
-            );
-            this.paintScope.set(
-              surface.element,
-              "--color-surface",
-              "transparent",
-            );
-          }
-          if (surface.clearImage)
-            this.paintScope.set(
-              surface.element,
-              "background-image",
-              "none",
-              "important",
-            );
-        }
+        // position() refreshes the native surfaces once after all layers change.
         this.root.style.borderRadius =
           ["app.background", "main.surface"].includes(this.target.target) ||
           this.style.border?.radiusPx == null
