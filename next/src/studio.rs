@@ -8,7 +8,7 @@ use crate::{
 };
 use std::{path::PathBuf, sync::Arc, thread};
 use tao::{
-    dpi::LogicalSize,
+    dpi::{LogicalSize, PhysicalPosition},
     event::{ElementState, Event, MouseButton, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
     keyboard::KeyCode,
@@ -66,6 +66,22 @@ enum Phase {
     Saving,
     Closing,
 }
+// Tao suppresses duplicate physical positions, including the first move
+// after re-entry. Keep the coordinates, but never hit-test outside the window.
+#[derive(Default)]
+struct Pointer {
+    last: Option<PhysicalPosition<f64>>,
+    inside: bool,
+}
+impl Pointer {
+    fn point(&self, scale: f64) -> Option<[f32; 2]> {
+        if !self.inside {
+            return None;
+        }
+        let p = self.last?.to_logical::<f32>(scale);
+        Some([p.x, p.y])
+    }
+}
 pub struct Studio {
     pub window: Window,
     pub active: Arc<Theme>,
@@ -94,7 +110,7 @@ pub struct Studio {
     pub hover: Option<Action>,
     pub focus: Option<Action>,
     pub controls: Vec<(Action, Box2)>,
-    pointer: Option<[f32; 2]>,
+    pointer: Pointer,
     pressed: Option<Action>,
     shift: bool,
     palette: [u32; 16],
@@ -185,7 +201,7 @@ pub fn open() -> Result<()> {
         registered: 0,
         hover: None,
         focus: None,
-        pointer: None,
+        pointer: Pointer::default(),
         pressed: None,
         shift: false,
         controls: Vec::new(),
@@ -324,7 +340,7 @@ impl Studio {
         self.window.request_redraw()
     }
     fn hit(&self) -> Option<Action> {
-        let point = self.pointer?;
+        let point = self.pointer.point(self.window.scale_factor())?;
         self.controls
             .iter()
             .find(|(_, area)| canvas::contains(*area, point))
@@ -394,13 +410,18 @@ impl Studio {
                 }
                 self.redraw()
             }
-            CursorMoved { position, .. } => {
-                let pos = position.to_logical::<f32>(self.window.scale_factor());
-                self.pointer = Some([pos.x, pos.y]);
-                if !self.busy()
-                    && let Some(Action::Tune(slider)) = self.pressed
-                {
-                    self.drag(slider, pos.x)
+            CursorEntered { .. } | CursorMoved { .. } => {
+                self.pointer.inside = true;
+                if let CursorMoved { position, .. } = event {
+                    self.pointer.last = Some(position);
+                    if !self.busy()
+                        && let Some(Action::Tune(slider)) = self.pressed
+                    {
+                        self.drag(
+                            slider,
+                            position.to_logical::<f32>(self.window.scale_factor()).x,
+                        )
+                    }
                 }
                 let hover = self.hit();
                 if hover != self.hover {
@@ -414,7 +435,7 @@ impl Studio {
                 }
             }
             CursorLeft { .. } => {
-                self.pointer = None;
+                self.pointer.inside = false;
                 self.hover = None;
                 self.pressed = None;
                 self.redraw()
@@ -428,7 +449,8 @@ impl Studio {
                 self.focus = None;
                 if state == ElementState::Pressed {
                     self.pressed = self.hit();
-                    if let (Some(Action::Tune(slider)), Some([x, _])) = (self.pressed, self.pointer)
+                    if let (Some(Action::Tune(slider)), Some([x, _])) =
+                        (self.pressed, self.pointer.point(self.window.scale_factor()))
                     {
                         self.drag(slider, x)
                     }
@@ -1122,6 +1144,18 @@ fn export_notice(mask: u8, keep: bool, origin: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::export_notice as notice;
+    #[test]
+    fn reentry_without_motion_reuses_physical_coordinates_at_current_scale() {
+        let mut pointer = super::Pointer::default();
+        assert_eq!(pointer.point(1.), None);
+        pointer.inside = true;
+        pointer.last = Some(super::PhysicalPosition::new(825., 600.));
+        assert_eq!(pointer.point(1.), Some([825., 600.]));
+        pointer.inside = false;
+        assert_eq!(pointer.point(1.), None);
+        pointer.inside = true;
+        assert_eq!(pointer.point(1.5), Some([550., 400.]));
+    }
     #[test]
     fn export_notice_matches_selected_apps() {
         for mask in 0..64 {
