@@ -1,6 +1,7 @@
 //! Silent, opt-in previews and continuous playback. Only the worker touches COM and the file.
 //! The window holds one frame, and at most one newer frame waits for redraw.
 mod gpu;
+mod reel;
 use crate::{package::Source, theme::Result};
 use std::{
     io::Write,
@@ -187,6 +188,13 @@ fn decode(
     let reader = open(&stream, ext, device).map_err(|_| "codec")?;
     let native = unsafe { reader.GetNativeMediaType(VIDEO, 0) }.map_err(|_| "codec")?;
     let rotation = unsafe { native.GetUINT32(&MF_MT_VIDEO_ROTATION) }.unwrap_or(0);
+    let mut cache = (repeat
+        && *device == Device::Software
+        && dimensions(&native).is_ok_and(|(w, h)| w * h >= 3840 * 2160)
+        && reel::short(&reader, rate))
+    .then(reel::Reel::default);
+    let mut retry = false;
+    let mut retried = false;
     let mut t0 = None;
     let mut last = Duration::ZERO;
     let mut next = Duration::ZERO;
@@ -219,8 +227,18 @@ fn decode(
             if !wait_until(clock, end.max(Duration::from_millis(50)), &running) {
                 return Ok(());
             }
+            if let Some(cache) = cache.take() {
+                // Release full-size decoder buffers and the temporary file before repeating.
+                drop((sample, reader, readback, stream, native));
+                return cache.replay(end, running, frame);
+            }
             unsafe { reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &0i64.into()) }
                 .map_err(|_| "seek")?;
+            if retry && !retried {
+                cache = Some(reel::Reel::default());
+                retried = true;
+                retry = false;
+            }
             next = Duration::ZERO;
             last = Duration::ZERO;
             empty = 0;
@@ -234,7 +252,17 @@ fn decode(
             continue;
         };
         empty = 0;
+        let first = t0.is_none();
         let (clock, due) = timing(&mut t0, stamp, rate, repeat);
+        if cache.is_some()
+            && !first
+            && (due.is_zero() || clock.elapsed().saturating_sub(due) > Duration::from_millis(150))
+        {
+            // A stall or resume can reset our clock. Allow one clean pass on
+            // the next loop, never retry when the cache exceeds its budget.
+            cache = None;
+            retry = true;
+        }
         if due.is_zero() {
             next = Duration::ZERO;
             last = Duration::ZERO;
@@ -250,14 +278,23 @@ fn decode(
             .unwrap_or(400_000)
             .clamp(1, 50_000_000);
         end = due + Duration::from_micros(period as u64 / 10).div_f64(rate);
-        if due < next && clock.elapsed().saturating_sub(last) < Duration::from_millis(100) {
+        if due < next
+            && (cache.is_some()
+                || clock.elapsed().saturating_sub(last) < Duration::from_millis(100))
+        {
             continue;
         }
         if !wait_until(clock, due, &running) {
             return Ok(());
         }
         last = clock.elapsed();
-        next = (next + Duration::from_millis(50)).max(last + Duration::from_millis(6));
+        next = if cache.is_some() {
+            // Choose the first presentation timestamp in each 50ms interval.
+            // A slow first pass must not bake playback jitter into the loop.
+            reel::boundary(due)
+        } else {
+            (next + Duration::from_millis(50)).max(last + Duration::from_millis(6))
+        };
         let format = unsafe { reader.GetCurrentMediaType(VIDEO) }.map_err(|_| "codec")?;
         let layout = Frame::read(&format, rotation)?;
         let buffer = unsafe { sample.ConvertToContiguousBuffer() }.map_err(|_| "decode")?;
@@ -270,12 +307,22 @@ fn decode(
                 layout.rows
             );
         }
+        let mut push = |img: Pixmap| {
+            if let Some(c) = &mut cache {
+                frame(img.clone());
+                if !c.add(img, due) {
+                    cache = None;
+                }
+            } else {
+                frame(img)
+            }
+        };
         if let Ok(surface) = buffer.cast::<IMFDXGIBuffer>() {
             #[cfg(test)]
             if std::env::var("COSKIN_DXVA").as_deref() == Ok("fault") {
                 return Err("decode");
             }
-            frame(readback.copy(surface, layout).map_err(|_| "decode")?);
+            push(readback.copy(surface, layout).map_err(|_| "decode")?);
             continue;
         }
         let mut data = std::ptr::null_mut();
@@ -289,7 +336,7 @@ fn decode(
             layout.scale(unsafe { std::slice::from_raw_parts(data, len as usize) })
         };
         unsafe { buffer.Unlock() }.map_err(|_| "decode")?;
-        frame(image?);
+        push(image?);
     }
     if t0.is_some() || !running() {
         Ok(())

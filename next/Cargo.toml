@@ -1,6 +1,6 @@
 [package]
 name = "coskin"
-version = "0.2.0-alpha.10"
+version = "0.2.0-alpha.11"
 edition = "2024"
 publish = false
 
@@ -8,6 +8,7 @@ publish = false
 winresource = "0.1"
 
 [dependencies]
+flate2={version="1.2", default-features=false,features=["zlib-rs"]}
 zip = {version="9.10", default-features=false, features=["deflate-flate2-zlib-rs"]}
 tao = {version="0.38", default-features=false, features=["rwh_06"]}
 tiny-skia = {version="0.11", default-features=false, features=["std","simd"]}

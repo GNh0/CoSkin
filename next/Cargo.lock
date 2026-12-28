@@ -242,8 +242,9 @@ dependencies = [
 
 [[package]]
 name = "coskin"
-version = "0.2.0-alpha.10"
+version = "0.2.0-alpha.11"
 dependencies = [
+ "flate2",
  "image",
  "rfd",
  "serde_json",
