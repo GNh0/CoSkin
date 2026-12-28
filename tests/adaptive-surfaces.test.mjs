@@ -1,4 +1,5 @@
 import test from "node:test";
+import { mutationNeedsDiscovery } from "../src/renderer/mutation-impact.js";
 import assert from "node:assert/strict";
 import { fixture } from "./paint-fixture.mjs";
 import { AppCompatibility } from "../src/renderer/app-compatibility.js";
@@ -249,6 +250,94 @@ test("a renamed workspace underlay needs one unambiguous, inert match behind the
   assert.ok(find());
   backing.append(full(api, "button"));
   assert.equal(find(), undefined);
+});
+
+test("a renamed backing survives transparent layout wrappers without entering a hidden or ambiguous branch", () => {
+  const api = fixture();
+  const div = (attrs = {}, style = {}) => full(api, "div", attrs, style);
+  const ws = div({ "data-app-shell-workspace": "true" });
+  const group = div({}, { display: "contents" });
+  const nested = div({}, { display: "contents" });
+  const page = div();
+  api.main.remove();
+  api.root.append(ws);
+  ws.append(group, page);
+  page.append(api.main);
+  group.append(nested);
+  const add = (parent) => {
+    const el = div({ "aria-hidden": "true" }, {
+      position: "absolute", pointerEvents: "none",
+    });
+    el.pseudos = { "::before": {
+      content: '""', position: "absolute", pointerEvents: "none", zIndex: "-1",
+      width: el.rect.width + "px", height: el.rect.height + "px", backgroundColor: "black",
+    } };
+    parent.append(el);
+    return el;
+  };
+  group.rect.width = nested.rect.width = 0;
+  group.rect.height = nested.rect.height = 0;
+  const backing = add(nested);
+  const app = api.decorate();
+  app.set({ background: { color: "#182038" } });
+  const key = "--coskin-native-before-background";
+  const check = (keep, why) => {
+    app.updatePaintSurfaces();
+    assert.equal(backing.style.getPropertyValue(key), keep ? "transparent" : "", why);
+    assert.equal(group.style.getPropertyValue(key), "");
+  };
+  check(true, "two layout wrappers");
+  nested.nodeType = group.nodeType = backing.nodeType = 1;
+  const changed = (addedNodes, removedNodes) => mutationNeedsDiscovery([
+    { type: "childList", target: nested, addedNodes, removedNodes }
+  ]);
+  assert.equal(changed([backing], []), true);
+  assert.equal(changed([], [backing]), true);
+  const incoming = Object.assign(div({}, {display: "contents"}), {nodeType: 1});
+  incoming.append(div({"aria-hidden": "true"}));
+  assert.equal(changed([incoming], []), true);
+  assert.equal(changed([Object.assign(div(), {nodeType: 1})], []), false);
+  api.root.setAttribute("data-app-shell-focus-area", "main");
+  assert.equal(changed([backing], []), true, "workspace inside a shell");
+  assert.equal(changed([], [backing]), true, "backing removed from layout group");
+  api.root.removeAttribute("data-app-shell-focus-area");
+  const sibling = add(page);
+  check(false, "duplicate along the active ancestor chain");
+  backing.remove();
+  check(false, "detached");
+  assert.equal(sibling.style.getPropertyValue(key), "transparent");
+  sibling.remove();
+  nested.append(backing);
+  check(true, "moved back");
+  assert.equal(sibling.style.getPropertyValue(key), "");
+  const ignored = add(api.main);
+  check(true, "leave message content alone");
+  assert.equal(ignored.style.getPropertyValue(key), "");
+  ignored.remove();
+  for (const [attr, value] of [
+    ["inert", ""], ["aria-hidden", "true"], ["hidden", ""],
+    ["role", "dialog"], ["tabindex", "0"], ["data-app-shell-workspace", "true"],
+  ]) {
+    group.setAttribute(attr, value);
+    check(false, attr);
+    group.removeAttribute(attr);
+    check(true, "restore " + attr);
+  }
+  group.computed.display = "block";
+  check(false, "ordinary layout boundary");
+  group.computed.display = "contents";
+  const other = add(ws);
+  check(false, "overlapping backdrops");
+  assert.equal(other.style.getPropertyValue(key), "");
+  other.remove();
+  check(true, "single candidate again");
+  for (let n = 0; n < 28; n++) nested.append(div());
+  check(false, "budget applies across wrapper levels");
+  nested.children.at(-1).remove();
+  check(true, "32 elements in all");
+  app.dispose();
+  assert.equal(backing.style.getPropertyValue(key), "");
+  assert.equal(api.document.head.children.length, 0);
 });
 
 test("full-pane empty pseudo backgrounds share ownership and restore without leaving style sheets after the last decoration", () => {

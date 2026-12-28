@@ -152,6 +152,10 @@ export function fixture() {
       this.parentElement = null;
       this.isConnected = false;
     }
+    contains(el) {
+      for (let p = el; p; p = p.parentElement) if (p === this) return true;
+      return false;
+    }
     matches(selector) {
       return match(this, selector);
     }

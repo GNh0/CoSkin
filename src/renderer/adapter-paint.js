@@ -6,6 +6,7 @@ import {
   ComposerMaskStrategy,
   PseudoBackdropStrategy,
   ShellSurfaceStrategy,
+  coversPane,
   discoveryContext,
   paintBoundarySelector,
   surfaceFixPaintSources,
@@ -43,13 +44,7 @@ const shellAnchorSelector = (paint) => paint.mainShell + "," + paint.paneShell;
 const contentBoundarySelector = paintBoundarySelector;
 /** @param {Element} element @param {DOMRect} bounds */
 function coversShell(element, bounds) {
-  const rect = element.getBoundingClientRect();
-  return (
-    rect.width >= bounds.width * 0.85 &&
-    rect.height >= bounds.height * 0.85 &&
-    Math.abs(rect.left - bounds.left) <= bounds.width * 0.08 &&
-    Math.abs(rect.top - bounds.top) <= bounds.height * 0.08
-  );
+  return coversPane(element.getBoundingClientRect(), bounds, 0.85, 0.08, Infinity);
 }
 
 /**
@@ -64,8 +59,15 @@ export function shellPaintMutationNeedsDiscovery(record, paint = defaultPaint) {
     target.closest(contentBoundarySelector)
   )
     return false;
-  const anchor = target.closest(shellAnchorSelector(paint));
-  if (!anchor) return false;
+  if (!target.closest(paint.mainMarker) && target.closest(paint.workspace)) {
+    // A replacement may be mounted in a layout group outside the main pane.
+    // Do not measure the group: display:contents has an empty client rectangle.
+    const selector = 'div[aria-hidden="true"]';
+    const changes = /** @type {Element[]} */ ([...record.addedNodes, ...record.removedNodes]);
+    if (changes.some((node) =>
+      node.nodeType === 1 && (node.matches(selector) || node.querySelector(selector)))) return true;
+  }
+  if (!target.closest(shellAnchorSelector(paint))) return false;
   const bounds = target.getBoundingClientRect();
   if (bounds.width < 180 || bounds.height < 180) return false;
   return [.../** @type {NodeListOf<Element>} */ (record.addedNodes)].some(
