@@ -83,7 +83,8 @@ H.264 미리보기에서는 Windows 디코더가 지원할 때 작업 스레드�
 Windows x64 MSVC, Windows SDK, Rust stable을 사용합니다. 저장소의 `assets`에 있는 ICO, SVG, PNG를 참조합니다. 실행에는 .NET, Node, WebView2가 필요 없습니다. 통합 테스트에는 Node 22 이상, 패키징에는 Python 3이 필요합니다.
 
 ```powershell
-cd next
+Set-Location next
+node --test tools/soak.test.mjs
 cargo test --release --locked
 cargo build --release --locked
 node tools/smoke.mjs target/release/coskin.exe
@@ -91,6 +92,16 @@ python tools/package.py ../dist/next-build
 ```
 
 움직이는 테스트 영상의 경로를 `COSKIN_MOVIE` 환경 변수로 지정하고 `cargo test --release --locked real_decoder -- --ignored --nocapture`로 Windows 디코더까지 검사할 수 있습니다. 동작이 계속되는 시험 파일이면 `COSKIN_MIN_FRAMES`에 표시할 최소 프레임 수를 지정해 끊김도 검사할 수 있습니다. 미리보기는 초당 최대 20장으로 제한됩니다.
+
+창에 배경이 유지되는지 확인할 때는 테스트할 앱만 지정하세요. 아래 명령은 이미 열려 있는 Codex 창에 6% 농도로 영상을 겹쳐 표시합니다. 실행 중에는 창을 최소화하지 마세요.
+
+```powershell
+node tools/soak.mjs codex C:\Tests\motion.mp4 1867
+```
+
+- 첫 인수로 `codex`, `claude`, `orca`, `t3`, `paseo`, `antigravity` 중 하나를 선택합니다. 두 번째 인수에 `current`를 쓰면 보관함의 전역 테마를 엽니다. 마지막 숫자는 초 단위입니다.
+- 계속 움직이는 영상으로 시험합니다. 표시 시작 뒤 중단되거나, 대상이 하나도 맞지 않는 프레임이 있거나, 갱신 간격이 1초를 넘거나, 1초 이상에 걸친 표본 구간에서 영상 변화가 없으면 실패합니다. 초기 로딩에는 2초의 여유를 둡니다.
+- 실제 앱에서 발생한 모든 순간을 검사할 수는 없습니다. 예를 들어 여러 창 중 하나만 맞아도 해당 프레임은 표시된 것으로 집계합니다. 앱별 전체 화면이나 대화 내용은 저장하지 않습니다. 텍스트로 저장해 둔 `real_window` 테스트 기록은 `node tools/soak.mjs --log C:\Tests\run.log 1867`로 다시 검사할 수 있습니다.
 
 Claude Code가 설치되어 있으면 통합 테스트에 `--claude`를 추가해 임시 폴더에서 공식 테스트를 실행합니다.
 

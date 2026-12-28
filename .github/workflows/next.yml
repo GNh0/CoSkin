@@ -26,5 +26,6 @@ jobs:
       - run: cargo +stable fmt --check
       - run: cargo +stable test --release --locked
       - run: cargo +stable build --release --locked
+      - run: node --test tools/soak.test.mjs
       - run: node tools/smoke.mjs target/release/coskin.exe
       - run: python tools/package.py ../dist/next-build
