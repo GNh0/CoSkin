@@ -27,6 +27,7 @@ import { applicationLocale, observeApplicationLocale } from "./locale.js";
 import { capabilities } from "../core/engine.ts";
 import { validateThemeDocument } from "../core/theme-document.ts";
 import { CodexAdapter } from "./adapter.js";
+import { FILTERS } from "./locator.js";
 import { McpAppBackground } from "./mcp-app-background.js";
 import { guestBridgeSource } from "./guest-bridge.js";
 import { DecorationManager } from "./decoration-manager.js";
@@ -98,6 +99,8 @@ export async function validateDocument(doc) {
   return validateThemeDocument(doc, version && /^\d+\.\d+\.\d+$/.test(version) ? version : "0.1.9");
 }
 export class Controller {
+  /** @type {ResizeObserver | undefined} */
+  splitObserver;
   /** @returns {MediaRepository} */
   get mediaRepository() {
     if (!this.mediaStore) {
@@ -555,7 +558,7 @@ export class Controller {
     const locator = this.adapter.locator;
     if (!locator?.missingCore?.size) return;
     let recovered = false;
-    for (const name of locator.missingCore)
+    for (const name of locator.missingCore.keys())
       if (locator.resolve(name).status === "found") recovered = true;
     if (recovered) {
       this.adapter.paintDiscovery.invalidate();
@@ -877,6 +880,7 @@ export class Controller {
     if (this.suspended === value) return;
     this.suspended = value;
     if (value) {
+      this.splitObserver?.disconnect();
       this.stopRecovery();
       this.stopReplay(false);
       for (const d of this.decorations.values()) {
@@ -1119,6 +1123,16 @@ export class Controller {
     const backgroundStarted = performance.now();
     if (!partial) {
       this.backgroundView?.refresh();
+      // A second, already mounted pane can grow without any DOM change
+      // while another pane keeps main.surface healthy.
+      this.splitObserver?.disconnect();
+      const panes = this.adapter.locator?.inactiveMains;
+      if (panes?.size && !this.adapter.locator.missingCore.has("main.surface")) {
+        this.splitObserver ??= new ResizeObserver(entries => {
+          if (entries.some(({ target }) => FILTERS.visible(target))) this.schedule();
+        });
+        for (const pane of panes) this.splitObserver.observe(pane);
+      }
       this.watchMissing();
     }
     this.renderTimings ??= [];
@@ -1277,6 +1291,7 @@ export class Controller {
     if (this.affectedFrame) cancelAnimationFrame(this.affectedFrame);
     this.viewportObserver?.disconnect();
     this.resizeObserver?.disconnect();
+    this.splitObserver?.disconnect();
     this.events?.abort();
     this.observer?.disconnect();
     this.adapter.compatibility?.dispose();

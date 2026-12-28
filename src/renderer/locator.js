@@ -371,9 +371,12 @@ export class Locator {
     this.now = options.now || (() => Date.now());
     /** @type {Map<string, ResolutionRecord>} */
     this.records = new Map();
-    /** @type {Set<string>} */
-    this.missingCore = new Set();
+    /** @type {Map<string, number>} Start a new episode only for the target that disappeared. */
+    this.missingCore = new Map();
     this.lossRevision = 0;
+    this.pageOpen = false;
+    /** @type {Set<Element>} */
+    this.inactiveMains = new Set();
     /** @type {Map<string, Element[]> | null} */
     this.queryCache = null;
     /** @type {Map<string, TargetSpec | null>} */
@@ -621,7 +624,11 @@ export class Locator {
   allowed(el, spec, options) {
     if (options.ignore && options.ignore === el) return false;
     if (spec.exclude && el.closest?.(spec.exclude)) return false;
-    for (const name of spec.filter || []) if (!FILTERS[name](el)) return false;
+    for (const name of spec.filter || []) if (!FILTERS[name](el)) {
+      if (name === "visible" && options.record !== false && !options.primaryOnly && spec === this.spec("main.surface"))
+        this.inactiveMains.add(el);
+      return false;
+    }
     return true;
   }
   /**
@@ -651,6 +658,11 @@ export class Locator {
     if (!spec) {
       result.status = "unsupported";
       return result;
+    }
+    if (name === "main.surface" && options.record !== false && !options.primaryOnly) this.inactiveMains.clear();
+    if (this.pageOpen && name === "main.surface") {
+      result.status = "covered";
+      return this.record(result, options);
     }
     if (this.disabled(name)) {
       result.status = "disabled";
@@ -769,8 +781,7 @@ export class Locator {
     if (options.record === false || options.primaryOnly) return result;
     if (result.expect === "core") {
       if (result.status === "missing" || result.status === "ambiguous") {
-        if (!this.missingCore.has(result.name)) this.lossRevision++;
-        this.missingCore.add(result.name);
+        if (!this.missingCore.has(result.name)) this.missingCore.set(result.name, ++this.lossRevision);
       } else this.missingCore.delete(result.name);
     }
     this.records.set(result.name, {
@@ -838,7 +849,7 @@ export class Locator {
       (kind === "anchor" ? anchors : targets)[name] = entry;
       if (entry.status === "unresolved") summary.unresolved.push(name);
       if (entry.status === "disabled") summary.disabled.push(name);
-      if (entry.expect === "core") {
+      if (entry.expect === "core" && entry.status !== "covered") {
         summary.core++;
         if (entry.status === "found") summary.coreFound++;
         else summary.missing.push(name);

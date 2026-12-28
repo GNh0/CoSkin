@@ -176,6 +176,7 @@ export class Panel {
     this.entry.style.background = "transparent";
     if (this.session.view.kind === "page") this.session.hide();
     this.pageCleanup?.();
+    if (this.pageCleanup) this.c.schedule();
     this.pageCleanup = null;
     this.host.hidden = true;
   }

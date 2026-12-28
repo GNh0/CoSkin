@@ -256,6 +256,11 @@ test("a changed main marker still resolves through a workspace chat, never a dia
   assert.equal(result.elements[0] === main, true);
   assert.equal(result.strategy, "structure");
   assert.equal(result.fallback, true);
+  workspace.setAttribute("data-app-shell-focus-area", "main");
+  assert.equal(adapter.locator.resolve("main.surface").elements[0] === main, true);
+  workspace.setAttribute("data-app-shell-focus-area", "right-panel");
+  assert.equal(adapter.locator.resolve("main.surface").status, "missing");
+  workspace.removeAttribute("data-app-shell-focus-area");
   main.rect = [0, 0, 0, 0];
   assert.equal(adapter.locator.resolve("main.surface").status, "missing");
 });
@@ -465,6 +470,39 @@ function recoveryFixture(t) {
   return { controller, adapter, hide, document };
 }
 
+test("a second inactive chat is tracked without disturbing the visible chat", () => {
+  const document = load(), pane = byFixtureId(document, "cached-main");
+  const adapter = new CodexAdapter(document, "26.1218.51550");
+  assert.equal(discover(adapter).filter(([key]) => key === "main.surface").length, 1);
+  assert.ok(adapter.locator.inactiveMains.has(pane));
+  assert.equal(adapter.locator.missingCore.size, 0);
+  pane.rect = [600, 0, 600, 700];
+  assert.equal(discover(adapter).filter(([key]) => key === "main.surface").length, 2);
+  assert.equal(adapter.locator.inactiveMains.size, 0);
+});
+
+test("the library covers only main, then resumes discovery on close even when it is still hidden", (t) => {
+  const { controller, adapter, hide } = recoveryFixture(t);
+  const restore = hide("main");
+  adapter.setPageOpen(true);
+  const covered = controller.locatorHealth();
+  assert.equal(covered.pageOpen, true);
+  assert.equal(covered.targets["main.surface"].status, "covered");
+  assert.equal(covered.summary.coreFound, 5);
+  assert.equal(covered.summary.core, 5);
+  assert.equal(controller.recoveryTimer, undefined);
+  t.mock.timers.tick(90000);
+  assert.equal(controller.schedule.mock.callCount(), 0);
+  const show = hide("workspace");
+  assert.deepEqual(controller.locatorHealth().summary.missing, ["workspace.row"]);
+  show();
+  adapter.setPageOpen(false);
+  assert.deepEqual(controller.locatorHealth().summary.missing, ["main.surface"]);
+  restore();
+  t.mock.timers.tick(250);
+  assert.equal(controller.locatorHealth().summary.coreFound, 6);
+});
+
 test("a new main loss starts at 250ms even when an anchor is on its longest retry", (t) => {
   const { controller, document, hide } = recoveryFixture(t);
   const nav = document.querySelector("aside nav");
@@ -490,7 +528,7 @@ test("a health read after 9.8s rechecks main and queues one paint before warning
   t.mock.timers.tick(60000);
   assert.equal(controller.schedule.mock.callCount(), 1);
   hide("main");
-  assert.notEqual(controller.locatorHealth().lossRevision, first.lossRevision);
+  assert.notEqual(controller.locatorHealth().losses["main.surface"], first.losses["main.surface"]);
   controller.stopRecovery();
 });
 

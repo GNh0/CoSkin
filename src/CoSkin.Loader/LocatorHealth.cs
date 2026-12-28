@@ -2,7 +2,7 @@ namespace CoSkin;
 
 /// <summary>One window's locator health, read from the renderer's <c>locatorHealth()</c> summary.</summary>
 internal sealed record LocatorHealthStatus(string AppVersion, string Profile, int Core, int CoreFound,
-    string[] Missing, string[] Ambiguous, string[] Fallback, int LossRevision = 0, bool Pending = false)
+    string[] Missing, string[] Ambiguous, string[] Fallback, string[] Episodes, bool PageOpen, bool Pending = false)
 {
     internal static LocatorHealthStatus? Parse(JsonNode? node)
     {
@@ -14,8 +14,13 @@ internal sealed record LocatorHealthStatus(string AppVersion, string Profile, in
         static string[] Names(JsonNode? value) => value is JsonArray list
             ? list.Select(Text).Where(name => name.Length > 0).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Take(32).ToArray()
             : [];
-        return new(Text(health["appVersion"]), Text(health["profile"]), Count(summary["core"]), Count(summary["coreFound"]),
-            Names(summary["missing"]), Names(summary["ambiguous"]), Names(summary["fallback"]), Count(health["lossRevision"], int.MaxValue));
+        var profile = Text(health["profile"]);
+        var missing = Names(summary["missing"]);
+        var losses = health["losses"] as JsonObject;
+        return new(Text(health["appVersion"]), profile, Count(summary["core"]), Count(summary["coreFound"]),
+            missing, Names(summary["ambiguous"]), Names(summary["fallback"]),
+            missing.Select(name => $"{profile};{name};{Count(losses?[name], int.MaxValue)}").ToArray(),
+            health["pageOpen"] is JsonValue page && page.TryGetValue<bool>(out var open) && open);
     }
     // Page data: keep log lines short and free of separators and control characters.
     private static string Bounded(string value)
@@ -24,8 +29,7 @@ internal sealed record LocatorHealthStatus(string AppVersion, string Profile, in
         return clean.Trim();
     }
     /// <summary>What changes when the page changes in a way worth one log line.</summary>
-    internal string Key => string.Join(";", LossKey, Pending, string.Join(",", Ambiguous), string.Join(",", Fallback));
-    internal string LossKey => string.Join(";", Profile, LossRevision, string.Join(",", Missing));
+    internal string Key => string.Join(";", Profile, PageOpen, Pending, string.Join(",", Episodes), string.Join(",", Missing), string.Join(",", Ambiguous), string.Join(",", Fallback));
     // The renderer includes ambiguous core targets in Missing. Optional
     // duplicates (e.g. two composers) belong only in diagnostics.
     internal bool Degraded => Lost > 0;
@@ -36,37 +40,27 @@ internal sealed record LocatorHealthStatus(string AppVersion, string Profile, in
 // same loss across samples, then keep checking until the tray can clear it.
 internal sealed class LocatorHealthCheck
 {
-    private string? loss;
-    private TimeSpan since;
+    private Dictionary<string, TimeSpan> since = [];
     internal TimeSpan Next { get; private set; } = TimeSpan.MinValue;
 
     internal void Reset(TimeSpan next)
     {
-        loss = null;
+        since.Clear();
         Next = next;
     }
 
     internal LocatorHealthStatus? Observe(LocatorHealthStatus? status, TimeSpan now)
     {
-        if (status is null)
+        if (status is null || !status.Degraded)
         {
-            Reset(now + TimeSpan.FromSeconds(loss is null ? 60 : 5));
-            return null;
-        }
-        if (!status.Degraded)
-        {
-            Reset(now + TimeSpan.FromMinutes(1));
+            Reset(now + TimeSpan.FromSeconds(status is null && since.Count > 0 ? 5 : 60));
             return status;
         }
-        var key = status.LossKey;
-        if (loss != key)
-        {
-            loss = key;
-            since = now;
-        }
-        var confirmed = now - since >= TimeSpan.FromSeconds(10);
-        Next = now + TimeSpan.FromSeconds(confirmed ? 5 : 2);
-        return confirmed ? status : status with { Pending = true };
+        since = status.Episodes.ToDictionary(key => key, key => since.GetValueOrDefault(key, now));
+        var confirmed = status.Missing.Where((_, i) => now - since[status.Episodes[i]] >= TimeSpan.FromSeconds(10)).ToArray();
+        Next = now + TimeSpan.FromSeconds(confirmed.Length == status.Lost ? 5 : 2);
+        if (confirmed.Length == 0) return status with { Pending = true };
+        return confirmed.Length == status.Lost ? status : status with { Missing = confirmed };
     }
 }
 
@@ -90,7 +84,7 @@ internal sealed class LocatorHealthBoard
         if (previous?.Key != status.Key)
             DiagnosticLog.Record(status.Pending ? "locator-health-pending" : status.Degraded ? "locator-health-degraded" : "locator-health",
                 reason: "id=" + window + ";app=" + status.AppVersion + ";profile=" + status.Profile + ";core=" + status.CoreFound + "/" + status.Core +
-                    ";missing=" + string.Join(",", status.Missing) + ";ambiguous=" + string.Join(",", status.Ambiguous) + ";fallback=" + string.Join(",", status.Fallback));
+                    ";pageOpen=" + status.PageOpen + ";missing=" + string.Join(",", status.Missing) + ";ambiguous=" + string.Join(",", status.Ambiguous) + ";fallback=" + string.Join(",", status.Fallback));
         Publish();
     }
     internal void Remove(string window)
@@ -101,40 +95,20 @@ internal sealed class LocatorHealthBoard
         .OrderByDescending(status => status.Lost)
         .FirstOrDefault(status => status.Degraded && !status.Pending);
     internal string? Tip() => Worst() is { } worst ? Tip(Locale(), worst) : null;
+    private static readonly Lazy<JsonNode> Labels = new(() =>
+    {
+        using var input = typeof(LocatorHealthBoard).Assembly.GetManifestResourceStream("CoSkin.Tray.json")!;
+        return JsonNode.Parse(input)!;
+    });
     internal static string Tip(string locale, LocatorHealthStatus status)
     {
-        var lost = status.Lost;
-        var total = Math.Max(status.Core, lost);
-        var app = "Codex " + (status.AppVersion.Length > 0 ? status.AppVersion : "?");
-        var language = locale.Split('-', '_')[0].ToLowerInvariant();
-        if (lost == 1)
-        {
-            var (ko, ja, zh, en) = status.Missing[0] switch
-            {
-                "main.surface" => ("대화 영역", "会話エリア", "对话区", "chat area"),
-                "app.background" => ("앱 배경", "アプリの背景", "应用背景", "app background"),
-                "workspace.row" => ("작업 영역", "ワークスペース", "工作区", "workspace"),
-                "sidebar.surface" => ("사이드바", "サイドバー", "侧边栏", "sidebar"),
-                "sidebar.nav" => ("사이드바 메뉴", "サイドバーメニュー", "侧边栏菜单", "sidebar menu"),
-                "sidebar.entry-anchor" => ("테마 버튼 위치", "テーマボタンの位置", "主题按钮位置", "theme button location"),
-                _ => default
-            };
-            if (ko is not null)
-                return $"CoSkin · {app} · " + (language switch
-                {
-                    "ko" => $"{ko} 다시 찾는 중",
-                    "ja" => $"{ja}を再検出中",
-                    "zh" => $"正在重新查找{zh}",
-                    _ => $"Looking for the {en}"
-                });
-        }
-        var text = language switch
-        {
-            "ko" => $"CoSkin · {app}: {total}개 중 {lost}개 대상 못 찾음",
-            "ja" => $"CoSkin · {app}: {total}個中{lost}個の対象が見つかりません",
-            "zh" => $"CoSkin · {app}: {total} 个目标中有 {lost} 个未找到",
-            _ => $"CoSkin · {app}: {lost} of {total} targets not found",
-        };
+        var language = UiLocale.Normalize(locale) switch { "ko" => 0, "ja" => 2, "zh-CN" => 3, _ => 1 };
+        string? Label(string key) => Labels.Value[key]?[language]?.ToString();
+        var app = status.AppVersion.Length > 0 ? status.AppVersion : "?";
+        var message = status.Lost == 1 && Label(status.Missing[0]) is { } name
+            ? string.Format(Label("searching")!, name)
+            : string.Format(Label("missing")!, status.Lost, Math.Max(status.Core, status.Lost));
+        var text = $"CoSkin · Codex {app}{message}";
         return text.Length > 127 ? text[..127] : text;
     }
     private void Publish()

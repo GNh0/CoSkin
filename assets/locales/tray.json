@@ -1,0 +1,10 @@
+{
+  "main.surface": ["대화 영역","chat area","会話エリア","对话区"],
+  "app.background": ["앱 배경","app background","アプリの背景","应用背景"],
+  "workspace.row": ["작업 영역","workspace","ワークスペース","工作区"],
+  "sidebar.surface": ["사이드바","sidebar","サイドバー","侧边栏"],
+  "sidebar.nav": ["사이드바 메뉴","sidebar menu","サイドバーメニュー","侧边栏菜单"],
+  "sidebar.entry-anchor": ["테마 버튼 위치","theme button location","テーマボタンの位置","主题按钮位置"],
+  "searching": [" · {0} 다시 찾는 중"," · Looking for the {0}"," · {0}を再検出中"," · 正在重新查找{0}"],
+  "missing": [": {1}개 중 {0}개 대상 못 찾음",": {0} of {1} targets not found",": {1}個中{0}個の対象が見つかりません",": {1} 个目标中有 {0} 个未找到"]
+}

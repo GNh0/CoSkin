@@ -133,7 +133,7 @@
         ],
         { "id": "landmark", "strategy": "aria", "selector": "main,[role=\"main\"]", "onlyWithout": "[data-app-shell-main-surface],[data-app-shell-focus-area],[data-app-shell-frame],[data-app-shell-workspace-row]" },
         { "id": "workspace-class", "strategy": "class", "confidence": "low", "tag": "div", "classPrefix": "_WorkspaceContent_", "onlyWithout": "[data-app-shell-main-surface],[data-app-shell-focus-area],[data-app-shell-frame],[data-app-shell-workspace-row],main,[role=\"main\"]" },
-        { "id": "workspace-chat", "strategy": "structure", "selector": "[data-app-shell-workspace-row=\"true\"] main,[data-app-shell-workspace-row=\"true\"] [role=\"main\"]", "requires": "[data-codex-composer-root]", "onlyWithout": "[data-app-shell-main-surface],[data-app-shell-focus-area]" }
+        { "id": "workspace-chat", "strategy": "structure", "selector": "[data-app-shell-workspace-row=\"true\"] main,[data-app-shell-workspace-row=\"true\"] [role=\"main\"]", "requires": "[data-codex-composer-root]", "onlyWithout": "[data-app-shell-main-surface],[data-app-shell-focus-area]:not([data-app-shell-focus-area=\"main\"])" }
       ]
     },
     "message.surface": {

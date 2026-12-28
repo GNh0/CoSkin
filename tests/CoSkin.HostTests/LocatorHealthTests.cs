@@ -42,9 +42,15 @@ internal static class LocatorHealthTests
         check(monitor.Observe(main, At(330)) is { Pending: true } && monitor.Observe(doubleInput, At(334)) is { Pending: true } &&
             monitor.Observe(main, At(340)) == main, "입력창 수가 바뀌어도 중앙 영역의 지속 누락은 표시");
         var later = Health("[\"main.surface\"]");
-        later["lossRevision"] = 2;
+        later["losses"] = new JsonObject { ["main.surface"] = 2 };
         check(monitor.Observe(LocatorHealthStatus.Parse(later), At(345)) is { Pending: true },
             "검사 사이 복구 후 다시 발생한 누락에 이전 누락 시간을 합산하지 않음");
+        var pair = LocatorHealthStatus.Parse(Health("[\"main.surface\",\"sidebar.entry-anchor\"]"))!;
+        monitor.Observe(main, At(350));
+        monitor.Observe(pair, At(354));
+        monitor.Observe(main, At(358));
+        check(monitor.Observe(pair, At(362))?.Missing is ["main.surface"] && monitor.Observe(main, At(366)) == main,
+            "다른 핵심 영역이 깜빡여도 계속 누락된 대화 영역만 경고");
 
         check(LocatorHealthBoard.Tip("ko-KR", main).EndsWith("대화 영역 다시 찾는 중") &&
             LocatorHealthBoard.Tip("en", entry).EndsWith("theme button location") &&

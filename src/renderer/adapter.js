@@ -46,7 +46,7 @@ const namedTargets = [
  * @property {((retained: Map<Element, import("./adapter-paint.js").PaintSource>) => import("./adapter-paint.js").PaintSource[]) | undefined} paintSources
  */
 /** @typedef {{ el: Element, item: string | null, context: Record<string, string | null> }} HoveredThread */
-/** @typedef {{ at: number, missing: string[], ambiguous: string[], fallback: string[] }} HealthEntry */
+/** @typedef {{ at: number, pageOpen: boolean, missing: string[], ambiguous: string[], fallback: string[] }} HealthEntry */
 /** @typedef {import("./locator.js").LocatorHeuristic} LocatorHeuristic */
 /** @type {Record<string, LocatorHeuristic>} */
 const staticHeuristics = {
@@ -119,6 +119,7 @@ export class CodexAdapter {
     this.version = version;
     this.compatibility = new AppCompatibility(version, hotfix);
     this.paintDiscovery = new PaintDiscoverySession();
+    this.pageOpen = false;
     this.healthRevision = 0;
     /** @type {HealthEntry[]} */
     this.healthHistory = [];
@@ -165,6 +166,7 @@ export class CodexAdapter {
         verified: this.compatibility.verified,
       });
       this.currentLocator.generation = generation;
+      this.currentLocator.pageOpen = this.pageOpen;
     }
     return this.currentLocator;
   }
@@ -286,6 +288,7 @@ export class CodexAdapter {
     const targets = (names) =>
       names.filter((name) => this.profile.targets[name]);
     const entry = {
+      pageOpen: this.pageOpen,
       missing: targets(summary.missing),
       ambiguous: targets(summary.ambiguous),
       fallback: targets(summary.fallback),
@@ -318,7 +321,8 @@ export class CodexAdapter {
       profileReason: policy.profileReason,
       hotfix: policy.applicable ? policy.hotfix : null,
       revision: this.healthRevision,
-      lossRevision: locator.lossRevision,
+      losses: Object.fromEntries(locator.missingCore),
+      pageOpen: this.pageOpen,
       history: this.healthHistory.map((entry) => ({ ...entry })),
       ...locator.health(),
     };
@@ -427,7 +431,7 @@ export class CodexAdapter {
    * @param {Element} rail
    */
   workspaceOf(rail) {
-    const workspace = this.locator.first("workspace.row");
+    const workspace = this.locator.first("workspace.row", { record: false });
     return workspace && workspace !== rail && workspace.contains(rail) ? workspace : null;
   }
   pageAnchor() {
@@ -435,7 +439,7 @@ export class CodexAdapter {
     let rail = locator.first("navigation.rail");
     let workspace = rail && this.workspaceOf(rail);
     if (rail && workspace) return { rail, workspace };
-    rail = locator.first("sidebar.nav");
+    rail = locator.first("sidebar.nav", { record: false });
     workspace = rail && this.workspaceOf(rail);
     if (!rail || !workspace) return null;
     const width = rail.getBoundingClientRect().width;
@@ -446,6 +450,14 @@ export class CodexAdapter {
     )
       rail = rail.parentElement;
     return { rail, workspace };
+  }
+  // The library deliberately covers the chat. Re-evaluate it immediately on
+  // both transitions, including when no MutationObserver notification arrives.
+  /** @param {boolean} open */
+  setPageOpen(open) {
+    this.pageOpen = this.locator.pageOpen = open;
+    this.locator.resolve("main.surface");
+    this.trackHealth();
   }
   /** @param {HTMLElement} host */
   openPage(host) {
@@ -503,6 +515,7 @@ export class CodexAdapter {
     const resize = new ResizeObserver(layout);
     resize.observe(workspace);
     resize.observe(rail);
+    this.setPageOpen(true);
     queueMicrotask(() => host.shadowRoot?.querySelector("button")?.focus());
     return () => {
       observer.disconnect();
@@ -516,6 +529,7 @@ export class CodexAdapter {
         element.scrollTop = state.scrollTop;
         element.scrollLeft = state.scrollLeft;
       }
+      this.setPageOpen(false);
       for (const property of [
         "position",
         "inset",

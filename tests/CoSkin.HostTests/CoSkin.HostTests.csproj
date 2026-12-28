@@ -29,6 +29,7 @@
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/ExitDrafts.cs" Link="ExitDrafts.cs" /></ItemGroup>
  <ItemGroup><Compile Include="../../src/CoSkin.Loader/RendererRequestQueue.cs" Link="RendererRequestQueue.cs" /></ItemGroup>
   <ItemGroup><Compile Include="../../src/CoSkin.Loader/Validation.cs" Link="Validation.cs" /></ItemGroup>
+  <ItemGroup><EmbeddedResource Include="../../assets/locales/tray.json" LogicalName="CoSkin.Tray.json" /></ItemGroup>
 </Project>
 
 

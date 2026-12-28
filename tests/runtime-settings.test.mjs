@@ -430,11 +430,11 @@ test("closing the gallery releases its DOM, listeners and search index once", ()
     entry: { removeAttribute() {}, style: {} },
     host: { hidden: false },
     session: { view: { kind: "page" }, hide() { this.view.kind = "closed"; } },
-    c: { catalog: { search: new Map() } },
+    c: { catalog: { search: new Map() }, schedule() { calls.push("redraw"); } },
   });
   panel.closePage();
   panel.closePage();
-  assert.deepEqual(calls, ["dispose", "remove", "cleanup"]);
+  assert.deepEqual(calls, ["dispose", "remove", "cleanup", "redraw"]);
   assert.equal(panel.c.catalog, undefined);
   assert.equal(panel.host.hidden, true);
   assert.equal(panel.libraryScrollPosition, 24);
