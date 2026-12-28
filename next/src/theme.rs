@@ -16,6 +16,7 @@ pub struct Theme {
     pub canvas: String,
     pub ink: String,
     pub accent: String,
+    pub source: Option<crate::package::Source>,
     pub photo: Option<DynamicImage>,
     pub origin: &'static str,
     pub anchor: [f32; 2],
@@ -39,7 +40,7 @@ fn local(path: &Path) -> bool {
             DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_RAMDISK
         )
 }
-pub fn read(path: &Path, max: u64) -> Result<Vec<u8>> {
+pub fn open_file(path: &Path, max: u64) -> Result<File> {
     if !local(path) {
         return Err("storage");
     }
@@ -47,6 +48,10 @@ pub fn read(path: &Path, max: u64) -> Result<Vec<u8>> {
     if !file.metadata().is_ok_and(|m| m.is_file() && m.len() <= max) {
         return Err("size");
     }
+    Ok(file)
+}
+pub fn read(path: &Path, max: u64) -> Result<Vec<u8>> {
+    let file = open_file(path, max)?;
     let mut v = Vec::new();
     file.take(max + 1).read_to_end(&mut v).map_err(|_| "read")?;
     if v.len() as u64 > max {
@@ -142,6 +147,7 @@ impl Theme {
             } else {
                 ink.into()
             },
+            source: None,
             photo: None,
             origin: "palette",
             anchor: [0.5; 2],
@@ -164,6 +170,7 @@ impl Theme {
         let path = std::path::absolute(path).map_err(|_| "path")?;
         self.photo = Some(picture(read(&path, 32 << 20)?)?);
         self.origin = "image";
+        self.source = None;
         self.anchor = [0.5; 2];
         Ok(self)
     }
@@ -189,10 +196,13 @@ impl Theme {
             .or_else(|| color(&background["color"]))
             .unwrap_or("#171c28");
         let ink = color(&main["text"]["color"]);
-        let accent = rules
+        let mut picks = rules
             .iter()
-            .filter_map(|r| color(&r["states"]["selected"]["style"]["text"]["color"]))
-            .find(|s| Some(*s) != ink);
+            .filter_map(|r| color(&r["states"]["selected"]["style"]["text"]["color"]));
+        let accent = picks
+            .clone()
+            .find(|s| Some(*s) != ink)
+            .or_else(|| picks.next());
         let mut theme = Self::palette(canvas, ink, accent);
         let Some(name) = background["image"].as_str() else {
             return Ok((theme, None));

@@ -1,6 +1,6 @@
 //! Portable theme adapters. Only emit our own values and fixed markup. Never
 //! overwrite an existing export or install plugins into a running user profile.
-use crate::theme::{Result, Theme, contrast, flatten};
+use crate::theme::{Result, Theme, contrast};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
@@ -19,10 +19,13 @@ fn mix(bg: &str, ink: &str, percent: u32) -> String {
     }
     out
 }
-fn bytes(root: &Path, name: &str, data: &[u8]) -> Result<()> {
+fn create(root: &Path, name: &str) -> Result<File> {
     let file = root.join(name);
     fs::create_dir_all(file.parent().ok_or("path")?).map_err(|_| "mkdir")?;
-    let mut f = File::create_new(file).map_err(|_| "create")?;
+    File::create_new(file).map_err(|_| "create")
+}
+fn bytes(root: &Path, name: &str, data: &[u8]) -> Result<()> {
+    let mut f = create(root, name)?;
     f.write_all(data)
         .and_then(|_| f.sync_all())
         .map_err(|_| "write")
@@ -33,39 +36,6 @@ fn doc(root: &Path, name: &str, data: Value) -> Result<()> {
         name,
         &serde_json::to_vec_pretty(&data).map_err(|_| "encode")?,
     )
-}
-// Render a local image as a bounded SVG with a palette gradient beneath it.
-// No library path, external link, raw SVG, or user-authored code enters a mod.
-fn scene(t: &Theme) -> Result<String> {
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    let bg = &t.canvas;
-    let edge = mix(bg, &t.accent, 21);
-    let mut svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="wash" x1="0" y1="0" x2="1" y2="1"><stop stop-color="{edge}"/><stop offset=".56" stop-color="{bg}"/><stop offset="1" stop-color="{edge}"/></linearGradient></defs><rect width="1600" height="1000" fill="url(#wash)"/>"##
-    );
-    if let Some(img) = &t.photo {
-        let (w, h) = (img.width(), img.height());
-        let (cw, ch) = ((h * 8 / 5).clamp(1, w), (w * 5 / 8).clamp(1, h));
-        let frame = img.crop_imm(
-            ((w - cw) as f32 * t.anchor[0]) as u32,
-            ((h - ch) as f32 * t.anchor[1]) as u32,
-            cw,
-            ch,
-        );
-        for width in [1280, 896, 640, 384] {
-            let small = frame.thumbnail(width, width);
-            let mut data = Vec::new();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, 81)
-                .encode_image(&flatten(&small, bg))
-                .map_err(|_| "jpeg")?;
-            if data.len() <= 88000 {
-                svg.push_str(&format!(r#"<image width="1600" height="1000" preserveAspectRatio="xMidYMid slice" opacity=".28" href="data:image/jpeg;base64,{}"/>"#,STANDARD.encode(data)));
-                break;
-            }
-        }
-    }
-    svg.push_str("</svg>");
-    Ok(svg)
 }
 pub fn bundle(t: &Theme, dir: &Path, apps: u8) -> Result<()> {
     if apps == 0 || apps > 63 || dir.exists() {
@@ -80,16 +50,20 @@ pub fn bundle(t: &Theme, dir: &Path, apps: u8) -> Result<()> {
         .tempdir_in(parent)
         .map_err(|_| "mkdir")?;
     write(t, temp.path(), apps)?;
-    for _ in 0..3 {
-        match fs::rename(temp.path(), dir) {
+    publish(temp.path(), dir)
+}
+fn publish(from: &Path, dir: &Path) -> Result<()> {
+    // A file indexer may hold a handle without FILE_SHARE_DELETE after sync.
+    // Stay on the save worker and only retry transient Windows lock failures.
+    for delay in [0, 50, 100, 200, 400, 800, 1000, 1000, 1000, 1000] {
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+        match fs::rename(from, dir) {
             Ok(()) => return Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied && !dir.exists() => {
-                std::thread::sleep(std::time::Duration::from_millis(70))
-            }
+            Err(err) if matches!(err.raw_os_error(), Some(5 | 32 | 33)) && !dir.exists() => {}
             _ => return Err("rename"),
         }
     }
-    Err("rename")
+    Err("locked")
 }
 fn write(t: &Theme, dir: &Path, apps: u8) -> Result<()> {
     let has = |n: u32| apps & (1u8 << n) != 0;
@@ -112,8 +86,9 @@ fn write(t: &Theme, dir: &Path, apps: u8) -> Result<()> {
         "card":shade(6),"border":shade(17),"sidebar":shade(3)
     }});
     let mut portable = None;
+    let original = t.source.as_ref().filter(|source| source.keep);
     if let Some(img) = &t.photo
-        && (has(0) || has(3) || has(5))
+        && ((has(0) && original.is_none()) || has(3) || has(5))
     {
         let mut buf = Cursor::new(Vec::new());
         img.write_to(&mut buf, image::ImageFormat::Png)
@@ -140,18 +115,24 @@ fn write(t: &Theme, dir: &Path, apps: u8) -> Result<()> {
     }
     if has(5) {
         doc(dir, "Antigravity/themes/coskin.json", ant)?;
+        bytes(
+            dir,
+            "Antigravity/assets/coskin.svg",
+            include_bytes!("../../assets/coskin.svg"),
+        )?;
         doc(
             dir,
             "Antigravity/plugin.json",
-            json!({"name":"coskin","displayName":"CoSkin","version":version,"description":"CoSkin desktop theme."}),
+            json!({"name":"coskin","displayName":"CoSkin","logo":"assets/coskin.svg","version":version,"description":"CoSkin desktop theme."}),
         )?;
     }
     if has(0) {
-        bytes(
-            dir,
-            "Codex/CoSkin.coskin",
-            &crate::package::save(t, portable.as_deref())?,
-        )?;
+        let file = "Codex/CoSkin.coskin";
+        if let Some(source) = original {
+            crate::package::preserve(t, source, create(dir, file)?)?;
+        } else {
+            bytes(dir, file, &crate::package::save(t, portable.as_deref())?)?;
+        }
         let codex = json!({"codeThemeId":"codex","variant":mode,"theme":{"ink":fg,"surface":bg,"accent":primary,"opaqueWindows":true,"contrast":60,"fonts":{"code":null,"ui":null},"semanticColors":{
             "skill":primary,"diffAdded":if dark{"#82d9ba"}else{"#177152"},"diffRemoved":if dark{"#f79a9e"}else{"#a63744"}
         }}});
@@ -206,7 +187,8 @@ fn write(t: &Theme, dir: &Path, apps: u8) -> Result<()> {
         )?;
         let js = include_str!("claude.js").replace("__MODE__", mode).replace(
             "__SVG__",
-            &serde_json::to_string(&scene(t)?).map_err(|_| "svg")?,
+            &serde_json::to_string(&crate::backdrop::scene(t, &mix(bg, primary, 21)))
+                .map_err(|_| "svg")?,
         );
         bytes(dir, "Claude/hooks/register.js", js.as_bytes())?;
     }
@@ -216,6 +198,30 @@ fn write(t: &Theme, dir: &Path, apps: u8) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn short_lived_directory_lock_does_not_lose_the_export() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::*;
+        let temp = tempfile::tempdir().unwrap();
+        let stage = temp.path().join("staging");
+        let dest = temp.path().join("result");
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("example"), b"test").unwrap();
+        let handle = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&stage)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(450));
+            drop(handle);
+        });
+        let result = publish(&stage, &dest);
+        release.join().unwrap();
+        result.unwrap();
+        assert_eq!(fs::read(dest.join("example")).unwrap(), b"test");
+    }
     #[test]
     fn only_selected_folders_and_distinct_versions() {
         let home = tempfile::tempdir().unwrap();

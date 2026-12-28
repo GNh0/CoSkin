@@ -1,4 +1,5 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
+mod backdrop;
 mod canvas;
 mod export;
 mod layout;
@@ -31,21 +32,29 @@ fn run() -> Result<()> {
         }
         return Ok(());
     }
-    if command != "--export" && command != "--inspect" {
-        return Err("use --scan, --inspect or --export NEW_FOLDER [PHOTO_OR_COSKIN]");
+    let keep = command == "--preserve";
+    if !keep && command != "--export" && command != "--inspect" {
+        return Err(
+            "use --scan, --inspect, --preserve NEW_FOLDER FILE.coskin or --export NEW_FOLDER [PHOTO_OR_COSKIN]",
+        );
     }
-    let dest = if command == "--export" {
+    let dest = if keep || command == "--export" {
         Some(PathBuf::from(args.next().ok_or("folder")?))
     } else {
         None
     };
-    let t = if let Some(p) = args.next() {
+    let mut t = if let Some(p) = args.next() {
         Theme::from_file(&PathBuf::from(p))?
+    } else if keep {
+        return Err("choose a .coskin file");
     } else {
         Theme::load(&theme::home()?)?
     };
     if args.next().is_some() {
         return Err("arguments");
+    }
+    if keep {
+        t.source.as_mut().ok_or("choose a .coskin file")?.keep = true;
     }
     println!(
         "theme={} {} {} {} {} {:?}",

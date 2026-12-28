@@ -25,6 +25,7 @@ pub enum Action {
     Accent,
     All,
     App(usize),
+    Keep,
     Show,
     Save,
 }
@@ -107,13 +108,18 @@ pub fn open() -> Result<()> {
         .with_max_inner_size(LogicalSize::new(1280., 840.))
         .build(&events)
         .map_err(|_| "window")?;
+    let running = running();
+    let mask = running
+        .iter()
+        .enumerate()
+        .fold(0, |acc, (i, open)| acc | ((*open as u8) << i));
     let mut app = Studio {
         window,
         proxy: events.create_proxy(),
         active: Arc::new(Theme::palette("#1c2839", Some("#ecf2fe"), None)),
         picture: None,
-        running: running(),
-        mask: 24,
+        running,
+        mask: mask.max(1),
         notice: String::new(),
         error: false,
         folder: None,
@@ -302,10 +308,17 @@ impl Studio {
     fn reset(&mut self) {
         self.folder = None;
         self.error = false;
+        if self.mask & 1 == 0
+            && let Some(source) = &mut Arc::make_mut(&mut self.active).source
+        {
+            source.keep = false;
+        }
         self.notice = if self.mask == 0 {
-            "파일을 만들 앱을 선택하세요."
+            "내보낼 앱을 선택하세요."
+        } else if self.mask & 1 != 0 && self.active.source.as_ref().is_some_and(|s| s.keep) {
+            "Codex 파일에는 다른 프로필과 원본 미디어도 포함됩니다."
         } else {
-            "저장한 파일을 각 앱에서 불러오세요."
+            "저장한 테마를 각 앱에서 불러오세요."
         }
         .into()
     }
@@ -336,6 +349,7 @@ impl Studio {
         next.photo = old.photo.take();
         next.anchor = old.anchor;
         next.origin = old.origin;
+        next.source = old.source.take();
         *old = next;
         self.reset();
         if changed {
@@ -353,6 +367,7 @@ impl Studio {
             Remove => {
                 let theme = Arc::make_mut(&mut self.active);
                 theme.photo = None;
+                theme.source = None;
                 theme.origin = "palette";
                 self.picture = None;
                 self.reset()
@@ -378,6 +393,12 @@ impl Studio {
                 self.mask ^= 1 << i;
                 self.reset()
             }
+            Keep => {
+                if let Some(source) = &mut Arc::make_mut(&mut self.active).source {
+                    source.keep = !source.keep;
+                }
+                self.reset()
+            }
             Save if self.mask != 0 => {
                 let Some(root) = rfd::FileDialog::new()
                     .set_parent(&self.window)
@@ -401,7 +422,13 @@ impl Studio {
             }
             Show => {
                 if let (Some(dir), Some(exe)) = (&self.folder, explorer()) {
-                    let _ = std::process::Command::new(exe).arg(dir).spawn();
+                    use std::os::windows::process::CommandExt;
+                    if dir.is_dir() {
+                        let mut quoted = std::ffi::OsString::from("\"");
+                        quoted.push(dir);
+                        quoted.push("\"");
+                        let _ = std::process::Command::new(exe).raw_arg(quoted).spawn();
+                    }
                 }
             }
             _ => {}
@@ -418,9 +445,26 @@ impl Studio {
                 );
                 self.folder = Some(dir)
             }
-            Err(_) => {
+            Err(reason) => {
                 self.error = true;
-                self.notice = "저장하지 못했습니다. 다른 폴더를 선택하세요.".into()
+                self.notice = match reason {
+                    "unmapped" => {
+                        "원본 규칙과 색이 다릅니다. 원본 유지 옵션을 끄고 다시 저장하세요."
+                    }
+                    "changed" => "원본이 변경됐습니다. 파일을 다시 열어 주세요.",
+                    "open" | "storage" => {
+                        "원본 파일을 열 수 없습니다. 파일 위치와 드라이브 연결을 확인하세요."
+                    }
+                    "locked" => {
+                        "저장 폴더에 접근할 수 없습니다. 사용 중인 앱과 쓰기 권한을 확인하세요."
+                    }
+                    "integrity" | "entry" | "files" | "archive" => {
+                        "원본 파일을 확인할 수 없어 저장을 중단했습니다."
+                    }
+                    "size" => "저장할 테마가 용량 제한을 넘었습니다.",
+                    _ => "저장하지 못했습니다. 다른 폴더를 선택하세요.",
+                }
+                .into()
             }
         }
         self.redraw()

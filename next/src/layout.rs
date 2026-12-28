@@ -18,6 +18,19 @@ const WHITE: u32 = 0xffffff;
 fn inset([x, y, w, h]: Box2, n: f32) -> Box2 {
     [x + n, y + n, w - 2. * n, h - 2. * n]
 }
+fn checkbox(c: &mut Canvas, x: f32, mid: f32, chosen: bool) {
+    let area = [x, mid - 9., 18., 18.];
+    c.fill(area, 5., if chosen { INDIGO } else { 0xa7afbd }, 255);
+    if chosen {
+        c.stroke(
+            &[[x + 4., mid], [x + 8., mid + 4.], [x + 14., mid - 4.]],
+            2.,
+            WHITE,
+        );
+    } else {
+        c.fill(inset(area, 1.), 4., WHITE, 255);
+    }
+}
 fn control(c: &mut Canvas, s: &mut Studio, key: Action, area: Box2) -> bool {
     if s.busy() || (key == Action::Save && s.mask == 0) {
         return false;
@@ -55,7 +68,9 @@ fn preview(c: &mut Canvas, s: &Studio, area: Box2) {
     let ink = rgb(&s.active.ink);
     let accent = rgb(&s.active.accent);
     c.fill(area, 15., bg, 255);
-    if let Some(photo) = &s.picture {
+    if s.mask & 0b101011 != 0
+        && let Some(photo) = &s.picture
+    {
         c.cover(area, photo, s.active.anchor)
     }
     let rail = (w * 0.2).round();
@@ -170,10 +185,12 @@ pub fn draw(s: &mut Studio) {
     let color_y = bottom - pad - 42.;
     let media_y = color_y - 79.;
     preview(&mut c, s, [pad, top, left, media_y - top - 15.]);
+    let keep = s.active.source.as_ref().is_some_and(|s| s.keep);
     let source = match s.active.origin {
         "image" => "배경 이미지",
         "poster" => "영상 미리보기",
-        "missing" => "포스터 없음",
+        "missing" if keep => "영상 원본 유지",
+        "missing" => "영상 미리보기 없음",
         _ => "색상만 사용",
     };
     c.text(
@@ -247,14 +264,6 @@ pub fn draw(s: &mut Studio) {
         },
     );
     let row = (bottom - pad - top - 40.) / 6.;
-    let checked = [
-        "파일 확인",
-        "형식 확인",
-        "형식 확인",
-        "화면 확인",
-        "화면 확인",
-        "미검증",
-    ];
     let photo = s.picture.is_some();
     for (i, app) in target::APPS.iter().enumerate() {
         let y = top + i as f32 * row;
@@ -263,17 +272,7 @@ pub fn draw(s: &mut Studio) {
         c.fill([rx, y, right, 1.], 0., LINE, 255);
         control(&mut c, s, Action::App(i), [rx, y + 3., right, row - 6.]);
         let x = rx + 5.;
-        let box_area = [x, mid - 9., 18., 18.];
-        c.fill(box_area, 5., if chosen { INDIGO } else { 0xa7afbd }, 255);
-        if chosen {
-            c.stroke(
-                &[[x + 4., mid], [x + 8., mid + 4.], [x + 14., mid - 4.]],
-                2.,
-                WHITE,
-            );
-        } else {
-            c.fill(inset(box_area, 1.), 4., WHITE, 255)
-        }
+        checkbox(&mut c, x, mid, chosen);
         let title = if i == 1 { "Claude Code" } else { app };
         c.text(
             [rx + 37., mid - 21., right - 122., 23.],
@@ -284,8 +283,10 @@ pub fn draw(s: &mut Studio) {
             DT_LEFT,
         );
         let desc = match i {
-            0 => "앱 색상 · .coskin",
-            1 => "Code 탭 배경",
+            0 if keep => "앱 색상과 원본 테마",
+            0 => "앱 색상과 정적 테마",
+            1 if photo => "Code 탭 벡터 배경",
+            1 => "Code 탭 그라데이션",
             3 if photo => "앱 색상과 대화 배경",
             5 if photo => "앱 색상과 홈·대화 배경",
             _ => "앱 색상",
@@ -299,26 +300,40 @@ pub fn draw(s: &mut Studio) {
             DT_LEFT,
         );
         if s.running[i] {
-            c.fill([rx + right - 74., mid - 3.5, 7., 7.], 3.5, 0x16815c, 255)
+            c.fill([rx + right - 58., mid - 3.5, 7., 7.], 3.5, 0x16815c, 255);
+            c.text(
+                [rx + right - 48., mid - 13., 44., 26.],
+                "실행 중",
+                MUTED,
+                12,
+                false,
+                DT_RIGHT,
+            );
         }
-        c.text(
-            [rx + right - 64., mid - 13., 60., 26.],
-            checked[i],
-            if chosen { INDIGO } else { MUTED },
-            12,
-            false,
-            DT_RIGHT,
-        );
     }
     c.fill([rx, top + row * 6., right, 1.], 0., LINE, 255);
-    c.text(
-        [rx, bottom - pad - 28., right, 28.],
-        "출시 전 검사 결과입니다. 초록색 점은 실행 중인 앱입니다.",
-        MUTED,
-        12,
-        false,
-        DT_LEFT,
-    );
+    let y = bottom - pad - 28.;
+    if s.active.source.is_some() && s.mask & 1 != 0 {
+        control(&mut c, s, Action::Keep, [rx, y, right, 28.]);
+        checkbox(&mut c, rx + 5., y + 14., keep);
+        c.text(
+            [rx + 37., y, right - 37., 28.],
+            "원본 프로필과 미디어 유지",
+            INK,
+            13,
+            false,
+            DT_LEFT,
+        );
+    } else {
+        c.text(
+            [rx, y, right, 28.],
+            "앱별로 별도의 폴더에 저장됩니다.",
+            MUTED,
+            12,
+            false,
+            DT_LEFT,
+        );
+    }
     c.fill([0., bottom, w, 1.], 0., LINE, 255);
     let has_dir = s.folder.is_some() && !s.busy();
     c.text(

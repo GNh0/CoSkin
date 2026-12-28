@@ -1,7 +1,7 @@
 // Windows. Exercise the real binary and verify the generated adapter contracts.
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +28,12 @@ try {
   run("--scan");
   run("--export", first, icon);
   const zip = "Codex/CoSkin.coskin";
+  const kept = join(temp, "preserved");
+  run("--preserve", kept, join(first, zip));
+  assert.deepEqual(
+    readFileSync(join(kept, zip)),
+    readFileSync(join(first, zip)),
+  );
   run("--export", round, join(first, zip));
   assert.deepEqual(
     readFileSync(join(first, zip)),
@@ -79,12 +85,46 @@ try {
   const svg = (
     await render(api, { props: { plugin: "coskin", scene: "coskin" } })
   ).source;
-  assert(svg.length <= 131072 && svg.includes("data:image/jpeg;"));
+  assert(svg.length <= 131072 && svg.includes("<path "));
+  assert.doesNotMatch(svg, /data:|href=|<image|<script/i);
+  assert.equal(json("Antigravity/plugin.json").logo, "assets/coskin.svg");
+  assert(read("Antigravity/assets/coskin.svg").includes("<svg"));
   await handlers.get("coskin-off")(api);
   assert.equal(calls.at(-1), null);
   console.log(
-    "Six adapter exports, static v1 round trip and Claude callback simulation passed.",
+    "Six adapter exports, static and preserved v1 round trips and Claude callback simulation passed.",
   );
+  // The real Backdrop validator rejects several otherwise valid SVG constructs.
+  // Exercise the generated mod in Claude's own offline engine on release hosts.
+  if (process.argv.includes("--claude")) {
+    const plugin = join(first, "Claude");
+    copyFileSync(
+      new URL("./claude.test.ts", import.meta.url),
+      join(plugin, "theme.test.ts"),
+    );
+    const check = spawnSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$ErrorActionPreference='Stop'; $cli=Get-Command claude -CommandType Application | Select-Object -First 1; & $cli.Source plugin test .; exit $LASTEXITCODE",
+      ],
+      {
+        cwd: plugin,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          CLAUDE_CONFIG_DIR: join(temp, "config"),
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        },
+        windowsHide: true,
+        timeout: 30000,
+      },
+    );
+    console.log(check.stdout);
+    assert.equal(check.status, 0, check.stderr || check.error?.message);
+  }
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }
