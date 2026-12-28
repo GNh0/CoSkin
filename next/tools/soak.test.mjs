@@ -17,6 +17,7 @@ test("a complete trace passes with CRLF or LF", () => {
 test("a transient loss, stale pixels or a broken trace cannot pass", () => {
   for (const [before, after, reason] of [
     ["215ms Showing(1)", "215ms Showing(1)\n1s Paused\n2s Showing(1)", "lost display"],
+    ["215ms Showing(1)", "215ms Showing(1)\n1s Locating\n2s Showing(1)", "lost display"],
     ["missing=0", "missing=1", "window mismatch"],
     ["changed=199", "changed=99", "unchanged pixels"],
     ["gap=70", "gap=1500", "frame gap over one second"],

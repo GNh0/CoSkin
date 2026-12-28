@@ -8,7 +8,7 @@ export function summarize(log, seconds) {
   const showing = log.search(/\bShowing\([1-9]\d*\)/);
   const failures = new Set();
   if (showing < 0) failures.add("never displayed");
-  else if (/\b(?:Waiting|Paused|Suspended|Error|Loading)\b/.test(log.slice(showing)))
+  else if (/\b(?:Waiting|Paused|Locating|Suspended|Error|Loading)\b/.test(log.slice(showing)))
     failures.add("lost display");
   if (!/test result: ok\. 1 passed; 0 failed;/.test(log))
     failures.add("test did not finish");
@@ -48,6 +48,9 @@ function measure(app, input, seconds) {
     COSKIN_MOVIE: input === "current" ? input : resolve(input),
     COSKIN_SECONDS: String(seconds),
   };
+  if (env.COSKIN_AREA && (!["window","margins","sidebar"].includes(env.COSKIN_AREA) ||
+      (app !== "codex" && env.COSKIN_AREA !== "window")))
+    throw new Error("Supported COSKIN_AREA values are window, or margins and sidebar for Codex.");
   delete env.COSKIN_DXVA;
   const run = spawnSync(test.executable, [
     "--exact", "live::tests::real_window", "--ignored", "--nocapture", "--test-threads=1",

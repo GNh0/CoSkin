@@ -130,7 +130,12 @@ fn preview(c: &mut Canvas, s: &Studio, area: Box2) {
         true,
         DT_CENTER,
     );
-    let width = (w - rail) * 0.82;
+    let width = (w - rail)
+        * if s.backgrounds && s.region() == crate::live::Area::Margins {
+            0.57
+        } else {
+            0.82
+        };
     let prompt = [cx - width / 2., top, width, 86.];
     c.fill(prompt, 15., ink, 56);
     c.fill(
@@ -215,7 +220,15 @@ pub fn draw(s: &mut Studio) {
         let area = background::draw(&mut c, s, [w, h, pad, foot]);
         c.present_with(s.window.hwnd() as _, |dc| {
             if let Some(image) = background::image(s) {
-                crate::live::preview(dc, area, scale, image, s.active.anchor, s.intensity)
+                crate::live::preview(
+                    dc,
+                    area,
+                    scale,
+                    image,
+                    s.active.anchor,
+                    s.intensity,
+                    s.region(),
+                )
             }
         });
         return;

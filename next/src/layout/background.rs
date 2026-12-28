@@ -1,6 +1,6 @@
 //! A separate screen keeps the temporary background independent of file export.
 use super::*;
-use crate::live::Status;
+use crate::live::{Area, Status};
 
 pub(super) fn image(s: &Studio) -> Option<&tiny_skia::Pixmap> {
     s.live
@@ -62,19 +62,9 @@ pub(super) fn draw(c: &mut Canvas, s: &mut Studio, [w, h, pad, foot]: Box2) -> B
             c.fill([cx - 3., mid - 3., 6., 6.], 3., 0xb8bfd0, 255)
         }
     }
-    c.text([x, pad, right - 133., 35.], chosen, INK, 22, true, DT_LEFT);
-    button(
-        c,
-        s,
-        Action::Background,
-        [w - pad - 105., pad, 105., 35.],
-        "← 편집으로",
-    );
-    let y = bottom - pad - 132.;
-    let area = [x, pad + 51., right, y - pad - 64.];
-    preview(c, s, area);
+    c.text([x, pad, 126., 35.], chosen, INK, 21, true, DT_LEFT);
     let source = if image(s).is_none() {
-        "표시를 시작하면 영상 첫 장면이 보입니다"
+        "표시할 때 첫 장면을 불러옵니다"
     } else if !s.active.filename.is_empty() {
         &s.active.filename
     } else if s.live.as_ref().is_some_and(|l| l.poster.get().is_some()) {
@@ -82,49 +72,86 @@ pub(super) fn draw(c: &mut Canvas, s: &mut Studio, [w, h, pad, foot]: Box2) -> B
     } else {
         "현재 테마"
     };
+    let title = if pick == 0 { 82. } else { 128. };
     c.text(
-        [x + 82., y, right - 82., 25.],
-        source,
-        MUTED,
-        13,
-        false,
-        DT_RIGHT,
-    );
-    c.text([x, y, right, 25.], "배경 농도", INK, 14, true, DT_LEFT);
-    let gap = 5.;
-    let col = (right - gap * 2.) / 3.;
-    for (i, (n, text)) in [(6u8, "옅게  6%"), (12, "보통  12%"), (18, "진하게  18%")]
-        .into_iter()
-        .enumerate()
-    {
-        let area = [x + (col + gap) * i as f32, y + 31., col, 38.];
-        let selected = n == s.intensity;
-        if selected {
-            c.fill(area, 9., 0xe5e9f9, 255)
-        } else {
-            c.fill(area, 9., PAPER, 255)
-        }
-        control(c, s, Action::Intensity(n), area);
-        c.text(
-            area,
-            text,
-            if selected { INDIGO } else { MUTED },
-            14,
-            true,
-            DT_CENTER,
-        )
-    }
-    c.text(
-        [x, y + 79., right, 24.],
-        "글자 위에도 배경이 겹칩니다. 읽기 어려우면 농도를 낮추세요.",
+        [x + title, pad, right - title - 113., 35.],
+        &format!("배경 · {source}"),
         MUTED,
         13,
         false,
         DT_LEFT,
     );
+    button(
+        c,
+        s,
+        Action::Background,
+        [w - pad - 105., pad, 105., 35.],
+        "← 편집으로",
+    );
+    let codex = pick == 0;
+    let y = bottom - pad - 77.;
+    let height = y - pad - 66. - if codex { 49. } else { 0. };
+    let area = [x, pad + 51., right, height];
+    preview(c, s, area);
+    let label = if w < 812. { 72. } else { 83. };
+    let col = (right - label - 8.) / 3.;
+    let area_mode = s.region();
+    let intensity = s.intensity;
+    let mut options = |row: f32, caption: &str, values: [(Action, &str, bool); 3]| {
+        c.text([x, row, label, 37.], caption, INK, 14, true, DT_LEFT);
+        for (i, (action, text, selected)) in values.into_iter().enumerate() {
+            let rect = [x + label + (col + 4.) * i as f32, row, col, 37.];
+            let hover = control(c, s, action, rect);
+            c.fill(
+                rect,
+                9.,
+                if selected {
+                    0xe5e9f9
+                } else if hover {
+                    0xe4e9f4
+                } else {
+                    PAPER
+                },
+                255,
+            );
+            if selected {
+                c.fill([rect[0] + 8., row + 12., 3., 13.], 1.5, INDIGO, 255);
+            }
+            c.text(
+                rect,
+                text,
+                if selected { INDIGO } else { INK },
+                14,
+                selected,
+                DT_CENTER,
+            )
+        }
+    };
+    if codex {
+        options(
+            y - 49.,
+            "표시 영역",
+            [
+                (Area::Window, "창 전체"),
+                (Area::Margins, "대화 여백"),
+                (Area::Sidebar, "사이드바"),
+            ]
+            .map(|(a, t)| (Action::Region(a), t, a == area_mode)),
+        )
+    }
+    options(
+        y,
+        "배경 농도",
+        [(6, "옅게  6%"), (12, "보통  12%"), (18, "진하게  18%")]
+            .map(|(n, t)| (Action::Intensity(n), t, n == intensity)),
+    );
     c.text(
-        [x, y + 102., right, 24.],
-        "앱 설정은 바뀌지 않습니다. CoSkin을 종료하면 배경이 꺼집니다.",
+        [x, y + 52., right, 24.],
+        match area_mode {
+            Area::Window => "글자 위에도 배경이 비칩니다. 읽기 어려우면 농도를 낮추세요.",
+            Area::Margins => "대화 양옆에만 표시합니다. 여백이 좁으면 잠시 숨깁니다.",
+            Area::Sidebar => "사이드바에만 표시합니다. 글자 위에도 배경이 비칩니다.",
+        },
         MUTED,
         13,
         false,
@@ -149,6 +176,10 @@ pub(super) fn draw(c: &mut Canvas, s: &mut Studio, [w, h, pad, foot]: Box2) -> B
     } else if let Some((i, state)) = current {
         let name = target::APPS[i];
         match state {
+            Status::Locating => match s.area {
+                Area::Margins => "대화 여백을 찾는 중입니다. 창을 넓혀 보세요.".into(),
+                _ => "사이드바를 찾는 중입니다. 사이드바를 열어 주세요.".into(),
+            },
             Status::Waiting => format!("{name} 실행 대기 중"),
             Status::Suspended => format!("{name} 창 크기와 맨 위 고정 설정을 확인하세요."),
             Status::Loading => format!("{name} 배경을 준비하는 중"),
@@ -161,11 +192,23 @@ pub(super) fn draw(c: &mut Canvas, s: &mut Studio, [w, h, pad, foot]: Box2) -> B
         format!("{chosen} 실행 시 자동으로 표시합니다.")
     };
     c.text(
-        [pad, bottom, w - pad * 2. - 180., foot],
+        [pad, bottom - 11., w - pad * 2. - 180., foot],
         &message,
         if failure { 0x9a3443 } else { INK },
         14,
         true,
+        DT_LEFT,
+    );
+    c.text(
+        [pad, bottom + 11., w - pad * 2. - 180., foot],
+        if area_mode == Area::Window {
+            "앱 설정은 그대로 유지되며 CoSkin을 종료하면 배경이 꺼집니다."
+        } else {
+            "Windows 접근성 정보에서 화면 요소의 종류와 위치만 확인합니다."
+        },
+        MUTED,
+        12,
+        false,
         DT_LEFT,
     );
     button(

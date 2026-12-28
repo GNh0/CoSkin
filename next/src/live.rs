@@ -1,5 +1,6 @@
 //! Desktop window backgrounds are local, temporary and opt-in. No access to
 //! the app's renderer, input stream, private settings or conversation text.
+mod region;
 mod surface;
 use crate::{
     motion,
@@ -7,6 +8,7 @@ use crate::{
     target,
     theme::{Result, Theme},
 };
+pub use region::Area;
 use std::{
     ptr::null_mut,
     sync::{
@@ -26,6 +28,7 @@ pub enum Status {
     Waiting,
     Paused,
     Suspended,
+    Locating,
     Loading,
     Showing(usize),
     Error(&'static str),
@@ -35,6 +38,7 @@ pub struct Session {
     pub app: usize,
     pub poster: Arc<OnceLock<Pixmap>>,
     alpha: Arc<AtomicU8>,
+    area: Arc<AtomicU8>,
     pub status: Status,
     cancel: Arc<AtomicBool>,
     wake: Arc<Wake>,
@@ -43,6 +47,12 @@ pub struct Session {
 impl Session {
     pub fn strength(&self) -> u8 {
         self.alpha.load(Ordering::Acquire)
+    }
+    pub fn area(&self, area: Area) {
+        if self.app == 0 {
+            self.area.store(area as u8, Ordering::Release);
+            self.wake.send();
+        }
     }
     pub fn intensity(&self, percent: u8) {
         self.alpha.store(percent, Ordering::Release);
@@ -107,6 +117,7 @@ impl Wake {
 struct Scene {
     app: usize,
     alpha: Arc<AtomicU8>,
+    area: Arc<AtomicU8>,
     anchor: [f32; 2],
     speed: f64,
     movie: Option<Source>,
@@ -119,11 +130,15 @@ struct Scene {
 pub fn start(
     app: usize,
     strength: u8,
+    area: Area,
     t: &Theme,
     image: Option<&Pixmap>,
     notify: impl Fn(Status) + Send + 'static,
 ) -> Result<Session> {
-    if app >= target::APPS.len() || !(4..=24).contains(&strength) {
+    if (app != 0 && area != Area::Window)
+        || app >= target::APPS.len()
+        || !(4..=24).contains(&strength)
+    {
         return Err("settings");
     }
     let movie = matches!(t.origin, "video" | "poster")
@@ -136,7 +151,9 @@ pub fn start(
     let cancel = Arc::new(AtomicBool::new(false));
     let alpha = Arc::new(AtomicU8::new(strength));
     let poster = Arc::new(OnceLock::new());
+    let area = Arc::new(AtomicU8::new(area as u8));
     let scene = Scene {
+        area: area.clone(),
         poster: poster.clone(),
         app,
         alpha: alpha.clone(),
@@ -163,6 +180,7 @@ pub fn start(
         poster,
         app,
         alpha,
+        area,
         cancel,
         wake,
         status: Status::Waiting,
@@ -173,6 +191,8 @@ pub fn start(
 impl Scene {
     fn run(mut self, notify: &impl Fn(Status)) -> Result<()> {
         let mut layers: Vec<Layer> = Vec::new();
+        let mut survey = None;
+        let mut lost_since = None;
         let mut scan_at = Instant::now();
         let mut player = None;
         let mut last = None;
@@ -203,6 +223,17 @@ impl Scene {
                 }
                 scan_at = Instant::now() + Duration::from_millis(1100);
             }
+            let area = match self.area.load(Ordering::Acquire) {
+                x if x == Area::Margins as u8 => Area::Margins,
+                x if x == Area::Sidebar as u8 => Area::Sidebar,
+                _ => Area::Window,
+            };
+            if area == Area::Window || layers.is_empty() {
+                survey = None;
+            } else if survey.is_none() {
+                survey = Some(region::Survey::start().ok_or("layout")?);
+            }
+            let mut locating = false;
             let mut ready = false;
             let mut blocked = unavailable;
             let mut visible = 0;
@@ -225,12 +256,17 @@ impl Scene {
             let alpha = opacity(self.alpha.load(Ordering::Acquire));
             for layer in &mut layers {
                 let Some(rect) = layer.target.geometry() else {
-                    layer.hide();
+                    layer.reset();
                     continue;
                 };
                 if !layer.available(rect) {
-                    layer.hide();
+                    layer.reset();
                     blocked = true;
+                    continue;
+                }
+                if !layer.select(survey.as_ref(), rect, area) {
+                    layer.hide();
+                    locating = true;
                     continue;
                 }
                 if let Some(frame) = &self.frame {
@@ -252,10 +288,17 @@ impl Scene {
             }
             applied = alpha;
             if !ready {
-                if player.take().is_some() {
+                let since = *lost_since.get_or_insert_with(Instant::now);
+                if (!locating || since.elapsed() >= Duration::from_secs(5))
+                    && player.take().is_some()
+                {
                     self.frame = None
                 }
-            } else if let Some(source) = &self.movie
+            } else {
+                lost_since = None;
+            }
+            if ready
+                && let Some(source) = &self.movie
                 && player.is_none()
             {
                 let wake = self.wake.clone();
@@ -279,7 +322,9 @@ impl Scene {
                     failure = Some(result.err().unwrap_or("decode"));
                 }
             }
-            let state = if visible == 0 && blocked {
+            let state = if visible == 0 && locating {
+                Status::Locating
+            } else if visible == 0 && blocked {
                 Status::Suspended
             } else if layers.is_empty() {
                 Status::Waiting
@@ -399,7 +444,13 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let start_at = Instant::now();
         let image = t.photo.as_ref().and_then(crate::canvas::photo);
-        let session = start(id, 6, &t, image.as_ref(), move |e| {
+        let area = match env::var("COSKIN_AREA").as_deref() {
+            Ok("margins") => Area::Margins,
+            Ok("sidebar") => Area::Sidebar,
+            Err(_) | Ok("window") => Area::Window,
+            _ => panic!("unknown area"),
+        };
+        let session = start(id, 6, area, &t, image.as_ref(), move |e| {
             println!("{:?} {e:?}", start_at.elapsed());
             tx.send(e).unwrap()
         })

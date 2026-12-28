@@ -1,6 +1,7 @@
 //! Our own non-activating, click-through window. We never paint into, move,
 //! capture or send input to a target. Keep it directly above that window in
 //! the ordinary Z order and hide it whenever this cannot be established.
+use super::region::{Area, Clip, Survey, Tracker};
 use crate::{target::Target, theme::Result};
 use std::{ptr::null_mut, sync::OnceLock};
 use tiny_skia::Pixmap;
@@ -41,9 +42,16 @@ struct Buffer {
     bitmap: HBITMAP,
     old: HGDIOBJ,
     size: SIZE,
+    view: [i32; 4],
+    pixels: *mut [u8; 4],
+    fade: Option<(usize, usize, Vec<u16>)>,
 }
 impl Buffer {
+    #[cfg(test)]
     fn new(w: i32, h: i32) -> Result<Self> {
+        Self::clipped(w, h, None)
+    }
+    fn clipped(w: i32, h: i32, clip: Option<&Clip>) -> Result<Self> {
         if w <= 0 || h <= 0 || i64::from(w) * i64::from(h) > 10_000_000 {
             return Err("size");
         }
@@ -56,14 +64,9 @@ impl Buffer {
                 DeleteDC(dc);
                 return Err("surface");
             }
-            let bitmap = CreateDIBSection(
-                dc,
-                &format(w, h),
-                DIB_RGB_COLORS,
-                &mut null_mut(),
-                null_mut(),
-                0,
-            );
+            let mut bits = null_mut();
+            let bitmap =
+                CreateDIBSection(dc, &format(w, h), DIB_RGB_COLORS, &mut bits, null_mut(), 0);
             if bitmap.is_null() {
                 DeleteDC(dc);
                 return Err("surface");
@@ -74,23 +77,66 @@ impl Buffer {
                 DeleteDC(dc);
                 return Err("surface");
             }
-            Ok(Self {
+            let mut buffer = Self {
+                pixels: bits.cast(),
+                fade: None,
                 dc,
                 bitmap,
                 old,
                 size: SIZE { cx: w, cy: h },
-            })
+                view: clip.map_or([0, 0, w, h], |p| p.rect),
+            };
+            if let Some(plan) = clip {
+                let [l, t, r, b] = plan.rect;
+                if bits.is_null()
+                    || l < 0
+                    || t < 0
+                    || r > w
+                    || b > h
+                    || IntersectClipRect(dc, l, t, r, b) <= 1
+                {
+                    return Err("surface");
+                }
+                // Unpainted pixels must remain premultiplied transparent black.
+                bits.cast::<u32>().write_bytes(0, (w * h) as usize);
+                // Fade into the protected column, keeping the outer edge solid.
+                if let &[[a, top, d, bottom]] = plan.holes.as_slice()
+                    && top == t
+                    && bottom == b
+                    && l < a
+                    && a < d
+                    && d < r
+                {
+                    let n = (((a - l).min(r - d) as f32 * 0.38).round() as usize).min(96);
+                    if n >= 2 {
+                        let weights = (0..n)
+                            .map(|i| {
+                                let f = i as f32 / (n - 1) as f32;
+                                (f * f * (3. - 2. * f) * 256.).round() as u16
+                            })
+                            .collect();
+                        buffer.fade = Some((a as usize, d as usize, weights));
+                    }
+                }
+                for &[a, b, c, d] in &plan.holes {
+                    if ExcludeClipRect(dc, a, b, c, d) <= 1 {
+                        return Err("surface");
+                    }
+                }
+            }
+            Ok(buffer)
         }
     }
-    fn paint(&self, frame: &Pixmap, anchor: [f32; 2]) -> Result<()> {
+    fn paint(&mut self, frame: &Pixmap, anchor: [f32; 2]) -> Result<()> {
         let (w, h) = (frame.width() as i32, frame.height() as i32);
-        let SIZE { cx, cy } = self.size;
+        let [l, t, r, b] = self.view;
+        let (cx, cy) = (r - l, b - t);
         let [x, y, width, height] = crop([w, h], [cx, cy], anchor);
         let n = unsafe {
             StretchDIBits(
                 self.dc,
-                0,
-                0,
+                l,
+                t,
                 cx,
                 cy,
                 x,
@@ -105,10 +151,32 @@ impl Buffer {
                 SRCCOPY,
             )
         };
-        if n <= 0 { Err("surface") } else { Ok(()) }
+        if n <= 0 {
+            return Err("surface");
+        }
+        if let Some((a, d, weights)) = &self.fade {
+            let stride = self.size.cx as usize;
+            // This thread owns the top-down DIB. Synchronize GDI before
+            // touching its bytes. Scale alpha and premultiplied RGB together.
+            let pixels = unsafe {
+                if GdiFlush() == 0 {
+                    return Err("surface");
+                }
+                std::slice::from_raw_parts_mut(self.pixels, stride * self.size.cy as usize)
+            };
+            for row in pixels[t as usize * stride..b as usize * stride].chunks_exact_mut(stride) {
+                for (i, &f) in weights.iter().enumerate() {
+                    for p in [*a - 1 - i, *d + i] {
+                        let v = &mut row[p];
+                        *v = v.map(|u| ((u16::from(u) * f) >> 8) as u8)
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
-// Blend over the text as well, using the same crop and opacity as the window.
+// Illustrate the selected area using only the local preview.
 pub fn preview(
     dc: HDC,
     area: [f32; 4],
@@ -116,9 +184,21 @@ pub fn preview(
     picture: &Pixmap,
     anchor: [f32; 2],
     strength: u8,
+    mode: Area,
 ) {
     let [x, y, w, h] = area.map(|p| (p * scale).round() as i32);
-    let Ok(buffer) = Buffer::new(w, h) else {
+    let sample = match mode {
+        Area::Window => None,
+        Area::Sidebar => Some(Clip {
+            rect: [0, 0, w / 5, h],
+            holes: vec![],
+        }),
+        Area::Margins => Some(Clip {
+            rect: [w / 5, 0, w, h],
+            holes: vec![[w * 36 / 100, 0, w * 84 / 100, h]],
+        }),
+    };
+    let Ok(mut buffer) = Buffer::clipped(w, h, sample.as_ref()) else {
         return;
     };
     if buffer.paint(picture, anchor).is_err() {
@@ -169,22 +249,36 @@ const CLASS: *const u16 = w!("CoSkin.WindowTheme");
 // Accessibility notifications are queued on our own UI thread and just
 // wake its wait. No DLL, callbacks in another process or element data.
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
-struct Watch([HWINEVENTHOOK; 2]);
+thread_local! {
+    static CHANGED:std::cell::Cell<Option<std::time::Instant>>=const {std::cell::Cell::new(None)};
+}
+pub(super) fn last_change() -> Option<std::time::Instant> {
+    CHANGED.get()
+}
+struct Watch([HWINEVENTHOOK; 3]);
 impl Watch {
     fn new(target: Target) -> Self {
         unsafe extern "system" fn changed(
             _: HWINEVENTHOOK,
-            _: u32,
+            event: u32,
             _: HWND,
-            _: i32,
+            object: i32,
             _: i32,
             _: u32,
             _: u32,
         ) {
+            if event != EVENT_OBJECT_LOCATIONCHANGE || object != OBJID_WINDOW {
+                CHANGED.set(Some(std::time::Instant::now()));
+            }
         }
         unsafe {
             Self(
-                [EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_FOREGROUND].map(|kind| {
+                [
+                    EVENT_OBJECT_LOCATIONCHANGE,
+                    EVENT_OBJECT_REORDER,
+                    EVENT_SYSTEM_FOREGROUND,
+                ]
+                .map(|kind| {
                     SetWinEventHook(
                         kind,
                         kind,
@@ -215,6 +309,8 @@ pub struct Layer {
     pub target: Target,
     hwnd: HWND,
     buffer: Option<Buffer>,
+    tracker: Tracker,
+    clip: Option<Clip>,
     bounds: Option<[i32; 4]>,
     pub visible: bool,
     retry_at: std::time::Instant,
@@ -256,6 +352,8 @@ impl Layer {
                 target,
                 hwnd,
                 buffer: None,
+                tracker: Tracker::default(),
+                clip: None,
                 bounds: None,
                 visible: false,
                 retry_at: std::time::Instant::now(),
@@ -266,6 +364,30 @@ impl Layer {
         self.retry_at <= std::time::Instant::now()
             && i64::from(w) * i64::from(h) <= 10_000_000
             && unsafe { GetWindowLongW(self.target.hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0 }
+    }
+    pub fn reset(&mut self) {
+        self.tracker = Tracker::default();
+        self.hide()
+    }
+    pub fn select(&mut self, survey: Option<&Survey>, rect: [i32; 4], mode: Area) -> bool {
+        let plan = if mode == Area::Window {
+            self.tracker = Tracker::default();
+            None
+        } else {
+            let Some(clip) = survey.and_then(|s| self.tracker.find(s, self.target, rect, mode))
+            else {
+                return false;
+            };
+            Some(clip)
+        };
+        if self.clip.as_ref() != plan {
+            #[cfg(test)]
+            println!("region {:?} {:?}", mode, plan);
+            self.clip = plan.cloned();
+            self.buffer = None;
+            self.bounds = None;
+        }
+        true
     }
     pub fn defer(&mut self) {
         self.hide();
@@ -333,9 +455,9 @@ impl Layer {
                     .is_none_or(|b| b.size.cx != w || b.size.cy != h)
                 {
                     self.buffer = None;
-                    self.buffer = Some(Buffer::new(w, h)?);
+                    self.buffer = Some(Buffer::clipped(w, h, self.clip.as_ref())?);
                 }
-                let b = self.buffer.as_ref().ok_or("surface")?;
+                let b = self.buffer.as_mut().ok_or("surface")?;
                 if fresh || self.bounds.is_none_or(|r| r[2..] != rect[2..]) {
                     b.paint(frame, anchor)?;
                 }
@@ -414,7 +536,7 @@ mod tests {
             let red = if i % 2 == 0 { 0x55 } else { 0xaa };
             pixel.copy_from_slice(&[0, 0, red, 255]);
         }
-        let b = Buffer::new(10, 10).unwrap();
+        let mut b = Buffer::new(10, 10).unwrap();
         b.paint(&frame, [0.5, 0.5]).unwrap();
         assert!(matches!(unsafe { GetPixel(b.dc, 5, 5) }, 0x55 | 0xaa));
     }
@@ -432,7 +554,7 @@ mod tests {
                 p.copy_from_slice(&[8, 15, y as u8, 255])
             }
         }
-        let b = Buffer::new(10, 10).unwrap();
+        let mut b = Buffer::new(10, 10).unwrap();
         for (a, red) in [(0., 0), (0.5, 10), (1., 20)] {
             b.paint(&image, [0.5, a]).unwrap();
             assert_eq!(unsafe { GetPixel(b.dc, 0, 0) }, 8 << 16 | 15 << 8 | red);
@@ -447,7 +569,7 @@ mod tests {
             }
         }
         for d in [10, 20] {
-            let b = Buffer::new(d, d).unwrap();
+            let mut b = Buffer::new(d, d).unwrap();
             for (a, red) in [(0., 0), (0.5, 10), (1., 20)] {
                 b.paint(&image, [a, 0.5]).unwrap();
                 assert_eq!(unsafe { GetPixel(b.dc, 0, 0) }, 8 << 16 | 15 << 8 | red);
@@ -471,6 +593,73 @@ mod tests {
                             && y + h <= shape[1]
                     )
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn margin_falloff_is_symmetric_and_preserves_premultiplication() {
+        let clip = Clip {
+            rect: [5, 0, 205, 8],
+            holes: vec![[70, 0, 140, 8]],
+        };
+        let mut b = Buffer::clipped(210, 8, Some(&clip)).unwrap();
+        let mut source = Pixmap::new(14, 15).unwrap();
+        for pixel in source.data_mut().as_chunks_mut::<4>().0 {
+            pixel.copy_from_slice(&[126, 64, 0, 128]);
+        }
+        for _ in 0..3 {
+            b.paint(&source, [0.5, 0.5]).unwrap();
+            let row = unsafe { std::slice::from_raw_parts(b.pixels, 210) };
+            assert_eq!(row[5], [126, 64, 0, 128]);
+            assert_eq!(row[204], row[5]);
+            assert_eq!(row[69], [0; 4]);
+            assert_eq!(row[140], [0; 4]);
+            assert!(row[69..141].iter().all(|p| *p == [0; 4]));
+            assert!(row[58][3] > 0 && row[58][3] < 128);
+            for i in 5..70 {
+                assert_eq!(row[i], row[209 - i]);
+                assert!(row[i][0] <= row[i][3]);
+                assert!(row[i + 1][3] <= row[i][3])
+            }
+        }
+    }
+    #[test]
+    fn hidden_pixels_keep_zero_alpha_between_frames() {
+        let plan = Clip {
+            rect: [1, 2, 20, 20],
+            holes: vec![[6, 2, 16, 20], [1, 5, 4, 9]],
+        };
+        let mut b = Buffer::clipped(21, 22, Some(&plan)).unwrap();
+        for size in [5, 19, 46] {
+            let mut source = Pixmap::new(size, size).unwrap();
+            source.data_mut().fill(255);
+            b.paint(&source, [0.5, 0.5]).unwrap();
+            let mut bitmap = BITMAP::default();
+            let pixels = unsafe {
+                assert_ne!(GdiFlush(), 0);
+                assert_ne!(
+                    GetObjectW(
+                        b.bitmap,
+                        size_of::<BITMAP>() as i32,
+                        (&raw mut bitmap).cast()
+                    ),
+                    0
+                );
+                assert!(!bitmap.bmBits.is_null());
+                std::slice::from_raw_parts(bitmap.bmBits.cast::<u32>(), 21 * 22)
+            };
+            for (i, &value) in pixels.iter().enumerate() {
+                let (x, y) = (i % 21, i / 21);
+                let inside = (1..20).contains(&x)
+                    && (2..20).contains(&y)
+                    && !(6..16).contains(&x)
+                    && !(x < 4 && (5..9).contains(&y));
+                assert_eq!(
+                    value,
+                    if inside { u32::MAX } else { 0 },
+                    "at {x},{y} size={size}"
+                );
             }
         }
     }
