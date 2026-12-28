@@ -177,6 +177,14 @@ impl Theme {
             return Ok(theme);
         }
         let path = std::path::absolute(path).map_err(|_| "path")?;
+        if let Some(ext) = crate::package::video_ext(&name) {
+            self.source = Some(crate::package::Source::clip(path, ext, None)?);
+            self.photo = None;
+            self.origin = "missing";
+            self.filename = name;
+            self.anchor = [0.5; 2];
+            return Ok(self);
+        }
         self.photo = Some(picture(read(&path, 32 << 20)?)?);
         self.origin = "image";
         self.filename = name;
@@ -264,15 +272,12 @@ impl Theme {
         if !local(&assets) {
             return Err("storage");
         }
-        let movie = matches!(
-            name.rsplit('.')
-                .next()
-                .unwrap_or("")
-                .to_lowercase()
-                .as_str(),
-            "mp4" | "webm"
-        );
-        let bytes = if movie {
+        let bytes = if let Some(ext) = crate::package::video_ext(name) {
+            theme.source = Some(crate::package::Source::clip(
+                assets.join(format!("{hash}.bin")),
+                ext,
+                Some(hash.clone()),
+            )?);
             theme.origin = "poster";
             match read(
                 &assets

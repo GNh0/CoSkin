@@ -12,6 +12,7 @@ use std::{
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const PACKAGE: u64 = 768 << 20;
+const VIDEO_LIMIT: u64 = 512 << 20;
 const JSON: u64 = 2 << 20;
 type Archive = ZipArchive<BufReader<File>>;
 
@@ -19,7 +20,97 @@ type Archive = ZipArchive<BufReader<File>>;
 pub struct Source {
     pub keep: bool,
     path: PathBuf,
-    manifest_hash: String,
+    digest: String,
+    kind: Content,
+}
+#[derive(Clone)]
+enum Content {
+    Package(Option<String>),
+    Clip(&'static str),
+}
+
+pub fn video_ext(name: &str) -> Option<&'static str> {
+    let (_, ext) = name.rsplit_once('.')?;
+    ["mp4", "webm"]
+        .into_iter()
+        .find(|e| ext.eq_ignore_ascii_case(e))
+}
+
+fn check_video(mut file: &File, ext: &str) -> Result<()> {
+    let mut header = [0; 128];
+    file.read_exact(&mut header)
+        .and_then(|_| file.rewind())
+        .map_err(|_| "media")?;
+    if video_header(&header, ext) {
+        Ok(())
+    } else {
+        Err("media")
+    }
+}
+
+pub fn video_header(header: &[u8; 128], ext: &str) -> bool {
+    (ext == "mp4" && &header[4..8] == b"ftyp")
+        || (ext == "webm"
+            && header.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
+            && header.windows(4).any(|b| b == b"webm"))
+}
+
+impl Source {
+    pub fn clip(path: PathBuf, ext: &'static str, known: Option<String>) -> Result<Self> {
+        let digest = if let Some(s) = known {
+            s
+        } else {
+            let file = theme::open_file(&path, VIDEO_LIMIT)?;
+            check_video(&file, ext)?;
+            transfer(file, std::io::sink(), VIDEO_LIMIT)?.1
+        };
+        Ok(Self {
+            keep: false,
+            path,
+            digest,
+            kind: Content::Clip(ext),
+        })
+    }
+    pub fn standalone(&self) -> bool {
+        matches!(self.kind, Content::Clip(_))
+    }
+    fn reopen(&self) -> Result<Input> {
+        let input = Input::open(&self.path)?;
+        if input.source.digest != self.digest {
+            return Err("changed");
+        }
+        Ok(input)
+    }
+    fn copy_clip(&self, ext: &str, out: impl Write) -> Result<u64> {
+        let file = theme::open_file(&self.path, VIDEO_LIMIT)?;
+        check_video(&file, ext)?;
+        let (len, digest) = transfer(file, out, VIDEO_LIMIT)?;
+        if digest != self.digest {
+            return Err("changed");
+        }
+        Ok(len)
+    }
+
+    // Resolve only the default video. No archive-supplied path reaches the decoder.
+    pub fn preview(&self, out: impl Write) -> Result<&'static str> {
+        match &self.kind {
+            Content::Clip(ext) => {
+                self.copy_clip(ext, out)?;
+                Ok(ext)
+            }
+            Content::Package(Some(name)) => {
+                let mut input = self.reopen()?;
+                copy_entry(
+                    &mut input.archive,
+                    name,
+                    Some(record(&input.manifest, name)?),
+                    out,
+                )?;
+                video_ext(name).ok_or("media")
+            }
+            _ => Err("media"),
+        }
+    }
 }
 
 fn hash(data: &[u8]) -> String {
@@ -51,19 +142,14 @@ fn limit(name: &str) -> Result<u64> {
         }
     }
     match name.rsplit_once('.').map(|(_, suffix)| suffix) {
-        Some("mp4" | "webm") => Ok(512 << 20),
+        Some("mp4" | "webm") => Ok(VIDEO_LIMIT),
         Some("jpg" | "jpeg" | "png" | "gif" | "webp") => Ok(25 << 20),
         _ => Err("format"),
     }
 }
 
 // Stream at most the declared length, even if the archive metadata is wrong.
-fn copy_entry(
-    zip: &mut Archive,
-    name: &str,
-    entry: Option<&Value>,
-    mut out: impl Write,
-) -> Result<()> {
+fn copy_entry(zip: &mut Archive, name: &str, entry: Option<&Value>, out: impl Write) -> Result<()> {
     let file = zip.by_name(name).map_err(|_| "entry")?;
     let length = file.size();
     if length == 0
@@ -78,6 +164,14 @@ fn copy_entry(
     {
         return Err("entry");
     }
+    let (sent, digest) = transfer(file, out, length)?;
+    if sent != length || entry.is_some_and(|e| e["sha256"] != digest) {
+        return Err("integrity");
+    }
+    Ok(())
+}
+
+fn transfer(file: impl Read, mut out: impl Write, length: u64) -> Result<(u64, String)> {
     let mut input = file.take(length + 1);
     let mut digest = Sha256::new();
     let mut buf = vec![0; 128 << 10];
@@ -94,10 +188,7 @@ fn copy_entry(
         digest.update(&buf[..n]);
         out.write_all(&buf[..n]).map_err(|_| "write")?;
     }
-    if sent != length || entry.is_some_and(|e| e["sha256"] != format!("{:x}", digest.finalize())) {
-        return Err("integrity");
-    }
-    Ok(())
+    Ok((sent, format!("{:x}", digest.finalize())))
 }
 
 struct Input {
@@ -184,7 +275,8 @@ impl Input {
         let source = Source {
             keep: false,
             path,
-            manifest_hash: hash(&data),
+            digest: hash(&data),
+            kind: Content::Package(None),
         };
         Ok(Self {
             archive,
@@ -212,7 +304,7 @@ pub fn load(path: &Path) -> Result<Theme> {
     let doc = serde_json::from_slice(&description).map_err(|_| "theme")?;
     let (mut t, photo) =
         Theme::from_rules(&doc, manifest["defaultProfile"].as_str().ok_or("profile")?)?;
-    t.source = Some(source);
+    let mut source = source;
     if let Some(name) = photo {
         if !name.starts_with("assets/") {
             return Err("path");
@@ -220,6 +312,7 @@ pub fn load(path: &Path) -> Result<Theme> {
         let media = record(&manifest, name)?;
         if name.ends_with(".mp4") || name.ends_with(".webm") {
             t.origin = "missing";
+            source.kind = Content::Package(Some(name.into()));
         } else {
             let mut data = Vec::new();
             copy_entry(&mut archive, name, Some(media), &mut data)?;
@@ -227,6 +320,7 @@ pub fn load(path: &Path) -> Result<Theme> {
             t.origin = "image";
         }
     }
+    t.source = Some(source);
     Ok(t)
 }
 
@@ -282,15 +376,17 @@ fn recolor(t: &Theme, doc: &mut Value, profile: &str) -> Result<bool> {
 }
 
 pub fn preserve(t: &Theme, source: &Source, file: File) -> Result<()> {
+    if let Content::Clip(ext) = source.kind {
+        return portable(t, None, Some((source, ext)), file)?
+            .sync_all()
+            .map_err(|_| "write");
+    }
     let Input {
         mut archive,
         mut manifest,
         mut description,
-        source: now,
-    } = Input::open(&source.path)?;
-    if now.manifest_hash != source.manifest_hash {
-        return Err("changed");
-    }
+        ..
+    } = source.reopen()?;
     let mut doc = serde_json::from_slice(&description).map_err(|_| "theme")?;
     let edited = recolor(
         t,
@@ -340,9 +436,20 @@ pub fn preserve(t: &Theme, source: &Source, file: File) -> Result<()> {
 }
 
 pub fn save(t: &Theme, png: Option<&[u8]>) -> Result<Vec<u8>> {
+    Ok(portable(t, png, None, Cursor::new(Vec::new()))?.into_inner())
+}
+fn portable<W: Write + Seek>(
+    t: &Theme,
+    png: Option<&[u8]>,
+    clip: Option<(&Source, &str)>,
+    writer: W,
+) -> Result<W> {
+    let image = clip
+        .map(|(_, ext)| format!("assets/wall.{ext}"))
+        .or_else(|| png.map(|_| "assets/wall.png".into()));
     let mut bg = json!({"color":t.canvas,"opacity":1});
-    if png.is_some() {
-        bg = json!({"image":"assets/wall.png","opacity":0.32,"fit":"cover","position":{"x":t.anchor[0],"y":t.anchor[1]}});
+    if let Some(name) = &image {
+        bg = json!({"image":name,"opacity":0.32,"fit":"cover","position":{"x":t.anchor[0],"y":t.anchor[1]}});
     }
     let base = |target: &str, id: &str, style: Value| json!({"target":target,"id":id,"states":{"base":{"style":style}}});
     let surface = |opacity: f64| json!({"background":{"color":t.canvas,"opacity":opacity},"text":{"color":t.ink}});
@@ -351,7 +458,7 @@ pub fn save(t: &Theme, png: Option<&[u8]>) -> Result<Vec<u8>> {
         base(
             "main.surface",
             "main",
-            surface(if png.is_some() { 0.21 } else { 1.0 }),
+            surface(if image.is_some() { 0.21 } else { 1.0 }),
         ),
         base("sidebar.surface", "side", surface(0.72)),
         base("navigation.bar", "rail", surface(0.78)),
@@ -373,10 +480,17 @@ pub fn save(t: &Theme, png: Option<&[u8]>) -> Result<Vec<u8>> {
     if let Some(data) = png {
         records.push(("assets/wall.png", data))
     }
-    let files: Vec<_> = records
+    let mut files: Vec<_> = records
         .iter()
         .map(|(path, data)| json!({"path":path,"bytes":data.len(),"sha256":hash(data)}))
         .collect();
+    let mut zip = ZipWriter::new(writer);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    if let (Some((source, ext)), Some(name)) = (clip, image) {
+        zip.start_file(&name, options).map_err(|_| "zip")?;
+        let size = source.copy_clip(ext, &mut zip)?;
+        files.push(json!({"path":name,"bytes":size,"sha256":source.digest}));
+    }
     let digest = hash(&serde_json::to_vec(&files).map_err(|_| "encode")?);
     let manifest=serde_json::to_vec(&json!({
         "format":"coskin.theme","formatVersion":1,"entry":"theme.json","defaultProfile":"default",
@@ -385,16 +499,11 @@ pub fn save(t: &Theme, png: Option<&[u8]>) -> Result<Vec<u8>> {
         "requirements":{"required":required,"optional":[]},"files":files
     })).map_err(|_|"encode")?;
     records.push(("manifest.json", &manifest));
-    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     for (name, data) in records {
-        zip.start_file(
-            name,
-            SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
-        )
-        .map_err(|_| "zip")?;
+        zip.start_file(name, options).map_err(|_| "zip")?;
         zip.write_all(data).map_err(|_| "zip")?;
     }
-    Ok(zip.finish().map_err(|_| "zip")?.into_inner())
+    zip.finish().map_err(|_| "zip")
 }
 
 #[cfg(test)]
@@ -402,6 +511,62 @@ mod tests {
     use super::*;
     use crate::export;
     const ART: &[u8] = include_bytes!("../../assets/coskin-preview.png");
+    #[test]
+    fn explicit_video_opt_in_and_replacement_are_isolated() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("영상.MP4");
+        let mut data = vec![0u8; 1024];
+        std::fs::write(&file, &data).unwrap();
+        assert!(Theme::from_file(&file).is_err());
+        data[4..8].copy_from_slice(b"ftyp");
+        std::fs::write(&file, &data).unwrap();
+        let mut t = Theme::from_file(&file).unwrap();
+        assert!(!t.source.as_ref().unwrap().keep);
+        let dir = d.path().join("without");
+        export::bundle(&t, &dir, 63).unwrap();
+        let path = dir.join("Codex/CoSkin.coskin");
+        assert_eq!(Input::open(&path).unwrap().archive.len(), 2);
+        t.source.as_mut().unwrap().keep = true;
+        let dir = d.path().join("with");
+        export::bundle(&t, &dir, 63).unwrap();
+        let archive = load(&dir.join("Codex/CoSkin.coskin")).unwrap();
+        let mut preview = Vec::new();
+        let archived = archive.source.as_ref().unwrap();
+        assert_eq!(archived.preview(&mut preview), Ok("mp4"));
+        assert_eq!(preview, data);
+        assert!(!archived.keep);
+        assert!(!dir.join("T3/coskin.png").exists());
+        let photo = d.path().join("still.png");
+        std::fs::write(&photo, ART).unwrap();
+        assert!(t.clone().with_photo(&photo).unwrap().source.is_none());
+        data[256] = 1;
+        std::fs::write(&file, data).unwrap();
+        let out = d.path().join("changed");
+        assert_eq!(export::bundle(&t, &out, 1), Err("changed"));
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn archived_preview_revalidates_before_decode() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("a.webm");
+        let mut data = [0; 512];
+        data[..8].copy_from_slice(b"\x1a\x45\xdf\xa3webm");
+        std::fs::write(&file, data).unwrap();
+        let mut t = Theme::from_file(&file).unwrap();
+        t.source.as_mut().unwrap().keep = true;
+        let bundle = d.path().join("out");
+        export::bundle(&t, &bundle, 1).unwrap();
+        let path = bundle.join("Codex/CoSkin.coskin");
+        let source = load(&path).unwrap().source.unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        let offset = bytes.windows(8).position(|v| v == &data[..8]).unwrap();
+        bytes[offset + 30] ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+        assert!(source.preview(std::io::sink()).is_err());
+        std::fs::write(&path, save(&t, None).unwrap()).unwrap();
+        assert_eq!(source.preview(std::io::sink()), Err("changed"));
+    }
     #[test]
     fn selection_shows_only_the_filename_and_replacing_an_image_drops_the_package() {
         let d = tempfile::tempdir().unwrap();
@@ -549,7 +714,7 @@ mod tests {
         ] {
             assert!(limit(bad).is_err(), "{bad}");
         }
-        assert_eq!(limit("assets/video.webm").unwrap(), 512 << 20);
+        assert_eq!(limit("assets/video.webm").unwrap(), VIDEO_LIMIT);
     }
     #[test]
     fn portable_round_trip_and_corruption() {

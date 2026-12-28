@@ -2,7 +2,7 @@
 //! the UI thread. Save jobs finish before the process exits.
 use crate::{
     canvas::{self, Box2},
-    export, target,
+    export, motion, target,
     theme::{self, Result, Theme},
 };
 use std::{path::PathBuf, sync::Arc, thread};
@@ -19,6 +19,7 @@ use windows_sys::Win32::UI::Controls::Dialogs::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Library,
+    Preview,
     Remove,
     Photo,
     Canvas,
@@ -31,7 +32,8 @@ pub enum Action {
 }
 
 enum Msg {
-    Ready(Result<(Theme, Option<tiny_skia::Pixmap>)>),
+    Preview(motion::Ticket, Option<Result<()>>),
+    Ready(Box<Result<(Theme, Option<tiny_skia::Pixmap>)>>),
     Saved(Result<PathBuf>),
 }
 enum Phase {
@@ -44,6 +46,8 @@ pub struct Studio {
     pub window: Window,
     pub active: Arc<Theme>,
     pub picture: Option<tiny_skia::Pixmap>,
+    pub player: Option<Arc<motion::Slot>>,
+    pub frame: Option<tiny_skia::Pixmap>,
     pub running: [bool; 6],
     pub mask: u8,
     pub notice: String,
@@ -118,6 +122,8 @@ pub fn open() -> Result<()> {
         proxy: events.create_proxy(),
         active: Arc::new(Theme::palette("#1c2839", Some("#ecf2fe"), None)),
         picture: None,
+        player: None,
+        frame: None,
         running,
         mask: mask.max(1),
         notice: String::new(),
@@ -148,7 +154,8 @@ pub fn open() -> Result<()> {
             }
             Event::WindowEvent { event, .. } => app.input(event),
             Event::RedrawRequested(_) => crate::layout::draw(&mut app),
-            Event::UserEvent(Msg::Ready(data)) => app.ready(data),
+            Event::UserEvent(Msg::Preview(ticket, result)) => app.playback(ticket, result),
+            Event::UserEvent(Msg::Ready(data)) => app.ready(*data),
             Event::UserEvent(Msg::Saved(result)) => {
                 if matches!(app.phase, Phase::Closing) && result.is_ok() {
                     *flow = ControlFlow::Exit
@@ -161,6 +168,42 @@ pub fn open() -> Result<()> {
 }
 
 impl Studio {
+    fn stop(&mut self) {
+        self.player = None;
+        self.frame = None;
+    }
+    fn playback(&mut self, ticket: motion::Ticket, result: Option<Result<()>>) {
+        let Some(slot) = ticket.upgrade() else { return };
+        if !self
+            .player
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, &slot))
+        {
+            return;
+        }
+        if self.window.is_minimized() {
+            self.stop();
+        } else if let Some(done) = result {
+            self.player = None;
+            if let Err(reason) = done {
+                self.frame = None;
+                self.folder = None;
+                self.error = true;
+                self.notice = match reason {
+                    "changed" | "entry" | "integrity" => {
+                        "원본이 달라졌습니다. 파일을 다시 열어 주세요."
+                    }
+                    "write" => "영상을 준비하지 못했습니다. 임시 폴더를 확인하세요.",
+                    "open" | "storage" => "원본 영상을 찾을 수 없습니다. 저장 위치를 확인하세요.",
+                    _ => "Windows에서 이 영상을 재생할 수 없습니다. 파일과 코덱을 확인하세요.",
+                }
+                .into()
+            }
+        } else if let Ok(mut pending) = slot.lock() {
+            self.frame = pending.take();
+        }
+        self.redraw();
+    }
     pub fn busy(&self) -> bool {
         !matches!(self.phase, Phase::Idle)
     }
@@ -188,7 +231,12 @@ impl Studio {
                 self.shift = false;
                 self.redraw()
             }
-            Resized(_) | ScaleFactorChanged { .. } => self.redraw(),
+            Resized(_) | ScaleFactorChanged { .. } => {
+                if self.window.is_minimized() {
+                    self.stop()
+                }
+                self.redraw()
+            }
             CursorMoved { position, .. } => {
                 let pos = position.to_logical::<f32>(self.window.scale_factor());
                 self.pointer = Some([pos.x, pos.y]);
@@ -243,6 +291,7 @@ impl Studio {
                         self.focus = Some(self.controls[index].0);
                     }
                     KeyCode::Space | KeyCode::Enter if !event.repeat => self.act(self.focus),
+                    KeyCode::Escape if self.player.is_some() => self.stop(),
                     KeyCode::Escape => self.focus = None,
                     _ => return,
                 }
@@ -252,6 +301,7 @@ impl Studio {
         }
     }
     fn load(&mut self, path: Option<PathBuf>, initial: bool) {
+        self.stop();
         self.phase = Phase::Loading;
         self.folder = None;
         self.error = false;
@@ -277,7 +327,7 @@ impl Studio {
                 let photo = t.photo.as_ref().and_then(canvas::photo);
                 (t, photo)
             });
-            let _ = done.send_event(Msg::Ready(data));
+            let _ = done.send_event(Msg::Ready(Box::new(data)));
         });
     }
     fn ready(&mut self, data: Result<(Theme, Option<tiny_skia::Pixmap>)>) {
@@ -288,7 +338,7 @@ impl Studio {
                 self.picture = photo;
                 self.reset();
             }
-            Err("empty") => self.notice = ".coskin 파일이나 이미지를 선택할 수 있습니다.".into(),
+            Err("empty") => self.notice = "테마 파일, 이미지 또는 영상을 선택하세요.".into(),
             Err(e) => {
                 self.error = true;
                 self.notice = match e {
@@ -316,22 +366,7 @@ impl Studio {
             source.keep = false;
         }
         let keep = self.active.source.as_ref().is_some_and(|s| s.keep);
-        self.notice = if self.mask == 0 {
-            "내보낼 앱을 선택하세요."
-        } else if self.active.origin == "missing" {
-            match (keep, self.mask) {
-                (true, 1) => "Codex용 .coskin에 원본 영상을 저장합니다.",
-                (true, _) => "Codex에만 영상이 저장됩니다. 다른 앱에는 색상만 저장됩니다.",
-                (false, _) => "영상은 제외하고 색상만 저장합니다.",
-            }
-        } else if keep {
-            "Codex 파일에는 모든 프로필과 원본 미디어도 포함됩니다."
-        } else if self.active.origin == "poster" {
-            "영상 대신 미리보기 이미지를 사용합니다."
-        } else {
-            "저장한 파일을 각 앱에서 불러오세요."
-        }
-        .into()
+        self.notice = export_notice(self.mask, keep, self.active.origin).into()
     }
     fn color(&mut self, bg: bool) {
         let theme = &self.active;
@@ -374,7 +409,24 @@ impl Studio {
         if !self.controls.iter().any(|(a, _)| *a == key) {
             return;
         }
+        if matches!(key, Photo | Remove | Canvas | Accent | Save) {
+            self.stop();
+        }
         match key {
+            Preview => {
+                if self.player.is_some() {
+                    self.stop()
+                } else if let Some(source) = self.active.source.clone() {
+                    self.frame = None;
+                    if self.error {
+                        self.reset()
+                    }
+                    let done = self.proxy.clone();
+                    self.player = Some(motion::start(source, move |ticket, result| {
+                        let _ = done.send_event(Msg::Preview(ticket, result));
+                    }));
+                }
+            }
             Library => self.load(None, false),
             Remove => {
                 let theme = Arc::make_mut(&mut self.active);
@@ -389,8 +441,8 @@ impl Studio {
                 if let Some(file) = rfd::FileDialog::new()
                     .set_parent(&self.window)
                     .add_filter(
-                        "CoSkin / Image",
-                        &["coskin", "png", "jpg", "jpeg", "webp", "gif"],
+                        "CoSkin / Image / Video",
+                        &["coskin", "png", "jpg", "jpeg", "webp", "gif", "mp4", "webm"],
                     )
                     .pick_file()
                 {
@@ -479,5 +531,38 @@ impl Studio {
             }
         }
         self.redraw()
+    }
+}
+
+fn export_notice(mask: u8, keep: bool, origin: &str) -> &'static str {
+    let original = keep && mask & 1 != 0;
+    let poster = origin == "poster" && mask & 0b101010 != 0;
+    match (mask, original, origin) {
+        (0, _, _) => "내보낼 앱을 선택하세요.",
+        (_, true, "poster") if poster => {
+            "Codex에는 영상이, 이미지 지원 앱에는 포스터가 저장됩니다."
+        }
+        (1, true, "missing" | "poster") => "Codex용 .coskin에 원본 영상을 저장합니다.",
+        (_, true, "missing" | "poster") => {
+            "Codex에만 영상을 저장합니다. 다른 앱에는 색상만 저장합니다."
+        }
+        (_, false, "poster") if poster || mask & 1 != 0 => "영상 대신 포스터 이미지를 저장합니다.",
+        (_, false, "missing" | "poster") => "선택한 앱에는 색상만 내보냅니다.",
+        (_, true, _) => "Codex 파일에는 모든 프로필과 원본 미디어도 포함됩니다.",
+        _ => "저장한 파일을 각 앱에서 불러오세요.",
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::export_notice as notice;
+    #[test]
+    fn export_notice_matches_selected_apps() {
+        for mask in 0..64 {
+            let text = notice(mask, true, "poster");
+            assert_eq!(text.contains("Codex"), mask & 1 != 0);
+            assert_eq!(text.contains("포스터"), mask & 0b101010 != 0);
+            assert!(!notice(mask, true, "missing").contains("포스터"));
+            assert!(!notice(mask, false, "poster").contains("원본 영상"));
+        }
     }
 }

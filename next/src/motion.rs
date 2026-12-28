@@ -1,0 +1,454 @@
+//! Short, silent, opt-in previews. Only the worker touches COM and the file.
+//! The window holds one frame, and at most one newer frame waits for redraw.
+use crate::{package::Source, theme::Result};
+use std::{
+    io::Write,
+    sync::{Arc, Mutex, OnceLock, Weak},
+    thread,
+    time::{Duration, Instant},
+};
+use tiny_skia::Pixmap;
+use windows::{
+    Win32::{Media::MediaFoundation::*, System::Com::*},
+    core::{Interface, w},
+};
+
+pub type Slot = Mutex<Option<Pixmap>>;
+pub type Ticket = Weak<Slot>;
+
+pub fn start(
+    source: Source,
+    notify: impl Fn(Ticket, Option<Result<()>>) + Send + 'static,
+) -> Arc<Slot> {
+    let slot = Arc::new(Mutex::new(None));
+    let ticket = Arc::downgrade(&slot);
+    // One sleeping worker. Repeated stop/start drops superseded jobs without
+    // opening extra decoders or accumulating threads waiting for a file.
+    type Job = Box<dyn FnOnce() + Send>;
+    static WORKER: OnceLock<std::sync::mpsc::Sender<Job>> = OnceLock::new();
+    let sender = WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        thread::spawn(move || {
+            for job in rx {
+                job()
+            }
+        });
+        tx
+    });
+    let _ = sender.send(Box::new(move || {
+        let running = || ticket.strong_count() != 0;
+        if !running() {
+            return;
+        }
+        let result = play(&source, running, |frame| {
+            if let Some(slot) = ticket.upgrade()
+                && let Ok(mut queue) = slot.lock()
+            {
+                let wake = queue.replace(frame).is_none();
+                drop(queue);
+                if wake {
+                    notify(ticket.clone(), None)
+                }
+            }
+        });
+        if running() {
+            notify(ticket, Some(result))
+        }
+    }));
+    slot
+}
+
+// The distributed MSVC binary delay-loads MF. Load from System32 before the
+// first call and keep one process-lifetime reference to each module.
+fn available() -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    static READY: OnceLock<bool> = OnceLock::new();
+    *READY.get_or_init(|| {
+        [w!("mfplat.dll"), w!("mfreadwrite.dll")]
+            .into_iter()
+            .all(|dll| {
+                !unsafe {
+                    LoadLibraryExW(dll.0, std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32)
+                }
+                .is_null()
+            })
+    })
+}
+
+fn play(source: &Source, running: impl Fn() -> bool, frame: impl FnMut(Pixmap)) -> Result<()> {
+    if !available() {
+        return Err("codec");
+    }
+    // COM and MF are balanced on this dedicated MTA thread, after dropping
+    // the reader, samples and delete-on-close byte stream.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED)
+            .ok()
+            .map_err(|_| "codec")?;
+        let result = if MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_ok() {
+            let result = decode(source, running, frame);
+            let _ = MFShutdown();
+            result
+        } else {
+            Err("codec")
+        };
+        CoUninitialize();
+        result
+    }
+}
+
+struct Copy<'a, F>(&'a IMFByteStream, F);
+impl<F: Fn() -> bool> Write for Copy<'_, F> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        if !(self.1)() {
+            return Err(std::io::Error::other("cancelled"));
+        }
+        unsafe { self.0.Write(b) }
+            .map(|n| n as usize)
+            .map_err(std::io::Error::other)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        unsafe { self.0.Flush() }.map_err(std::io::Error::other)
+    }
+}
+
+const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+fn dimensions(media: &IMFMediaType) -> Result<(usize, usize)> {
+    let size = unsafe { media.GetUINT64(&MF_MT_FRAME_SIZE) }.map_err(|_| "codec")?;
+    let (w, h) = ((size >> 32) as usize, size as u32 as usize);
+    if !(2..=8192).contains(&w)
+        || !(2..=8192).contains(&h)
+        || w * h > 4096 * 2304
+        || (w | h) & 1 != 0
+    {
+        return Err("size");
+    }
+    Ok((w, h))
+}
+fn decode(
+    source: &Source,
+    running: impl Fn() -> bool,
+    mut frame: impl FnMut(Pixmap),
+) -> Result<()> {
+    // Only a byte stream is passed to Media Foundation, never a file URL.
+    let stream = unsafe {
+        MFCreateTempFile(
+            MF_ACCESSMODE_READWRITE,
+            MF_OPENMODE_DELETE_IF_EXIST,
+            MF_FILEFLAGS_NONE,
+        )
+    }
+    .map_err(|_| "write")?;
+    let ext = source.preview(Copy(&stream, &running))?;
+    if !running() {
+        return Ok(());
+    }
+    let reader = open(&stream, ext).map_err(|_| "codec")?;
+    let native = unsafe { reader.GetNativeMediaType(VIDEO, 0) }.map_err(|_| "codec")?;
+    let rotation = unsafe { native.GetUINT32(&MF_MT_VIDEO_ROTATION) }.unwrap_or(0);
+    let mut t0 = None;
+    let mut last = Duration::ZERO;
+    let mut next = Duration::ZERO;
+    let mut empty = 0;
+    while running() {
+        let (mut flags, mut stamp, mut sample) = (0u32, 0i64, None);
+        unsafe {
+            reader.ReadSample(
+                VIDEO,
+                0,
+                None,
+                Some(&mut flags),
+                Some(&mut stamp),
+                Some(&mut sample),
+            )
+        }
+        .map_err(|_| "decode")?;
+        if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
+            return Err("decode");
+        }
+        if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+            break;
+        }
+        let Some(sample) = sample else {
+            empty += 1;
+            if empty > 32 {
+                return Err("decode");
+            }
+            continue;
+        };
+        empty = 0;
+        let &(first, clock) = &*t0.get_or_insert_with(|| (stamp, Instant::now()));
+        let due = Duration::from_micros((stamp.saturating_sub(first).max(0) as u64) / 10);
+        if due >= Duration::from_secs(30) || clock.elapsed() >= Duration::from_secs(31) {
+            break;
+        }
+        if due < next && clock.elapsed().saturating_sub(last) < Duration::from_millis(100) {
+            continue;
+        }
+        while let Some(wait) = due.checked_sub(clock.elapsed()) {
+            if !running() {
+                return Ok(());
+            }
+            thread::sleep(wait.min(Duration::from_millis(20)));
+        }
+        if !running() {
+            return Ok(());
+        }
+        last = clock.elapsed();
+        next = (next + Duration::from_millis(50)).max(last + Duration::from_millis(6));
+        let format = unsafe { reader.GetCurrentMediaType(VIDEO) }.map_err(|_| "codec")?;
+        let layout = Frame::read(&format, rotation)?;
+        let buffer = unsafe { sample.ConvertToContiguousBuffer() }.map_err(|_| "decode")?;
+        let mut data = std::ptr::null_mut();
+        let (mut cap, mut len) = (0, 0);
+        unsafe { buffer.Lock(&mut data, Some(&mut cap), Some(&mut len)) }.map_err(|_| "decode")?;
+        let image = if data.is_null() || len > cap {
+            Err("decode")
+        } else {
+            // The buffer is valid and immutable until Unlock. Copy scaled RGB
+            // pixels into owned storage. No pointer crosses the thread boundary.
+            layout.scale(unsafe { std::slice::from_raw_parts(data, len as usize) })
+        };
+        unsafe { buffer.Unlock() }.map_err(|_| "decode")?;
+        frame(image?);
+    }
+    t0.map(|_| ()).ok_or("decode")
+}
+
+fn open(stream: &IMFByteStream, ext: &str) -> windows::core::Result<IMFSourceReader> {
+    unsafe {
+        stream.Flush()?;
+        stream.SetCurrentPosition(0)?;
+        let mut head = [0u8; 128];
+        let mut count = 0;
+        stream.Read(&mut head, &mut count)?;
+        if count != 128 || !crate::package::video_header(&head, ext) {
+            return Err(windows::core::Error::from_hresult(
+                windows::Win32::Foundation::E_INVALIDARG,
+            ));
+        }
+        stream.SetCurrentPosition(0)?;
+        let attrs: IMFAttributes = stream.cast()?;
+        attrs.SetString(
+            &MF_BYTESTREAM_CONTENT_TYPE,
+            if ext == "mp4" {
+                w!("video/mp4")
+            } else {
+                w!("video/webm")
+            },
+        )?;
+        let reader = MFCreateSourceReaderFromByteStream(stream, None)?;
+        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+        reader.SetStreamSelection(VIDEO, true)?;
+        let native = reader.GetNativeMediaType(VIDEO, 0)?;
+        dimensions(&native).map_err(|_| {
+            windows::core::Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG)
+        })?;
+        let video = MFCreateMediaType()?;
+        video.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        video.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+        reader.SetCurrentMediaType(VIDEO, None, &video)?;
+        Ok(reader)
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct Frame {
+    pitch: usize,
+    rows: usize,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    rotation: u32,
+    matrix: u32,
+    full: bool,
+}
+impl Frame {
+    fn read(format: &IMFMediaType, rotation: u32) -> Result<Self> {
+        let (w, h) = dimensions(format)?;
+        unsafe {
+            if format.GetGUID(&MF_MT_SUBTYPE).ok() != Some(MFVideoFormat_NV12) {
+                return Err("codec");
+            }
+            let mut layout = Self {
+                pitch: format.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(w as u32) as usize,
+                rows: h,
+                w,
+                h,
+                rotation: format.GetUINT32(&MF_MT_VIDEO_ROTATION).unwrap_or(rotation),
+                matrix: format.GetUINT32(&MF_MT_YUV_MATRIX).unwrap_or(0),
+                full: format.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE).ok() == Some(1),
+                ..Self::default()
+            };
+            if layout.pitch < w {
+                return Err("decode");
+            }
+            // MFVideoArea stores two fixed-point offsets and a SIZE. Crop
+            // padding without moving the chroma plane up by the crop height.
+            let mut area = [0u8; 16];
+            for key in [MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_GEOMETRIC_APERTURE] {
+                let mut n = 0;
+                if format.GetBlob(&key, &mut area, Some(&mut n)).is_ok() && n == 16 {
+                    let read = |i| u16::from_le_bytes([area[i], area[i + 1]]) as usize;
+                    let (x, y, cw, ch) = (read(2), read(6), read(8), read(12));
+                    if read(10) == 0
+                        && read(14) == 0
+                        && cw > 0
+                        && ch > 0
+                        && x + cw <= w
+                        && y + ch <= h
+                    {
+                        layout.x = x;
+                        layout.y = y;
+                        layout.w = cw;
+                        layout.h = ch;
+                        break;
+                    }
+                }
+            }
+            Ok(layout)
+        }
+    }
+    // Sample the NV12 planes directly. Never allocate a full 4K RGB copy.
+    fn scale(self, bytes: &[u8]) -> Result<Pixmap> {
+        let Self {
+            pitch: stride,
+            rows,
+            w,
+            h,
+            x,
+            y,
+            matrix,
+            rotation,
+            full,
+        } = self;
+        if stride > 16384
+            || rows > 8192
+            || rows & 1 != 0
+            || w == 0
+            || h == 0
+            || x + w > stride
+            || y + h > rows
+            || stride & 1 != 0
+            || bytes.len() < stride * (rows + rows / 2)
+        {
+            return Err("decode");
+        }
+        let (y_plane, uv) = bytes.split_at(stride * rows);
+        let (dw, dh) = if matches!(rotation, 90 | 270) {
+            (h, w)
+        } else {
+            (w, h)
+        };
+        let ratio = dw.max(dh).max(640);
+        let (width, height) = ((dw * 640 / ratio).max(1), (dh * 640 / ratio).max(1));
+        let mut img = Pixmap::new(width as u32, height as u32).ok_or("size")?;
+        let rgb = |v: i32| ((v + 128) >> 8).clamp(0, 255) as u8;
+        let (offset, gain) = if full { (0, 256) } else { (16, 298) };
+        let (rv, gu, gv, bu) = match (matrix, full) {
+            (4 | 5, true) => (377, 42, 146, 482),
+            (4 | 5, false) => (430, 48, 167, 548),
+            (2, true) => (359, 88, 183, 454),
+            (2, false) => (409, 100, 208, 516),
+            (0, true) if h < 720 => (359, 88, 183, 454),
+            (0, false) if h < 720 => (409, 100, 208, 516),
+            (_, true) => (403, 48, 120, 475),
+            (_, false) => (459, 55, 136, 541),
+        };
+        for (j, row) in img.data_mut().chunks_exact_mut(width * 4).enumerate() {
+            let q = j * dh / height;
+            for (i, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let p = i * dw / width;
+                let (a, b) = match rotation {
+                    90 => (q, h - 1 - p),
+                    180 => (w - 1 - p, h - 1 - q),
+                    270 => (w - 1 - q, p),
+                    _ => (p, q),
+                };
+                let (sx, sy) = (x + a, y + b);
+                let l = (y_plane[sy * stride + sx] as i32 - offset) * gain;
+                let pos = (sy / 2) * stride + (sx & !1);
+                let u = uv[pos] as i32 - 128;
+                let v = uv[pos + 1] as i32 - 128;
+                pixel.copy_from_slice(&[
+                    rgb(l + rv * v),
+                    rgb(l - gu * u - gv * v),
+                    rgb(l + bu * u),
+                    255,
+                ])
+            }
+        }
+        Ok(img)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn nv12_respects_padding_and_rejects_short_buffers() {
+        let bytes = [16, 235, 0, 0, 235, 16, 0, 0, 128, 128, 0, 0];
+        let layout = Frame {
+            pitch: 4,
+            rows: 2,
+            w: 2,
+            h: 2,
+            ..Frame::default()
+        };
+        let img = layout.scale(&bytes).unwrap();
+        assert_eq!(&img.data()[..8], &[0, 0, 0, 255, 255, 255, 255, 255]);
+        assert!(layout.scale(&bytes[..10]).is_err());
+        assert!(Frame { pitch: 1, ..layout }.scale(&bytes).is_err());
+        assert!(Frame { x: 3, ..layout }.scale(&bytes).is_err());
+        let rotated = Frame {
+            rotation: 90,
+            ..layout
+        }
+        .scale(&bytes)
+        .unwrap();
+        assert_eq!(&rotated.data()[..8], &[255, 255, 255, 255, 0, 0, 0, 255]);
+        let padded = [16, 235, 235, 16, 0, 0, 0, 0, 128, 128, 0, 0];
+        let cropped = Frame {
+            pitch: 2,
+            rows: 4,
+            ..layout
+        }
+        .scale(&padded)
+        .unwrap();
+        assert_eq!(img.data(), cropped.data());
+    }
+    #[test]
+    #[ignore = "requires a local motion fixture and the corresponding Windows codec"]
+    fn real_decoder() {
+        let path = std::env::var_os("COSKIN_MOVIE").unwrap();
+        let t = crate::theme::Theme::from_file(std::path::Path::new(&path)).unwrap();
+        let mut frames = Vec::new();
+        let start = Instant::now();
+        play(
+            &t.source.unwrap(),
+            || start.elapsed().as_secs() < 8,
+            |p| {
+                use sha2::{Digest, Sha256};
+                if frames.is_empty() {
+                    println!(
+                        "first frame {:?} {}x{}",
+                        start.elapsed(),
+                        p.width(),
+                        p.height()
+                    )
+                }
+                frames.push(Sha256::digest(p.data()));
+            },
+        )
+        .unwrap();
+        let changed = frames.windows(2).filter(|v| v[0] != v[1]).count();
+        println!(
+            "frames={} changed={} elapsed={:?}",
+            frames.len(),
+            changed,
+            start.elapsed()
+        );
+        assert!(changed >= 2);
+    }
+}

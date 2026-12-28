@@ -242,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "coskin"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "image",
  "rfd",
@@ -251,6 +251,7 @@ dependencies = [
  "tao",
  "tempfile",
  "tiny-skia",
+ "windows",
  "windows-sys 0.61.2",
  "winresource",
  "zip",

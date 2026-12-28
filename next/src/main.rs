@@ -3,6 +3,7 @@ mod backdrop;
 mod canvas;
 mod export;
 mod layout;
+mod motion;
 mod package;
 mod studio;
 mod target;
@@ -35,7 +36,7 @@ fn run() -> Result<()> {
     let keep = command == "--preserve";
     if !keep && command != "--export" && command != "--inspect" {
         return Err(
-            "use --scan, --inspect, --preserve NEW_FOLDER FILE.coskin or --export NEW_FOLDER [PHOTO_OR_COSKIN]",
+            "use --scan, --inspect, --preserve NEW_FOLDER FILE or --export NEW_FOLDER [FILE]",
         );
     }
     let dest = if keep || command == "--export" {
@@ -46,7 +47,7 @@ fn run() -> Result<()> {
     let mut t = if let Some(p) = args.next() {
         Theme::from_file(&PathBuf::from(p))?
     } else if keep {
-        return Err("choose a .coskin file");
+        return Err("choose a .coskin, .mp4 or .webm file");
     } else {
         Theme::load(&theme::home()?)?
     };
@@ -54,7 +55,10 @@ fn run() -> Result<()> {
         return Err("arguments");
     }
     if keep {
-        t.source.as_mut().ok_or("choose a .coskin file")?.keep = true;
+        t.source
+            .as_mut()
+            .ok_or("choose a .coskin, .mp4 or .webm file")?
+            .keep = true;
     }
     println!(
         "theme={} {} {} {} {} {:?}",
