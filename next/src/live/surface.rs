@@ -309,7 +309,7 @@ pub struct Layer {
     pub target: Target,
     hwnd: HWND,
     buffer: Option<Buffer>,
-    tracker: Tracker,
+    tracker: Option<Tracker>,
     clip: Option<Clip>,
     bounds: Option<[i32; 4]>,
     pub visible: bool,
@@ -352,7 +352,7 @@ impl Layer {
                 target,
                 hwnd,
                 buffer: None,
-                tracker: Tracker::default(),
+                tracker: None,
                 clip: None,
                 bounds: None,
                 visible: false,
@@ -366,16 +366,19 @@ impl Layer {
             && unsafe { GetWindowLongW(self.target.hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0 }
     }
     pub fn reset(&mut self) {
-        self.tracker = Tracker::default();
+        self.tracker = None;
         self.hide()
     }
     pub fn select(&mut self, survey: Option<&Survey>, rect: [i32; 4], mode: Area) -> bool {
         let plan = if mode == Area::Window {
-            self.tracker = Tracker::default();
+            self.tracker = None;
             None
         } else {
-            let Some(clip) = survey.and_then(|s| self.tracker.find(s, self.target, rect, mode))
-            else {
+            let Some(clip) = survey.and_then(|s| {
+                self.tracker
+                    .get_or_insert_default()
+                    .find(s, self.target, rect, mode)
+            }) else {
                 return false;
             };
             Some(clip)

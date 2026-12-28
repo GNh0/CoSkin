@@ -201,8 +201,6 @@ impl Scene {
         let mut failure = None;
         let (tx, rx) = std::sync::mpsc::channel();
         #[cfg(test)]
-        let mut frames = 0u64;
-        #[cfg(test)]
         let mut record = Trace::new();
         while !self.cancel.load(Ordering::Acquire) {
             if Instant::now() >= scan_at {
@@ -230,8 +228,6 @@ impl Scene {
             };
             if area == Area::Window || layers.is_empty() {
                 survey = None;
-            } else if survey.is_none() {
-                survey = Some(region::Survey::start().ok_or("layout")?);
             }
             let mut locating = false;
             let mut ready = false;
@@ -247,10 +243,6 @@ impl Scene {
                     self.poster.get_or_init(|| img.clone());
                     self.frame = Some(img);
                     fresh = true;
-                    #[cfg(test)]
-                    {
-                        frames += 1;
-                    }
                 }
             }
             let alpha = opacity(self.alpha.load(Ordering::Acquire));
@@ -263,6 +255,9 @@ impl Scene {
                     layer.reset();
                     blocked = true;
                     continue;
+                }
+                if area != Area::Window && survey.is_none() {
+                    survey = Some(region::Survey::start().ok_or("layout")?);
                 }
                 if !layer.select(survey.as_ref(), rect, area) {
                     layer.hide();
@@ -287,6 +282,9 @@ impl Scene {
                 ready = true;
             }
             applied = alpha;
+            if !ready && !locating {
+                survey = None;
+            }
             if !ready {
                 let since = *lost_since.get_or_insert_with(Instant::now);
                 if (!locating || since.elapsed() >= Duration::from_secs(5))
@@ -342,8 +340,7 @@ impl Scene {
             #[cfg(test)]
             if fresh {
                 record.advance(
-                    frames,
-                    self.frame.as_ref().unwrap(),
+                    self.frame.as_ref(),
                     layers.iter().filter(|l| l.verified()).count(),
                 )
             }
@@ -382,7 +379,10 @@ impl Trace {
             frames: 0,
         }
     }
-    fn advance(&mut self, frames: u64, frame: &Pixmap, visible: usize) {
+    fn advance(&mut self, frame: Option<&Pixmap>, visible: usize) {
+        // The warm interval may have ended after we received a new frame.
+        let Some(frame) = frame else { return };
+        let frames = self.frames + 1;
         let now = Instant::now();
         let sample = frame
             .data()
@@ -424,6 +424,17 @@ impl Drop for Trace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trace_handles_decoder_release_on_the_same_tick_as_a_new_frame() {
+        let mut trace = Trace::new();
+        let frame = Pixmap::new(2, 2).unwrap();
+        trace.advance(Some(&frame), 1);
+        trace.advance(None, 0);
+        assert_eq!((trace.frames, trace.missed), (1, 0));
+        trace.advance(Some(&frame), 0);
+        trace.advance(Some(&frame), 1);
+        assert_eq!((trace.frames, trace.missed), (3, 1));
+    }
     #[test]
     #[ignore = "explicit local app and media required"]
     fn real_window() {

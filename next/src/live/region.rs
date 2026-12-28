@@ -2,7 +2,11 @@
 //! read a Name, Value, window title, automation ID or conversation content.
 use crate::target::Target;
 use std::{
-    sync::mpsc::{self, Receiver, SyncSender},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+    },
     time::{Duration, Instant},
 };
 use windows::Win32::{Foundation::HWND, System::Com::*, UI::Accessibility::*};
@@ -153,7 +157,47 @@ fn resolve(area: Area, [width, height]: [i32; 2], nodes: &[(Role, Rect)]) -> Opt
     })
 }
 
-struct Reader(IUIAutomation2, IUIAutomationCacheRequest);
+// Changes are hints only. Read no properties or identifiers on callback
+// threads and retain no provider objects outside the survey's MTA.
+#[windows::core::implement(IUIAutomationStructureChangedEventHandler)]
+struct Changed(Weak<AtomicBool>);
+impl IUIAutomationStructureChangedEventHandler_Impl for Changed_Impl {
+    fn HandleStructureChangedEvent(
+        &self,
+        _: windows::core::Ref<IUIAutomationElement>,
+        _: StructureChangeType,
+        _: *const SAFEARRAY,
+    ) -> windows::core::Result<()> {
+        if let Some(flag) = self.0.upgrade() {
+            flag.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+}
+struct Watch {
+    ui: IUIAutomation2,
+    root: IUIAutomationElement,
+    callback: IUIAutomationStructureChangedEventHandler,
+}
+impl Drop for Watch {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self
+                .ui
+                .RemoveStructureChangedEventHandler(&self.root, &self.callback);
+        }
+    }
+}
+struct Registration {
+    flag: Weak<AtomicBool>,
+    watch: Option<Watch>,
+    attempted: Instant,
+}
+struct Reader {
+    ui: IUIAutomation2,
+    cache: IUIAutomationCacheRequest,
+    watches: Vec<Registration>,
+}
 impl Reader {
     fn init() -> windows::core::Result<Self> {
         unsafe {
@@ -167,14 +211,45 @@ impl Reader {
             for property in [UIA_AriaRolePropertyId, UIA_BoundingRectanglePropertyId] {
                 request.AddProperty(property)?;
             }
-            Ok(Self(ui, request))
+            Ok(Self {
+                ui,
+                cache: request,
+                watches: vec![],
+            })
         }
     }
-    fn read(&self, job: &Query) -> Option<Clip> {
+    fn listen(&self, job: &Query) -> windows::core::Result<Watch> {
+        let callback: IUIAutomationStructureChangedEventHandler = Changed(job.flag.clone()).into();
+        unsafe {
+            let root = self.ui.ElementFromHandle(HWND(job.hwnd as _))?;
+            self.ui
+                .AddStructureChangedEventHandler(&root, TreeScope_Subtree, None, &callback)?;
+            Ok(Watch {
+                ui: self.ui.clone(),
+                root,
+                callback,
+            })
+        }
+    }
+    // Unsupported providers still get polling. Retry after startup races.
+    fn watch(&mut self, job: &Query) {
+        self.watches.retain(|w| {
+            w.flag.strong_count() > 0
+                && (w.watch.is_some() || w.attempted.elapsed() < Duration::from_secs(20))
+        });
+        if !self.watches.iter().any(|w| w.flag.ptr_eq(&job.flag)) {
+            self.watches.push(Registration {
+                flag: job.flag.clone(),
+                watch: self.listen(job).ok(),
+                attempted: Instant::now(),
+            });
+        }
+    }
+    fn read(&self, job: &Query) -> windows::core::Result<Option<Clip>> {
         let hwnd = job.hwnd as _;
         let [x, y, w, h] = job.rect;
         let mut pending = vec![(
-            unsafe { self.0.ElementFromHandleBuildCache(HWND(hwnd), &self.1) }.ok()?,
+            unsafe { self.ui.ElementFromHandleBuildCache(HWND(hwnd), &self.cache) }?,
             false,
         )];
         let mut nodes = Vec::new();
@@ -183,26 +258,26 @@ impl Reader {
             unsafe {
                 // Chromium's window and accessibility hosts can cover the entire
                 // client and have no role. Only the document owns page controls.
-                let name = el.CachedAriaRole().ok()?.to_string();
+                let name = el.CachedAriaRole()?.to_string();
                 let inside = in_doc || name == "document";
                 // Side-list labels can extend far past the viewport in UIA.
                 // Keep the panel rectangle but skip its clipped descendants.
                 if name != "complementary"
                     && let Ok(children) = el.GetCachedChildren()
                 {
-                    let n = children.Length().ok()?;
+                    let n = children.Length()?;
                     if n < 0 || n > limit {
-                        return None;
+                        return Ok(None);
                     }
                     limit -= n;
                     for i in 0..n {
-                        pending.push((children.GetElement(i).ok()?, inside))
+                        pending.push((children.GetElement(i)?, inside))
                     }
                 }
                 if !inside && role(&name) != Role::Popup {
                     continue;
                 }
-                let r = el.CachedBoundingRectangle().ok()?;
+                let r = el.CachedBoundingRectangle()?;
                 if let Some(rect) = intersect(
                     [0, 0, w, h],
                     [
@@ -223,7 +298,7 @@ impl Reader {
             job.started.elapsed().as_millis(),
             nodes.len()
         );
-        resolve(job.area, [w, h], &nodes)
+        Ok(resolve(job.area, [w, h], &nodes))
     }
 }
 
@@ -234,29 +309,47 @@ struct Query {
     rect: Rect,
     area: Area,
     started: Instant,
+    flag: Weak<AtomicBool>,
     reply: SyncSender<Option<Clip>>,
 }
 impl Query {
-    // Discard a reply after a move or window replacement. Neither invalidates
-    // a prior client-relative plan while its size and identity remain valid.
-    fn run(mut self, reader: &Reader) -> Option<()> {
+    fn run(mut self, reader: &mut Reader) {
+        if self.flag.strong_count() == 0 {
+            return;
+        }
         let hwnd = self.hwnd as _;
-        let target = Target::lookup(hwnd)?;
-        let rect = target.geometry()?;
-        if target.app != 0
-            || target.pid != self.pid
-            || target.created != self.created
-            || rect[2..] != self.rect[2..]
-            || self.started.elapsed() >= Duration::from_millis(950)
-        {
-            return None;
+        let matches = || {
+            Target::lookup(hwnd)
+                .filter(|t| t.app == 0 && t.pid == self.pid && t.created == self.created)
+                .and_then(|t| t.geometry())
+        };
+        let Some(rect) = matches().filter(|r| r[2..] == self.rect[2..]) else {
+            let _ = self.reply.send(None);
+            return;
+        };
+        if self.started.elapsed() >= Duration::from_millis(950) {
+            return;
         }
         self.rect = rect;
+        reader.watch(&self);
         let result = reader.read(&self);
-        if target.geometry() == Some(rect) && Target::lookup(hwnd) == Some(target) {
-            let _ = self.reply.send(result);
+        match matches() {
+            // Dropping a stale or timed-out request preserves the prior
+            // client-relative clip only until its original 3s deadline.
+            Some(now) if now[2..] == rect[2..] => {
+                if now != rect
+                    || result
+                        .as_ref()
+                        .is_err_and(|e| e.code().0 as u32 == UIA_E_TIMEOUT)
+                {
+                    return;
+                }
+                let _ = self.reply.send(result.unwrap_or_default());
+            }
+            _ => {
+                let _ = self.reply.send(None);
+            }
         }
-        Some(())
     }
 }
 // Only one reader per session. A slow provider can't block drawing or exit.
@@ -276,7 +369,7 @@ impl Survey {
                     if initialized && client.is_none() {
                         client = Reader::init().ok()
                     }
-                    if let Some(reader) = client.as_ref() {
+                    if let Some(reader) = client.as_mut() {
                         query.run(reader);
                     } else {
                         let _ = query.reply.send(None);
@@ -294,14 +387,30 @@ impl Survey {
 
 #[derive(Default)]
 pub(super) struct Tracker {
+    flag: Arc<AtomicBool>,
     mode: Option<(Area, i32, i32)>,
     failures: u8,
+    last_hint: Option<Instant>,
     next: Option<Instant>,
     pending: Option<Receiver<Option<Clip>>>,
     started: Option<Instant>,
     sample: Option<(Instant, Clip)>,
 }
 impl Tracker {
+    // React promptly to an isolated change. While text streams, do not
+    // let repeated notifications turn into two full UIA tree reads per second.
+    fn allow_hint(&self) -> bool {
+        let burst = self
+            .last_hint
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+        let delay = match (burst, self.failures) {
+            (false, _) => 520,
+            (true, 0 | 1) => 1250,
+            (true, _) => 2000,
+        };
+        self.started
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(delay))
+    }
     pub fn find(
         &mut self,
         survey: &Survey,
@@ -313,6 +422,7 @@ impl Tracker {
         if self.mode != key {
             *self = Self {
                 mode: key,
+                flag: self.flag.clone(),
                 ..Self::default()
             };
         }
@@ -320,6 +430,9 @@ impl Tracker {
             match rx.try_recv() {
                 Ok(result) => {
                     self.pending = None;
+                    if self.sample.is_some() != result.is_some() {
+                        self.last_hint = None;
+                    }
                     self.sample = result.zip(self.started).map(|(c, t)| (t, c));
                     let delay = if self.sample.is_some() {
                         self.failures = 0;
@@ -343,12 +456,17 @@ impl Tracker {
         }
         let due = self.next.is_none_or(|t| Instant::now() >= t);
         let hint = super::surface::last_change();
-        let refresh = hint.zip(self.started).is_some_and(|(h, s)| {
-            h > s
-                && h.elapsed() >= Duration::from_millis(160)
-                && s.elapsed() >= Duration::from_millis(550)
-        });
-        if self.pending.is_none() && (due || refresh) {
+        let refresh = hint
+            .zip(self.started)
+            .is_some_and(|(h, s)| h > s && h.elapsed() >= Duration::from_millis(160));
+        let changed = self.flag.load(Ordering::Acquire);
+        if self.pending.is_none() && (due || (refresh || changed) && self.allow_hint()) {
+            self.flag.store(false, Ordering::Release);
+            if !due {
+                self.last_hint = Some(Instant::now());
+                #[cfg(test)]
+                println!("structure hint");
+            }
             let (reply, rx) = mpsc::sync_channel(1);
             let started = Instant::now();
             self.started = Some(started);
@@ -362,6 +480,7 @@ impl Tracker {
                     rect,
                     area,
                     started,
+                    flag: Arc::downgrade(&self.flag),
                     reply,
                 })
                 .is_ok()
@@ -477,6 +596,57 @@ mod tests {
             .unwrap();
         assert!(query(&mut tracker));
         assert_eq!(tracker.failures, 0);
+    }
+    #[test]
+    fn repeated_structure_hints_cannot_override_the_retry_budget() {
+        let mut t = Tracker {
+            started: Some(Instant::now() - Duration::from_millis(800)),
+            ..Tracker::default()
+        };
+        assert!(t.allow_hint());
+        t.last_hint = Some(Instant::now());
+        assert!(!t.allow_hint());
+        t.started = Some(Instant::now() - Duration::from_millis(1400));
+        assert!(t.allow_hint());
+        t.failures = 2;
+        assert!(!t.allow_hint());
+        t.last_hint = Some(Instant::now() - Duration::from_secs(3));
+        assert!(t.allow_hint());
+    }
+    #[test]
+    fn layout_change_interrupts_backoff_once_and_drops_with_window() {
+        let target = Target {
+            app: 0,
+            hwnd: std::ptr::null_mut(),
+            pid: 10,
+            created: 42,
+        };
+        let (tx, rx) = mpsc::sync_channel(2);
+        let survey = Survey(tx);
+        let mut tracker = Tracker::default();
+        let check = |t: &mut Tracker| {
+            assert!(
+                t.find(&survey, target, [0, 0, 1680, 1091], Area::Margins)
+                    .is_none()
+            );
+        };
+        check(&mut tracker);
+        let first = rx.try_recv().unwrap();
+        first.reply.send(None).unwrap();
+        check(&mut tracker);
+        tracker.next = Some(Instant::now() + Duration::from_secs(5));
+        tracker.flag.store(true, Ordering::Release);
+        check(&mut tracker);
+        assert!(rx.try_recv().is_err());
+        tracker.started = Some(Instant::now() - Duration::from_secs(1));
+        check(&mut tracker);
+        let query = rx.try_recv().unwrap();
+        assert!(first.flag.ptr_eq(&query.flag));
+        assert!(!tracker.flag.load(Ordering::Acquire));
+        check(&mut tracker);
+        assert!(rx.try_recv().is_err());
+        drop(tracker);
+        assert!(query.flag.upgrade().is_none());
     }
     #[test]
     fn resize_or_mode_change_discards_old_replies() {
