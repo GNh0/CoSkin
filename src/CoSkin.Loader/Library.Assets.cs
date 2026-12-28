@@ -5,6 +5,28 @@ internal sealed partial class Library
     private readonly VerifiedAssetCache verifiedAssets = new();
     internal Func<string, string, long, string, Task<JsonObject>>? OpenAssetMedia { get; set; }
     internal Func<string, Task>? ReleaseAssetMedia { get; set; }
+    // The renderer must actually decode the candidate before it can enter the library.
+    // Keep the same file open and write-locked throughout, including the fallback.
+    internal async Task DecodeStaged(StagedEntry entry, string mime, Func<Task<bool>> acceptsUrl,
+        Func<JsonObject, Task> decodeUrl, Func<JsonObject, Task> decodeTransfer)
+    {
+        var open = OpenAssetMedia;
+        var release = ReleaseAssetMedia;
+        if (open is not null && release is not null && await acceptsUrl())
+        {
+            var source = await open(entry.File.Name, mime, entry.Length, entry.Sha256);
+            try { await decodeUrl(source); }
+            finally
+            {
+                if (source["token"]?.GetValue<string>() is string mediaToken)
+                    try { await release(mediaToken); } catch (Exception error) { DiagnosticLog.Record("media-release", error); }
+            }
+            return;
+        }
+        var token = transfers.Borrow(entry.File);
+        try { await decodeTransfer(new() { ["token"] = token, ["length"] = entry.Length, ["chunkBytes"] = TransferStore.LargeChunkBytes }); }
+        finally { transfers.Cancel(token); }
+    }
     private sealed record MediaLease(string? Owner, Func<string, Task> Release);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, MediaLease> mediaLeases = new(StringComparer.Ordinal);
     private async Task ReleaseMedia(string token)
@@ -123,15 +145,12 @@ internal sealed partial class Library
             if (source.Length > MediaLimits.VideoBytes)
                 throw Invalid("미디어 파일 크기 제한을 초과했습니다.");
             var stamp = FileStamp.Of(source);
-            var bytes = new byte[source.Length];
-            source.ReadExactly(bytes);
-            if (Package.Hash(bytes) != hash)
-                throw Invalid("내부 자산이 손상되었습니다.");
-            var mime = ImageProbe.Mime(bytes);
-            totalBytes += bytes.Length;
-            if (bytes.LongLength > MediaLimits.Bytes(mime) || totalBytes > Package.MaxExpanded)
+            totalBytes += source.Length;
+            if (totalBytes > Package.MaxExpanded)
                 throw Invalid("테마 자산의 총 용량 제한을 초과했습니다.");
-            ImageProbe.Validate(asset.Key, bytes);
+            if (Package.Hash(source) != hash)
+                throw Invalid("내부 자산이 손상되었습니다.");
+            var mime = ImageProbe.Validate(source, asset.Key);
             // Only remember the read if nothing wrote the file while it was being read.
             if (stamp is not null && stamp == FileStamp.Of(source))
                 validatedAssets[cacheKey] = new(stamp, hash, mime);
@@ -149,18 +168,18 @@ internal sealed partial class Library
         validatedAssets.TryRemove(cacheKey, out _);
         return null;
     }
-    private string StoreAsset(byte[] bytes) => StoreAsset(new MemoryStream(bytes, writable: false), bytes.LongLength, Package.Hash(bytes), verify: false);
-    // Copies a content-addressed asset into the store through a temporary file. With verify,
-    // the copied bytes must match the expected length and SHA-256 (an extracted import entry).
-    private string StoreAsset(Stream source, long length, string hash, bool verify = true)
+    // Copies a content-addressed asset into the store through a temporary file.
+    // The copied bytes must match the expected length and SHA-256 (an extracted import entry).
+    private string StoreAsset(StagedEntry entry)
     {
+        var (_, length, hash, source) = entry;
         var directory = assetStorage.CurrentPath;
         Directory.CreateDirectory(directory);
         var destination = AssetPath(hash);
         if (File.Exists(destination))
         {
             using var existing = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (existing.Length != length || Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(existing)).ToLowerInvariant() != hash)
+            if (existing.Length != length || Package.Hash(existing) != hash)
                 throw Invalid("같은 자산 주소의 기존 파일이 손상되었습니다. 원본을 보존했습니다.");
             existing.Dispose();
             // A reused asset counts as new for cleanup's grace period: the edit
@@ -176,18 +195,7 @@ internal sealed partial class Library
                 using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024))
                 {
                     source.Position = 0;
-                    using var digest = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
-                    var buffer = new byte[256 * 1024];
-                    long count = 0;
-                    int n;
-                    while ((n = source.Read(buffer)) > 0)
-                    {
-                        if ((count += n) > length)
-                            throw Invalid("가져온 자산이 손상되었습니다.");
-                        if (verify) digest.AppendData(buffer, 0, n);
-                        output.Write(buffer, 0, n);
-                    }
-                    if (count != length || (verify && Convert.ToHexString(digest.GetHashAndReset()).ToLowerInvariant() != hash))
+                    if (Package.CopyHashed(source, output, length) != hash)
                         throw Invalid("가져온 자산이 손상되었습니다.");
                     output.Flush(flushToDisk: true);
                 }

@@ -146,6 +146,8 @@ internal static class PackageStreamingTests
             }
         }
 
+        await StagedDecodeTests.Run(check, reject, scratch, large, reference);
+
         // 7. Transfer budget: a consumed stream keeps its reservation until it is closed, and
         // written output is reserved ahead of the bytes, failing before it passes the budget.
         using (var transfers = new TransferStore(scratch))

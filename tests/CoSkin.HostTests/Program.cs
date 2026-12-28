@@ -10,7 +10,7 @@ var passed = 0;
 void Check(bool value, string name) { if (!value) throw new Exception(name); passed++; Console.WriteLine("PASS " + name); }
 void Reject(Action operation, string name) { try { operation(); throw new Exception("거부하지 않음: " + name); } catch (InvalidDataException) { passed++; Console.WriteLine("PASS " + name); } }
 Task Validate(JsonObject _) => Task.CompletedTask; // Contract/decoder behavior is tested by the renderer suite; these tests isolate storage.
-Task Decode(byte[] _, string __) => Task.CompletedTask;
+Task Decode(StagedEntry _, string __) => Task.CompletedTask;
 try
 {
     var startupOptions = new RuntimePreferences(false, true, true, true, scratch, 4, 3, false, false);
@@ -196,6 +196,22 @@ try
     foreach (var badBlock in new[] { EbmlElement(0xa3, [0x81, 0, 0]), WebmBlock(0x84, 1, 0x10), WebmBlock(0x82, 1, 255), WebmBlock(0x86, 2, 0x81, 0x80, 0x10, 0x20) })
         Reject(() => ImageProbe.Validate("assets/video.webm", WebmDocument(EbmlJoin(WebmInfo(), WebmTracks(), WebmCluster(block: badBlock)))), "잘린 WebM block 또는 잘못된 lacing 경계 거절");
     Reject(() => ImageProbe.Validate("assets/video.webm", WebmDocument(EbmlJoin(WebmInfo(), WebmTracks(), WebmCluster(block: EbmlElement(0xa0, EbmlElement(0x75a1, [])))))), "WebM BlockGroup의 주 영상 Block 누락 거절");
+    // Exercise stream fields split across buffer refills, incl. a long zero-padded ID.
+    for (int i = 0; i < 12; i++)
+    {
+        var film = EbmlJoin(Box("ftyp", "isom1234"u8.ToArray()), Box("mdat", new byte[16360 - i]), Box("moov", [0]));
+        using var file = new MemoryStream(film);
+        Check(ImageProbe.Validate(file) == "video/mp4" && file.Position == 0, "MP4 scan resumes across a read boundary");
+        Reject(() => ImageProbe.Validate(new MemoryStream(film[..^1])), "truncated streamed MP4 rejected");
+    }
+    var padded = WebmDocument(EbmlJoin(WebmInfo(), WebmTracks("V_VP9" + new string((char)0, 17000)), WebmCluster()));
+    using (var file = new MemoryStream(padded))
+        Check(ImageProbe.Validate(file) == "video/webm" && file.Position == 0, "zero-padded WebM fields keep their original meaning");
+    var suffix = WebmDocument(EbmlJoin(WebmInfo(), WebmTracks("V_VP9X"), WebmCluster()));
+    Reject(() => ImageProbe.Validate(new MemoryStream(suffix)), "longer WebM codec names never match a prefix");
+    Reject(() => ImageProbe.Validate(new MemoryStream(webm), "assets/img.png"), "stream MIME must match manifest path");
+    Reject(() => ImageProbe.Validate(new MemoryStream(webm[..^1])), "streamed WebM truncation rejected");
+    Reject(() => ImageProbe.Validate(new MemoryStream()), "empty stream refused");
     var exactWebmFixtures = Environment.GetEnvironmentVariable("COSKIN_TEST_WEBM_FILES");
     if (!string.IsNullOrEmpty(exactWebmFixtures))
         foreach (var fixturePath in exactWebmFixtures.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))

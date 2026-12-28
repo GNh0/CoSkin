@@ -7,11 +7,12 @@ internal enum LaunchCommand
 
 internal sealed record LaunchOptions(LaunchCommand Command, string Store, int? Port, string? ImportPath, bool Associate, int? CodexProcess, string? CompatibilityPath = null)
 {
+    internal static string DefaultStore => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoSkin");
     internal static LaunchOptions Parse(string[] arguments)
     {
         var command = LaunchCommand.Connect;
         var commandSeen = false;
-        var store = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoSkin");
+        var store = LaunchOptions.DefaultStore;
         int? port = null;
         int? codexProcess = null;
         string? importPath = null;

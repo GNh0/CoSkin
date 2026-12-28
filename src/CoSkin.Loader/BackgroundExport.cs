@@ -69,7 +69,7 @@ internal sealed class BackgroundExport(string storePath) : IDisposable
         catch (Exception error) when (error is IOException or InvalidDataException or System.Text.Json.JsonException) { }
         var candidates = new[] { System.IO.Path.Combine(AppContext.BaseDirectory, "tools", "ffmpeg.exe"),
             System.IO.Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe"),
-            System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoSkin", "tools", "ffmpeg.exe") }
+            System.IO.Path.Combine(LaunchOptions.DefaultStore, "tools", "ffmpeg.exe") }
             .Concat((Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries)
                 .Select(folder => System.IO.Path.Combine(folder.Trim('"'), "ffmpeg.exe")));
         return candidates.FirstOrDefault(File.Exists);

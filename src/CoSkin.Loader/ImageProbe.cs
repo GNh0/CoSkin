@@ -1,10 +1,50 @@
+using static System.Buffers.Binary.BinaryPrimitives;
 namespace CoSkin;
 // Byte admission is independent of extensions. Bounded full decoding is performed before commit.
 internal static class ImageProbe
 {
-    internal static void Validate(string path, byte[] bytes)
+    // All parsers consume short fields immediately. Skipping a video payload changes
+    // the next read offset, without growing the window or mapping the whole file.
+    private sealed class Source
     {
-        var mime = Mime(bytes);
+        private readonly Stream? input;
+        private readonly byte[] buffer;
+        private int start, end;
+        internal int Length { get; }
+        internal Source(byte[] data) { buffer = data; end = Length = data.Length; }
+        internal Source(Stream stream)
+        {
+            input = stream;
+            Length = checked((int)stream.Length);
+            buffer = new byte[Math.Min(Length, 16384)];
+        }
+        internal byte this[int offset] => AsSpan(offset, 1)[0];
+        internal ReadOnlySpan<byte> AsSpan(int offset, int count)
+        {
+            if (offset < start || offset > end - count)
+            {
+                if (input is null || offset < 0 || offset > Length - count || count > buffer.Length)
+                    throw Invalid("미디어 데이터 범위 오류");
+                input.Position = start = offset;
+                end = offset + Math.Min(buffer.Length, Length - offset);
+                input.ReadExactly(buffer.AsSpan(0, end - start));
+            }
+            return buffer.AsSpan(offset - start, count);
+        }
+    }
+    internal static string Validate(Stream input, string? path = null)
+    {
+        if (input.Length > MediaLimits.VideoBytes) throw Invalid("미디어 파일 크기 제한을 초과했습니다.");
+        var source = new Source(input);
+        var mime = Mime(source);
+        if (source.Length > MediaLimits.Bytes(mime)) throw Invalid("미디어 파일 크기 제한을 초과했습니다.");
+        Validate(path ?? "asset" + Extension(mime), source, mime);
+        input.Position = 0;
+        return mime;
+    }
+    internal static void Validate(string path, byte[] bytes) => Validate(path, new Source(bytes), Mime(bytes));
+    private static void Validate(string path, Source bytes, string mime)
+    {
         var extension = Path.GetExtension(path);
         if (mime == "video/mp4" && extension == ".mp4")
         {
@@ -28,33 +68,34 @@ internal static class ImageProbe
                 throw Invalid("GIF 해상도 제한");
             return;
         }
-        if (!path.EndsWith(".png", StringComparison.Ordinal) || bytes.Length < 33 || !bytes.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
+        if (mime != "image/png" || extension != ".png" || bytes.Length < 33)
             throw Invalid("현재 검증된 이미지 형식은 정적 PNG입니다.");
-        var width = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(16, 4));
-        var height = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(20, 4));
+        var width = ReadUInt32BigEndian(bytes.AsSpan(16, 4));
+        var height = ReadUInt32BigEndian(bytes.AsSpan(20, 4));
         if (width == 0 || height == 0 || width > ProtocolLimits.Dimension || height > ProtocolLimits.Dimension || (ulong)width * height > ProtocolLimits.Pixels)
             throw Invalid("이미지 해상도 제한을 초과했습니다.");
         for (int offset = 8; offset + 12 <= bytes.Length;)
         {
-            var length = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(offset, 4));
+            var length = ReadUInt32BigEndian(bytes.AsSpan(offset, 4));
             if (length > bytes.Length - offset - 12)
                 throw Invalid("PNG 청크 오류");
-            if (System.Text.Encoding.ASCII.GetString(bytes, offset + 4, 4) == "acTL")
+            if (bytes.AsSpan(offset + 4, 4).SequenceEqual("acTL"u8))
                 throw Invalid("움직이는 PNG는 아직 지원하지 않습니다.");
             offset += checked((int)length + 12);
         }
     }
-    internal static string Mime(byte[] bytes)
+    internal static string Mime(byte[] bytes) => Mime(new Source(bytes));
+    private static string Mime(Source bytes)
     {
-        if (bytes.Length >= 8 && bytes.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
+        if (bytes.Length >= 8 && ReadUInt64BigEndian(bytes.AsSpan(0, 8)) == 0x89504e470d0a1a0a)
             return "image/png";
         if (bytes.Length >= 3 && bytes[0] == 255 && bytes[1] == 216 && bytes[2] == 255)
             return "image/jpeg";
-        if (bytes.Length >= 6 && System.Text.Encoding.ASCII.GetString(bytes, 0, 6) is "GIF87a" or "GIF89a")
+        if (bytes.Length >= 6 && System.Text.Encoding.ASCII.GetString(bytes.AsSpan(0, 6)) is "GIF87a" or "GIF89a")
             return "image/gif";
         if (bytes.Length >= 16 && bytes.AsSpan(4, 4).SequenceEqual("ftyp"u8))
             return "video/mp4";
-        if (bytes.Length >= 4 && bytes.AsSpan(0, 4).SequenceEqual(new byte[] { 0x1a, 0x45, 0xdf, 0xa3 }))
+        if (bytes.Length >= 4 && ReadUInt32BigEndian(bytes.AsSpan(0, 4)) == 0x1a45dfa3)
         {
             new WebmReader(bytes).Header();
             return "video/webm";
@@ -62,7 +103,7 @@ internal static class ImageProbe
         throw Invalid("PNG·JPEG·GIF·MP4·WebM 바이트 형식을 확인하지 못했습니다.");
     }
     internal static string Extension(string mime) => mime switch { "image/png" => ".png", "image/jpeg" => ".jpg", "image/gif" => ".gif", "video/mp4" => ".mp4", "video/webm" => ".webm", _ => throw Invalid("미디어 형식 오류") };
-    private static void ValidateMp4(byte[] bytes)
+    private static void ValidateMp4(Source bytes)
     {
         var movie = false;
         var data = false;
@@ -71,13 +112,13 @@ internal static class ImageProbe
         {
             if (++count > 4096 || bytes.Length - offset < 8)
                 throw Invalid("MP4 컨테이너 구조 오류");
-            var size = (ulong)System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(offset, 4));
-            var type = System.Text.Encoding.ASCII.GetString(bytes, offset + 4, 4);
+            var size = (ulong)ReadUInt32BigEndian(bytes.AsSpan(offset, 4));
+            var type = ReadUInt32BigEndian(bytes.AsSpan(offset + 4, 4));
             var header = 8;
             if (size == 1)
             {
                 if (bytes.Length - offset < 16) throw Invalid("MP4 컨테이너 구조 오류");
-                size = System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(bytes.AsSpan(offset + 8, 8));
+                size = ReadUInt64BigEndian(bytes.AsSpan(offset + 8, 8));
                 header = 16;
             }
             else if (size == 0) size = (ulong)(bytes.Length - offset);
@@ -85,14 +126,14 @@ internal static class ImageProbe
                 throw Invalid("MP4 컨테이너 크기 오류");
             if (offset == 0)
             {
-                if (type != "ftyp" || size < (ulong)(header + 8) || (size - (ulong)header) % 4 != 0)
+                if (type != 0x66747970 /* ftyp */ || size < (ulong)(header + 8) || (size - (ulong)header) % 4 != 0)
                     throw Invalid("MP4 형식 선언 오류");
-                var brand = System.Text.Encoding.ASCII.GetString(bytes, offset + header, 4);
+                var brand = System.Text.Encoding.ASCII.GetString(bytes.AsSpan(offset + header, 4));
                 if (brand is not ("isom" or "iso2" or "mp41" or "mp42" or "avc1" or "M4V "))
                     throw Invalid("지원하지 않는 MP4 형식입니다.");
             }
-            movie |= type == "moov" && size > (ulong)header;
-            data |= type == "mdat" && size > (ulong)header;
+            movie |= type == 0x6d6f6f76 /* moov */ && size > (ulong)header;
+            data |= type == 0x6d646174 /* mdat */ && size > (ulong)header;
             offset += checked((int)size);
         }
         if (!movie || !data) throw Invalid("MP4 영상 데이터가 없습니다.");
@@ -100,7 +141,7 @@ internal static class ImageProbe
 
     // Container admission, not codec decoding. Only fixed schema paths are walked, so depth is bounded.
     // RFC 8794 section 6.2: an unknown-sized Cluster ends at a Segment sibling or its parent's end.
-    private sealed class WebmReader(byte[] bytes)
+    private sealed class WebmReader(Source bytes)
     {
         private const uint Ebml = 0x1a45dfa3, Segment = 0x18538067, Info = 0x1549a966,
             Tracks = 0x1654ae6b, Cluster = 0x1f43b675;
@@ -194,8 +235,8 @@ internal static class ImageProbe
                 {
                     var duration = (element.End - element.Start) switch
                     {
-                        4 => BitConverter.Int32BitsToSingle(System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(element.Start, 4))),
-                        8 => BitConverter.Int64BitsToDouble(System.Buffers.Binary.BinaryPrimitives.ReadInt64BigEndian(bytes.AsSpan(element.Start, 8))),
+                        4 => BitConverter.Int32BitsToSingle(ReadInt32BigEndian(bytes.AsSpan(element.Start, 4))),
+                        8 => BitConverter.Int64BitsToDouble(ReadInt64BigEndian(bytes.AsSpan(element.Start, 8))),
                         _ => throw Error()
                     };
                     if (!double.IsFinite(duration) || duration <= 0) throw Error();
@@ -419,7 +460,9 @@ internal static class ImageProbe
         }
         private ReadOnlySpan<byte> Text(Element element)
         {
-            var value = bytes.AsSpan(element.Start, element.End - element.Start);
+            // Longest recognized text is a five-byte codec ID. One extra
+            // byte distinguishes a suffix from EBML zero padding.
+            var value = bytes.AsSpan(element.Start, Math.Min(6, element.End - element.Start));
             var zero = value.IndexOf((byte)0);
             return zero < 0 ? value : value[..zero];
         }

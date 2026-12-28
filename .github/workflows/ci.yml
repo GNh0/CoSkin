@@ -45,3 +45,6 @@ jobs:
       - run: dotnet run --project tests/CoSkin.AssetStorageTests -c Release
       - run: dotnet run --project tests/CoSkin.PosterCacheTests -c Release
       - run: dotnet build scripts/CoSkin.Publisher -c Release
+      - name: Check compact sources and C# references
+        if: hashFiles('scripts/source.mjs') != ''
+        run: node scripts/source.mjs CoSkin-ci

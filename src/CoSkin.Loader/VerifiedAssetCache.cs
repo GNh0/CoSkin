@@ -79,7 +79,7 @@ internal sealed class VerifiedAssetCache
         var mime = ImageProbe.Mime(header);
         source.Position = 0;
         Interlocked.Increment(ref verifications);
-        if (Convert.ToHexString(SHA256.HashData(source)).ToLowerInvariant() != hash || (stamp is not null && stamp != FileStamp.Of(source)))
+        if (Convert.ToHexStringLower(SHA256.HashData(source)) != hash || (stamp is not null && stamp != FileStamp.Of(source)))
         {
             lock (sync) cache.Remove(path);
             throw Invalid("내부 자산이 손상되거나 변경되었습니다.");

@@ -37,7 +37,7 @@ internal static class CompatibilityUpdateContract
         if (!Regex.IsMatch(hash, "^[a-f0-9]{64}$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking))
             throw Invalid("화면 호환 수정 해시 형식 오류");
         var payload = Convert.FromBase64String(JsonContract.String(envelope, "payload"));
-        if (payload.Length != size || Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant() != hash)
+        if (payload.Length != size || Convert.ToHexStringLower(SHA256.HashData(payload)) != hash)
             throw Invalid("화면 호환 수정의 데이터 무결성 오류");
         var signature = Convert.FromBase64String(JsonContract.String(envelope, "signature"));
         using var publisher = ECDsa.Create();

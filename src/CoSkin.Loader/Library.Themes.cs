@@ -60,7 +60,7 @@ internal sealed partial class Library
                 return new JsonObject { ["duplicate"] = true, ["id"] = id };
             throw Invalid("같은 테마 ID의 다른 내용입니다. 복제본으로 가져와 주세요.");
         }
-        foreach (var item in package.Media) StoreAsset(item.File, item.Length, item.Sha256);
+        foreach (var item in package.Media) StoreAsset(item);
         var entry = NewEntry(document);
         entry["packageHash"] = package.Hash;
         StoreRevision(entry, document);

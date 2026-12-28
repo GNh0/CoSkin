@@ -64,10 +64,13 @@
     <path d="M285 65C279 126 174 110 141 169C123 201 123 235 67 243C154 239 277 157 285 65Z" fill="url(#fold)"/>
   </g>
   <rect x="30" y="41" width="255" height="202" rx="14" fill="none" stroke="#fff" stroke-opacity=".2"/>
-  <g transform="translate(157.5 280)">
-    <circle cx="-57" r="7" fill="#34376e" stroke="#7277ae"/>
-    <circle cx="-34" r="7" fill="#474dbd"/><circle cx="-11" r="7" fill="#7479ef"/>
-    <circle cx="12" r="7" fill="#a79bdd"/><circle cx="35" r="7" fill="#d0caff"/>
-    <circle cx="58" r="7" fill="#f8f7ff"/>
+  <g transform="translate(91.5 274)">
+    <path fill="#3c4184" d="M6 0h16v12H6A6 6 0 0 1 6 0Z"/>
+    <path fill="#5259c9" d="M22 0h22v12H22Z"/>
+    <path fill="#787ff8" d="M44 0h22v12H44Z"/>
+    <path fill="#aa9fea" d="M66 0h22v12H66Z"/>
+    <path fill="#d0caff" d="M88 0h22v12H88Z"/>
+    <path fill="#f8f7ff" d="M110 0h16a6 6 0 0 1 0 12h-16Z"/>
+    <rect x=".5" y=".5" width="131" height="11" fill="none" rx="5.5" stroke="#fff" stroke-opacity=".19"/>
   </g>
 </svg>

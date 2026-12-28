@@ -204,44 +204,10 @@ internal static partial class Program
             return await cdp.SetBackgroundView(request["active"]?.GetValue<bool>() ?? throw Invalid("배경만 보기 상태가 필요합니다."));
         return await library.Handle(request,
                 async doc => { await cdp.Call(RendererMethod.Validate.With(doc)); },
-                async (bytes, mime) =>
-                {
-                    var openMedia = library.OpenAssetMedia;
-                    var releaseMedia = library.ReleaseAssetMedia;
-                    // Validation must obey the same CSP admission as playback.
-                    // A connected pipe can offer HTTP media even when this renderer forbids it.
-                    var directMedia = openMedia is not null && releaseMedia is not null &&
-                        RendererCalls.IsTrue(await cdp.Query(RendererQuery.DirectMediaAvailable));
-                    if (directMedia)
-                    {
-                        var temporaryDirectory = Path.Combine(Path.GetTempPath(), "coskin-media-validation-" + Guid.NewGuid().ToString("N"));
-                        var temporaryFile = Path.Combine(temporaryDirectory, "media.bin");
-                        JsonObject? source = null;
-                        Directory.CreateDirectory(temporaryDirectory);
-                        try
-                        {
-                            await File.WriteAllBytesAsync(temporaryFile, bytes);
-                            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
-                            source = await openMedia!(temporaryFile, mime, bytes.LongLength, hash);
-                            await cdp.Call(RendererMethod.DecodeURL.With(source), TimeSpan.FromMinutes(5));
-                        }
-                finally
-                        {
-                            if (source?["token"]?.GetValue<string>() is string mediaToken)
-                                try { await releaseMedia!(mediaToken); } catch { }
-                            if (File.Exists(temporaryFile)) File.Delete(temporaryFile);
-                            Directory.Delete(temporaryDirectory);
-                        }
-                        return;
-                    }
-                    var token = library.StageTransfer(bytes, TransferStore.LargeChunkBytes);
-                    try
-                    {
-                        var transfer = new JsonObject { ["token"] = token, ["length"] = bytes.Length, ["chunkBytes"] = TransferStore.LargeChunkBytes };
-                        await cdp.Call(RendererMethod.Decode.With(transfer, mime), TimeSpan.FromMinutes(5));
-                    }
-                    finally { library.CancelTransfer(token); }
-                },
+                (entry, mime) => library.DecodeStaged(entry, mime,
+                    async () => RendererCalls.IsTrue(await cdp.Query(RendererQuery.DirectMediaAvailable)),
+                    source => cdp.Call(RendererMethod.DecodeURL.With(source), TimeSpan.FromMinutes(5)),
+                    transfer => cdp.Call(RendererMethod.Decode.With(transfer, mime), TimeSpan.FromMinutes(5))),
                 async (next, previous) =>
                 {
                     var participants = windows();

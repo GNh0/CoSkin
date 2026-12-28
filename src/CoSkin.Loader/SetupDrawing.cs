@@ -76,7 +76,7 @@ internal sealed class SetupDrawing(bool completed, bool settingsOnly, string cap
                 FillRect(item.Dc, ref item.Rect, Brush(item.Dc, background));
                 if (item.Id == 106)
                 {
-                    Text(item.Dc, Caption(item.Window), item.Rect, 12, 400, muted, 0x24);
+                    Text(item.Dc, Caption(item.Window), item.Rect, 12, 400, muted, 0x4024);
                     return 1;
                 }
                 var help = item.Id == 102;

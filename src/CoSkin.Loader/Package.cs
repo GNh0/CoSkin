@@ -15,7 +15,14 @@ internal static partial class Package
     [GeneratedRegex("^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\\.|$)")] private static partial Regex Reserved();
     [GeneratedRegex("^[a-f0-9]{64}$")] private static partial Regex HashPattern();
     internal static bool SafePath(string p) => PathPattern().IsMatch(p) && (p is "manifest.json" or "theme.json" || p.StartsWith("assets/", StringComparison.Ordinal) || p.StartsWith("preview/", StringComparison.Ordinal)) && p.Split('/').All(s => s.Length > 0 && s is not "." and not ".." && !s.EndsWith('.') && !Reserved().IsMatch(s));
-    internal static string Hash(byte[] data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+    internal static string Hash(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
+    internal static string Hash(Stream input)
+    {
+        input.Position = 0;
+        var hash = Convert.ToHexStringLower(SHA256.HashData(input));
+        input.Position = 0;
+        return hash;
+    }
     private static bool IsMedia(string p) => p.StartsWith("assets/", StringComparison.Ordinal) || p.StartsWith("preview/", StringComparison.Ordinal);
     private static long EntryLimit(string p) => p.EndsWith(".json", StringComparison.Ordinal) ? ProtocolLimits.PackageJsonBytes
         : Path.GetExtension(p) is ".mp4" or ".webm" ? MediaLimits.VideoBytes : MediaLimits.ImageBytes;
@@ -35,9 +42,7 @@ internal static partial class Package
             throw Invalid("패키지 스트림 오류");
         if (input.Length > MaxPackage)
             throw Invalid("패키지 크기 제한을 초과했습니다.");
-        input.Position = 0;
-        var hash = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
-        input.Position = 0;
+        var hash = Hash(input);
         return ReadFiles(input, hash);
     }
     private static ThemePackage ReadFiles(Stream input, string packageHash)
@@ -57,16 +62,14 @@ internal static partial class Package
     /// <summary>Reads a package like <see cref="Read(Stream)"/> without holding its media: each
     /// media entry is copied to a scratch file from <paramref name="scratch"/> while it is hashed,
     /// and the entry rules, limits and manifest contract are checked as in Read. Media content
-    /// is not decoded here; <see cref="ReadMedia"/> loads and admits one entry at a time.</summary>
+    /// is validated one file at a time before the library commits the theme.</summary>
     internal static StagedPackage ReadStaged(Stream input, Func<FileStream> scratch)
     {
         if (!input.CanRead || !input.CanSeek)
             throw Invalid("패키지 스트림 오류");
         if (input.Length > MaxPackage)
             throw Invalid("패키지 크기 제한을 초과했습니다.");
-        input.Position = 0;
-        var hash = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
-        input.Position = 0;
+        var hash = Hash(input);
         // In entry order, as Read's dictionary yields them.
         var spilled = new List<(string Path, FileStream File)>();
         try
@@ -86,19 +89,6 @@ internal static partial class Package
             foreach (var pair in spilled) pair.File.Dispose();
             throw;
         }
-    }
-    /// <summary>Loads one staged media entry and admits it as <see cref="Read(byte[])"/> does
-    /// (size by detected type, then format validation). The bytes are the caller's to decode.
-    /// The scratch file is exclusive to the package, so it still holds the hashed content;
-    /// storing it hashes the copy again.</summary>
-    internal static byte[] ReadMedia(StagedEntry entry)
-    {
-        var bytes = new byte[entry.Length];
-        entry.File.Position = 0;
-        if (entry.File.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false) != bytes.Length || entry.File.ReadByte() != -1)
-            throw Invalid("압축 해제 길이가 선언과 다릅니다.");
-        CheckMedia(entry.Path, bytes);
-        return bytes;
     }
     /// <summary>Checks a written package like <see cref="Read(byte[])"/> (entry rules, limits,
     /// manifest contract, every declared length and SHA-256) while streaming each entry.
@@ -124,7 +114,6 @@ internal static partial class Package
         long total = 0;
         if (zip.Entries.Count > ProtocolLimits.PackageFiles)
             throw Invalid("파일 개수 제한을 초과했습니다.");
-        var buffer = new byte[CopyBufferBytes];
         foreach (var entry in zip.Entries)
         {
             if (entry.FullName.EndsWith('/'))
@@ -147,7 +136,7 @@ internal static partial class Package
                 var bytes = new byte[entry.Length];
                 if (stream.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false) != bytes.Length)
                     throw Invalid("압축 해제 길이가 선언과 다릅니다.");
-                if (stream.Read(buffer, 0, 1) != 0)
+                if (stream.ReadByte() >= 0)
                     throw Invalid("압축 해제 제한을 초과했습니다.");
                 digest = new(bytes.LongLength, Hash(bytes));
                 keep?.Add(entry.FullName, bytes);
@@ -156,22 +145,9 @@ internal static partial class Package
             }
             else
             {
-                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 var target = spill?.Invoke(entry.FullName);
-                long count = 0;
-                int n;
-                while ((n = stream.Read(buffer)) > 0)
-                {
-                    count += n;
-                    if (count > entry.Length)
-                        throw Invalid("압축 해제 제한을 초과했습니다.");
-                    hash.AppendData(buffer, 0, n);
-                    target?.Write(buffer, 0, n);
-                }
+                digest = new(entry.Length, CopyHashed(stream, target, entry.Length));
                 target?.Flush();
-                if (count != entry.Length)
-                    throw Invalid("압축 해제 길이가 선언과 다릅니다.");
-                digest = new(count, Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant());
             }
             digests.Add(entry.FullName, digest);
         }
@@ -194,9 +170,8 @@ internal static partial class Package
         // the host hands JSON to the renderer through JSON.parse (an own property, never the
         // prototype) and the engine's merge defines such keys as own properties. Refusing it
         // would strand themes an older version imported or a stored library still holds.
-        foreach (var key in new[] { "version" })
-            if (!Regex.IsMatch(JsonContract.String(manifest, key), "^[0-9]+\\.[0-9]+\\.[0-9]+$"))
-                throw Invalid("버전 형식 오류");
+        if (!Regex.IsMatch(JsonContract.String(manifest, "version"), "^[0-9]+\\.[0-9]+\\.[0-9]+$"))
+            throw Invalid("버전 형식 오류");
         var declared = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "manifest.json" };
         foreach (var node in manifest["files"]?.AsArray() ?? throw Invalid("파일 목록이 필요합니다."))
         {
@@ -252,7 +227,6 @@ internal static partial class Package
         }
         CheckManifest(JsonContract.Read(manifestBytes), JsonContract.Read(themeBytes),
             files.ToDictionary(p => p.Key, p => new Digest(p.Value.Length, p.Value.Sha256), StringComparer.OrdinalIgnoreCase));
-        var buffer = new byte[CopyBufferBytes];
         using var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
         foreach (var file in files.Values)
         {
@@ -260,23 +234,36 @@ internal static partial class Package
             e.LastWriteTime = EntryTime;
             using var target = e.Open();
             using var source = file.Open();
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            long count = 0;
-            int n;
-            while ((n = source.Read(buffer)) > 0)
-            {
-                if ((count += n) > file.Length)
-                    throw Invalid("내부 자산이 손상되었습니다: " + file.Path);
-                hash.AppendData(buffer, 0, n);
-                target.Write(buffer, 0, n);
-            }
-            if (count != file.Length || Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant() != file.Sha256)
+            if (CopyHashed(source, target, file.Length) != file.Sha256)
                 throw Invalid("내부 자산이 손상되었습니다: " + file.Path);
         }
     }
+
+    // Extraction, export and the asset store all enforce the same byte count.
+    // Each write covers exactly the bytes admitted to the running digest.
+    internal static string CopyHashed(Stream source, Stream? target, long remaining)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var pool = System.Buffers.ArrayPool<byte>.Shared;
+        var buffer = pool.Rent((int)Math.Clamp(remaining, 1, CopyBufferBytes));
+        try
+        {
+            while (remaining > 0)
+            {
+                int n = source.Read(buffer, 0, (int)Math.Min(remaining, buffer.Length));
+                if (n == 0) throw Invalid("파일이 선언된 길이보다 짧습니다.");
+                hash.AppendData(buffer, 0, n);
+                target?.Write(buffer, 0, n);
+                remaining -= n;
+            }
+            if (source.ReadByte() >= 0) throw Invalid("파일이 선언된 길이보다 깁니다.");
+            return Convert.ToHexStringLower(hash.GetHashAndReset());
+        }
+        finally { pool.Return(buffer, clearArray: true); }
+    }
     private static PackageAsset InMemory(string path, byte[] bytes) => new(path, bytes.LongLength, Hash(bytes), () => new MemoryStream(bytes, writable: false));
 }
-/// <summary>A media entry extracted to an exclusive scratch file, with its manifest length and SHA-256.</summary>
+/// <summary>A media entry extracted to a scratch file with a single writer, with its manifest length and SHA-256.</summary>
 internal sealed record StagedEntry(string Path, long Length, string Sha256, FileStream File);
 /// <summary>A checked package whose media wait in scratch files; disposing deletes them.</summary>
 internal sealed class StagedPackage(JsonObject manifest, JsonObject theme, IReadOnlyList<StagedEntry> media, string hash) : IDisposable

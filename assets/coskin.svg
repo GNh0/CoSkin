@@ -1,5 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="256" height="256" role="img" aria-label="CoSkin">
   <defs>
+    <linearGradient id="edge" x1=".27" x2=".72" y2="1">
+      <stop stop-color="#c0c8ff"/><stop offset=".44" stop-color="#8989d6"/>
+      <stop offset="1" stop-color="#535399"/>
+    </linearGradient>
     <linearGradient id="glass" x2=".26" y2="1">
       <stop stop-color="#373767"/><stop offset="1" stop-color="#20214e"/>
     </linearGradient>
@@ -25,6 +29,6 @@
     <path fill="url(#curl)" d="M124 36C120 70 77 55 62 85C54 101 53 119 28 123C72 123 124 74 124 36Z"/>
     <path fill="url(#glass)" d="M4 5H124V32H4Z"/>
     <path id="controls" d="M81 20h10m10-4 8 8m0-8-8 8" fill="none" stroke="#f6f6ff" stroke-width="3.7" stroke-linecap="round"/>
-    <rect x="4.8" y="5.8" width="118.4" height="116.4" rx="26.2" fill="none" stroke="#fff" stroke-opacity=".27" stroke-width="1.6"/>
+    <rect x="5" y="6" width="118" height="116" rx="26" fill="none" stroke="url(#edge)" stroke-opacity=".58" stroke-width="2"/>
   </g>
 </svg>

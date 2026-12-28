@@ -14,7 +14,7 @@ internal sealed class TransferStore : IDisposable
     private readonly TimeProvider time;
     private readonly object sync = new();
     private long reserved;
-    private sealed record Upload(string Path, long Length, int ChunkSize, FileStream Stream, string? Owner)
+    private sealed record Upload(string Path, long Length, int ChunkSize, FileStream Stream, string? Owner, bool Borrowed = false)
     {
         internal DateTime Touched { get; set; } = DateTime.UtcNow;
     }
@@ -135,24 +135,30 @@ internal sealed class TransferStore : IDisposable
         }
     }
 
+    private Upload Completed(string token, long limit)
+    {
+        var upload = Find(token);
+        if (upload.Length > limit)
+        {
+            Remove(token, upload);
+            throw Invalid("전송 파일이 이 작업의 크기 제한을 초과했습니다.");
+        }
+        if (upload.Stream.Length != upload.Length)
+            throw Invalid("전송이 아직 완료되지 않았습니다.");
+        return upload;
+    }
+
     internal byte[] Consume(string token, long maxBytes = Package.MaxPackage)
     {
         lock (sync)
         {
-            var upload = Find(token);
-            // Check the reserved length before flushing or allocating a whole-file array.
-            if (upload.Length > maxBytes)
-            {
-                Remove(token, upload);
-                throw Invalid("전송 파일이 이 작업의 크기 제한을 초과했습니다.");
-            }
-            if (upload.Stream.Length != upload.Length)
-                throw Invalid("전송이 아직 완료되지 않았습니다.");
-            upload.Stream.Flush();
-            upload.Stream.Dispose();
+            var upload = Completed(token, maxBytes);
             try
             {
-                return File.ReadAllBytes(upload.Path);
+                upload.Stream.Position = 0;
+                var bytes = new byte[upload.Length];
+                upload.Stream.ReadExactly(bytes);
+                return bytes;
             }
             finally { Remove(token, upload); }
         }
@@ -161,29 +167,29 @@ internal sealed class TransferStore : IDisposable
     /// <summary>Like <see cref="Consume"/>, but hands over the completed file as a read-only
     /// stream instead of a whole-file array. The file is deleted when the stream closes, and
     /// only then is its budget returned: the file keeps occupying the disk until that point.</summary>
-    internal FileStream ConsumeStream(string token, long maxBytes = Package.MaxPackage)
+    internal FileStream ConsumeStream(string token, long maxBytes = Package.MaxPackage, bool media = false)
     {
         lock (sync)
         {
-            var upload = Find(token);
-            if (upload.Length > maxBytes)
-            {
-                Remove(token, upload);
-                throw Invalid("전송 파일이 이 작업의 크기 제한을 초과했습니다.");
-            }
-            if (upload.Stream.Length != upload.Length)
-                throw Invalid("전송이 아직 완료되지 않았습니다.");
-            upload.Stream.Flush();
-            upload.Stream.Dispose();
-            ConsumedStream consumed;
+            var upload = Completed(token, maxBytes);
             try
             {
-                consumed = new ConsumedStream(upload.Path, () => Release(upload.Length));
+                upload.Stream.Dispose();
+                for (int attempt = 0; ; attempt++)
+                    try
+                    {
+                        // Arm the release only after a successful open. A failed
+                        // FileStream constructor can still run its finalizer.
+                        var stream = new ConsumedStream(upload.Path, media) { OnClose = () => Release(upload.Length) };
+                        uploads.Remove(token);
+                        return stream;
+                    }
+                    catch (IOException e) when ((e.HResult & 65535) == 32 && attempt < 2)
+                    {
+                        Thread.Sleep(12 << attempt);
+                    }
             }
             catch { Remove(token, upload); throw; }
-            // The open handle owns the file and the reservation now; only the slot is freed.
-            uploads.Remove(token);
-            return consumed;
         }
     }
 
@@ -202,27 +208,27 @@ internal sealed class TransferStore : IDisposable
     }
 
     // Returns its reservation once, when the read handle (and so the file) is closed.
-    private sealed class ConsumedStream(string path, Action release)
-        : FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Delete, 64 * 1024, FileOptions.DeleteOnClose | FileOptions.SequentialScan)
+    private sealed class ConsumedStream(string path, bool media)
+        : FileStream(path, FileMode.Open, FileAccess.Read, media ? FileShare.Read : FileShare.Read | FileShare.Delete, 64 * 1024, FileOptions.DeleteOnClose | FileOptions.SequentialScan)
     {
-        private int released;
+        internal Action? OnClose;
         protected override void Dispose(bool disposing)
         {
             try { base.Dispose(disposing); }
-            finally { if (Interlocked.Exchange(ref released, 1) == 0) release(); }
+            finally { Interlocked.Exchange(ref OnClose, null)?.Invoke(); }
         }
         public override async ValueTask DisposeAsync()
         {
             try { await base.DisposeAsync(); }
-            finally { if (Interlocked.Exchange(ref released, 1) == 0) release(); }
+            finally { Interlocked.Exchange(ref OnClose, null)?.Invoke(); }
         }
     }
 
     /// <summary>An unnamed scratch file in this store's folder, deleted when closed.</summary>
-    internal FileStream CreateScratch()
+    internal FileStream CreateScratch(bool media = false)
     {
         Directory.CreateDirectory(root);
-        return new FileStream(Path.Combine(root, Guid.NewGuid().ToString("N") + ".scratch"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1024 * 1024, FileOptions.DeleteOnClose);
+        return new FileStream(Path.Combine(root, Guid.NewGuid().ToString("N") + ".scratch"), FileMode.CreateNew, FileAccess.ReadWrite, media ? FileShare.Read : FileShare.None, 64 * 1024, FileOptions.DeleteOnClose);
     }
 
     /// <summary>Stages content produced by <paramref name="write"/> straight into the transfer
@@ -373,18 +379,33 @@ internal sealed class TransferStore : IDisposable
                 Append(token, offset, buffer.AsSpan(0, count));
                 offset += count;
             }
-            if (expectedHash is not null && Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant() != expectedHash)
+            if (expectedHash is not null && Convert.ToHexStringLower(hash.GetHashAndReset()) != expectedHash)
                 throw Invalid("내부 자산이 손상되었습니다.");
             lock (sync) { _ = Find(token); return token; }
         }
         catch { Cancel(token); throw; }
     }
 
+    // The caller owns the handle and its lifetime. Upload reservations and
+    // the heavy-work slots covering package scratch files are already held.
+    // Only transfer-read is allowed for this short-lived token.
+    internal string Borrow(FileStream file)
+    {
+        lock (sync)
+        {
+            Expire();
+            if (file.Length is < 1 or > ProtocolLimits.TransferBytes || uploads.Count + writing >= MaxTransfers)
+                throw Invalid("전송 크기 또는 동시 전송 제한을 초과했습니다.");
+            var token = Guid.NewGuid().ToString("N");
+            uploads.Add(token, new(file.Name, file.Length, LargeChunkBytes, file, null, true) { Touched = UtcNow });
+            return token;
+        }
+    }
     internal byte[] Read(string token, long offset)
     {
         lock (sync)
         {
-            var upload = Find(token);
+            var upload = Find(token, read: true);
             if (upload.Stream.Length != upload.Length || offset < 0 || offset >= upload.Length)
                 throw Invalid("다운로드 조각 위치가 올바르지 않습니다.");
             var bytes = new byte[(int)Math.Min(upload.ChunkSize, upload.Length - offset)];
@@ -440,10 +461,10 @@ internal sealed class TransferStore : IDisposable
         return owner.ToLowerInvariant();
     }
 
-    private Upload Find(string token)
+    private Upload Find(string token, bool read = false)
     {
         Expire();
-        return uploads.TryGetValue(token, out var value) ? value : throw Invalid("전송이 만료되었거나 취소되었습니다.");
+        return uploads.TryGetValue(token, out var value) && (read || !value.Borrowed) ? value : throw Invalid("전송이 만료되었거나 취소되었습니다.");
     }
     private void Expire()
     {
@@ -458,6 +479,7 @@ internal sealed class TransferStore : IDisposable
         // Release the reservation first: a file that cannot be deleted must not
         // keep its budget and slot forever and wedge every later transfer.
         uploads.Remove(token);
+        if (upload.Borrowed) return;
         reserved -= upload.Length;
         upload.Stream.Dispose();
         try { File.Delete(upload.Path); }

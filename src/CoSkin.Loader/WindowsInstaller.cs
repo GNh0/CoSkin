@@ -3,7 +3,7 @@ namespace CoSkin;
 /// <summary>Only the transactional installation service owns registration and shortcut mutations.</summary>
 internal static class WindowsInstaller
 {
-    private static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoSkin");
+    private static string Root => LaunchOptions.DefaultStore;
     internal static bool IsInstalledStore(Library library)
     {
         if (!Path.GetFullPath(library.StorePath).Equals(Path.GetFullPath(Root), StringComparison.OrdinalIgnoreCase) || ShouldOfferSetup())

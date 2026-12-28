@@ -57,7 +57,7 @@ internal static class SetupDialog
             }
             template.Choice(13, labels.Updates, labels.UpdatesHelp, initial.AutomaticUpdates);
             var y = height - 33;
-            if (!settingsOnly) template.Label(106, @"%LocalAppData%\CoSkin", 200, y, 102, 22);
+            if (!settingsOnly) template.Label(106, LaunchOptions.DefaultStore, 200, y, 102, 22);
             template.Action(2, labels.Cancel, 308, y, 56);
             template.Action(1, settingsOnly ? ResidentMessages.Save(language) : labels.Install, 370, y, 92);
         }

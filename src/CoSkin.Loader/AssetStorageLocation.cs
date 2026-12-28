@@ -319,7 +319,7 @@ internal sealed class AssetStorageLocation
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (Hash(file) != hash) throw Invalid("테마 파일의 SHA256이 일치하지 않습니다. 기존 파일과 설정을 보존했습니다.");
     }
-    private static string Hash(Stream stream) => Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+    private static string Hash(Stream stream) => Convert.ToHexStringLower(SHA256.HashData(stream));
     private static bool SamePath(string a, string b) => string.Equals(Path.TrimEndingDirectorySeparator(a), Path.TrimEndingDirectorySeparator(b), StringComparison.OrdinalIgnoreCase);
     private static void RejectLinks(string candidate) => AtomicFile.RejectLinks(candidate, "테마 보관 경로에 파일 연결을 사용할 수 없습니다.");
 }

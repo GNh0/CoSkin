@@ -4,7 +4,7 @@ namespace CoSkin;
 internal static class DiagnosticLog
 {
     private static readonly object Gate = new();
-    private static string store = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoSkin");
+    private static string store = LaunchOptions.DefaultStore;
     internal static void Configure(string directory) => store = Path.GetFullPath(directory);
     internal static void Record(string stage, Exception? error = null, int? requests = null, long? elapsedMs = null, int? targetPid = null, int? targetExitCode = null, string? reason = null)
     {

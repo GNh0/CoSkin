@@ -8,7 +8,7 @@ using System.Text.Json.Nodes;
 internal static class LibraryResourceTests
 {
     private static readonly Func<JsonObject, Task> NoValidate = _ => Task.CompletedTask;
-    private static readonly Func<byte[], string, Task> NoDecode = (_, _) => Task.CompletedTask;
+    private static readonly Func<StagedEntry, string, Task> NoDecode = (_, _) => Task.CompletedTask;
 
     internal static async Task Run(Action<bool, string> check, string scratch)
     {

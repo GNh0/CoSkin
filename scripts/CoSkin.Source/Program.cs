@@ -14,9 +14,13 @@ var names = "System System.Collections.Generic System.IO System.Linq System.Net.
 var global = CSharpSyntaxTree.ParseText(string.Join("", names.Select(x => "global using " + x + ";")), parse);
 var refs = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator).Select(p => MetadataReference.CreateFromFile(p));
 var c = CSharpCompilation.Create("CoSkin", trees.Append(global), refs, new CSharpCompilationOptions(OutputKind.WindowsApplication, nullableContextOptions: NullableContextOptions.Enable));
-// Regex source generators run only during the real SDK build.
-var errors = c.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error && d.Id != "CS8795").ToArray();
-if (errors.Length != 0) throw new Exception(string.Join("\n", errors.Select(e => e.ToString())));
+static void CheckBinding(CSharpCompilation compilation)
+{
+    // Regex source generators run only during the real SDK build.
+    var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error && d.Id != "CS8795").ToArray();
+    if (errors.Length != 0) throw new Exception(string.Join("\n", errors.Select(e => e.ToString())));
+}
+CheckBinding(c);
 var output = Path.Combine(args[0], dir);
 Directory.CreateDirectory(output);
 if (Directory.GetFiles(output, "*.cs").Length != 0) throw new IOException("Destination contains C# files.");
@@ -101,7 +105,8 @@ foreach (var tree in files)
         if (s is IMethodSymbol { IsPartialDefinition: true } || s is IParameterSymbol { ContainingSymbol.IsExtern: true })
             continue;
         var decl = s.DeclaringSyntaxReferences[0].GetSyntax();
-        if (s is IParameterSymbol p && (decl.Parent?.Parent is TypeDeclarationSyntax or DelegateDeclarationSyntax || p.ContainingSymbol is IMethodSymbol m && (m.IsOverride || m.MethodKind is MethodKind.DelegateInvoke || m.PartialImplementationPart != null)
+        // An indexer declares a property parameter, but the accessor refers to a distinct symbol.
+        if (s is IParameterSymbol p && (decl.Parent?.Parent is TypeDeclarationSyntax or DelegateDeclarationSyntax or IndexerDeclarationSyntax || p.ContainingSymbol is IMethodSymbol m && (m.IsOverride || m.MethodKind is MethodKind.DelegateInvoke || m.PartialImplementationPart != null)
           || named.Contains(s.Name) && (p.ContainingSymbol.DeclaredAccessibility != Accessibility.Private || p.ContainingType.DeclaringSyntaxReferences.Length > 1)))
             continue;
         if (s is IFieldSymbol or IMethodSymbol)
@@ -221,7 +226,15 @@ foreach (var site in alias.GroupBy(pair => pair.Value.StartsWith("global::CoSkin
     string head = string.Join("\n", site.Select(pair => $"global using {pair.Key}={pair.Value};")) + "\n";
     File.WriteAllText(first, head + File.ReadAllText(first));
 }
-Console.WriteLine($"C# syntax verified for {files.Count()} files, {rename.Count} shortened symbols and {alias.Count} type aliases.");
+// A renamed reference may still parse but no longer bind. Check the final
+// files with all aliases present and the same generated protocol as the input.
+var exported = files.Select(tree =>
+{
+    var path = Path.Combine(output, Path.GetFileName(tree.FilePath));
+    return CSharpSyntaxTree.ParseText(File.ReadAllText(path), parse, path);
+});
+CheckBinding(c.RemoveSyntaxTrees(files).AddSyntaxTrees(exported));
+Console.WriteLine($"C# syntax and binding verified for {files.Count()} files, {rename.Count} shortened symbols and {alias.Count} type aliases.");
 static bool NeedsSpace(char a, char b)
 {
     static bool Letter(char k) => char.IsLetterOrDigit(k) || k == '_';

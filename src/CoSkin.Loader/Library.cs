@@ -23,7 +23,6 @@ internal sealed partial class Library : IDisposable
     internal RuntimePreferenceStore Preferences { get; }
     internal event Action<JsonObject>? StateChanged;
     internal string Locale { get; private set; } = UiLocale.Normalize(System.Globalization.CultureInfo.CurrentUICulture.Name);
-    internal string StageTransfer(byte[] bytes, int chunkBytes = TransferStore.ChunkBytes) => transfers.Stage(bytes, chunkBytes);
     internal string StageTransfer(Stream source, int chunkBytes = TransferStore.ChunkBytes) => transfers.StageStream(source, chunkBytes);
     internal void CancelTransfer(string token) => transfers.Cancel(token);
     internal string TransferFolder => transfers.Folder;
@@ -86,7 +85,7 @@ internal sealed partial class Library : IDisposable
     /// apply) is written; called again with the arguments swapped to undo it.</param>
     /// <param name="windowApply">The two window phases of an apply: when given, an apply prepares
     /// the windows outside the library lock and publishes only what was committed.</param>
-    internal async Task<JsonNode> Handle(JsonObject request, Func<JsonObject, Task> validate, Func<byte[], string, Task> decode, Func<JsonObject, JsonObject, Task>? applyPlan = null, WindowApply? windowApply = null)
+    internal async Task<JsonNode> Handle(JsonObject request, Func<JsonObject, Task> validate, Func<StagedEntry, string, Task> decode, Func<JsonObject, JsonObject, Task>? applyPlan = null, WindowApply? windowApply = null)
     {
         var op = JsonContract.String(request, "op");
         // A verified file copy must not block liveness requests from other windows.
@@ -157,37 +156,34 @@ internal sealed partial class Library : IDisposable
         // validating a large import or asset takes a renderer round trip per
         // file, and every other window's request would queue behind it. Only
         // the content-addressed store and the library record are written inside.
-        // An import or asset upload holds a whole media file in memory while a
-        // renderer decodes it, and an import keeps its extracted media on disk
-        // until stored: both take a shared heavy-work slot for their duration.
+        // A slot covers renderer decode and the lifetime of the scratch files.
         using var heavyWork = op is "import" or "asset-write" ? await MediaLimits.EnterHeavyWork() : null;
         StagedPackage? importPackage = null;
         if (op == "import")
             using (var input = InputStream())
-                importPackage = Package.ReadStaged(input, transfers.CreateScratch);
+                importPackage = Package.ReadStaged(input, () => transfers.CreateScratch(media: true));
         using var importFiles = importPackage;
         JsonObject? importDocument = null;
-        byte[]? assetBytes = null;
+        using var upload = op == "asset-write" ? transfers.ConsumeStream(
+            request["token"] is null ? transfers.Stage(InputBytes()) : JsonContract.String(request, "token"),
+            MediaLimits.VideoBytes, media: true) : null;
         string? assetMime = null;
+        StagedEntry? asset = null;
         switch (op)
         {
             case "import":
-                // One media entry is in memory at a time; the package waits in scratch files.
                 foreach (var entry in importPackage!.Media)
                 {
-                    var bytes = Package.ReadMedia(entry);
-                    await decode(bytes, ImageProbe.Mime(bytes));
+                    if (entry.File.Length != entry.Length) throw Invalid("압축 해제 길이가 선언과 다릅니다.");
+                    await decode(entry, ImageProbe.Validate(entry.File, entry.Path));
                 }
                 importDocument = Document(importPackage);
                 await validate(importDocument);
                 break;
             case "asset-write":
-                assetBytes = InputBytes(MediaLimits.VideoBytes);
-                assetMime = ImageProbe.Mime(assetBytes);
-                if (assetBytes.LongLength > MediaLimits.Bytes(assetMime))
-                    throw Invalid("미디어 파일 크기 제한을 초과했습니다.");
-                ImageProbe.Validate("assets/image" + ImageProbe.Extension(assetMime), assetBytes);
-                await decode(assetBytes, assetMime);
+                assetMime = ImageProbe.Validate(upload!);
+                asset = new("assets/image" + ImageProbe.Extension(assetMime), upload!.Length, Package.Hash(upload), upload);
+                await decode(asset, assetMime);
                 break;
             case "save":
             case "create":
@@ -207,7 +203,7 @@ internal sealed partial class Library : IDisposable
                 case "runtime-settings-write": return await SaveSettings(request);
                 case "asset-write":
                     {
-                        var hash = StoreAsset(assetBytes!);
+                        var hash = StoreAsset(asset!);
                         return new JsonObject { ["hash"] = hash, ["mime"] = assetMime, ["extension"] = ImageProbe.Extension(assetMime!) };
                     }
                 case "runtime-update-check":
