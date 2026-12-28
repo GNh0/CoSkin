@@ -1,5 +1,6 @@
 //! Layout coordinates are device-independent. The same bounds drive keyboard
 //! focus, mouse hit tests and rendering, including after a monitor change.
+mod background;
 mod settings;
 mod setup;
 mod shelf;
@@ -51,8 +52,11 @@ fn control(c: &mut Canvas, s: &mut Studio, key: Action, area: Box2) -> bool {
 }
 fn button(c: &mut Canvas, s: &mut Studio, key: Action, area: Box2, text: &str) {
     let hot = control(c, s, key, area);
-    if matches!(key, Action::Save | Action::Add | Action::Switch) {
-        let bg = if s.mask == 0 || s.busy() {
+    if matches!(
+        key,
+        Action::Save | Action::Add | Action::Switch | Action::Display
+    ) {
+        let bg = if (s.mask == 0 && key != Action::Display) || s.busy() {
             0x858ba9
         } else if hot {
             0x303e86
@@ -71,10 +75,11 @@ fn preview(c: &mut Canvas, s: &Studio, area: Box2) {
     let ink = rgb(&s.active.ink);
     let accent = rgb(&s.active.accent);
     c.fill(area, 15., bg, 255);
-    if let Some(photo) = s
-        .frame
-        .as_ref()
-        .or_else(|| s.picture.as_ref().filter(|_| s.mask & 0b101011 != 0))
+    if !s.backgrounds
+        && let Some(photo) = s
+            .frame
+            .as_ref()
+            .or_else(|| s.picture.as_ref().filter(|_| s.mask & 0b101011 != 0))
     {
         c.cover(area, photo, s.active.anchor, s.active.layers, bg)
     }
@@ -204,6 +209,15 @@ pub fn draw(s: &mut Studio) {
         if let Some(book) = &mut s.shelf {
             book.field.layout(area, scale)
         }
+        return;
+    }
+    if s.backgrounds {
+        let area = background::draw(&mut c, s, [w, h, pad, foot]);
+        c.present_with(s.window.hwnd() as _, |dc| {
+            if let Some(image) = background::image(s) {
+                crate::live::preview(dc, area, scale, image, s.active.anchor, s.intensity)
+            }
+        });
         return;
     }
     if let Some(index) = s.setup {
@@ -460,8 +474,10 @@ pub fn draw(s: &mut Studio) {
         c.fill([rx, top + row * 6., right, 1.], 0., LINE, 255);
     }
     c.fill([0., bottom, w, 1.], 0., LINE, 255);
+    let background = video || s.picture.is_some();
+    let extra = if background { 122. } else { 0. };
     if let Some(dir) = s.folder.as_ref().filter(|_| !s.busy()) {
-        let width = w - 2. * pad - 324.;
+        let width = w - 2. * pad - 324. - extra;
         c.text(
             [pad, bottom + foot / 2. - 23., width, 22.],
             &s.notice,
@@ -482,13 +498,13 @@ pub fn draw(s: &mut Studio) {
             &mut c,
             s,
             Action::Setup,
-            [w - pad - 300., bottom + foot / 2. - 18., 118., 36.],
+            [w - pad - 300. - extra, bottom + foot / 2. - 18., 118., 36.],
             "앱에서 사용하기",
         )
     } else {
         let color = if s.error { 0x9a3443 } else { MUTED };
         c.text(
-            [pad, bottom, w - 2. * pad - 186., foot],
+            [pad, bottom, w - 2. * pad - 186. - extra, foot],
             &s.notice,
             color,
             13,
@@ -510,5 +526,22 @@ pub fn draw(s: &mut Studio) {
         [w - pad - 164., bottom + foot / 2. - 22., 164., 44.],
         &label,
     );
+    if background {
+        let rect = [w - pad - 288., bottom + foot / 2. - 22., 112., 44.];
+        let status = s.live.as_ref().map(|l| l.status);
+        let text = match status {
+            Some(crate::live::Status::Error(_)) => "배경 확인",
+            Some(crate::live::Status::Showing(_)) => "배경 표시 중",
+            Some(_) => "배경 대기 중",
+            None => "실시간 배경",
+        };
+        c.fill(
+            rect,
+            10.,
+            if status.is_some() { 0xe1e8fa } else { PAPER },
+            255,
+        );
+        button(&mut c, s, Action::Background, rect, text)
+    }
     c.present(s.window.hwnd() as _);
 }

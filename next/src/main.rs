@@ -5,6 +5,7 @@ mod edit;
 mod export;
 mod layout;
 mod library;
+mod live;
 mod motion;
 mod package;
 mod register;

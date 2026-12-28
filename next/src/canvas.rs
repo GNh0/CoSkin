@@ -200,6 +200,9 @@ impl Canvas {
         })
     }
     pub fn present(self, hwnd: HWND) {
+        self.present_with(hwnd, |_| {})
+    }
+    pub fn present_with(self, hwnd: HWND, finish: impl FnOnce(HDC)) {
         let (w, h) = (self.surface.width(), self.surface.height());
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -289,6 +292,7 @@ impl Canvas {
                         SelectObject(dc, previous);
                     }
                 }
+                finish(dc);
                 BitBlt(target, 0, 0, w as i32, h as i32, dc, 0, 0, SRCCOPY);
                 SelectObject(dc, old);
             }

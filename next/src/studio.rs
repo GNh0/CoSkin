@@ -3,7 +3,7 @@
 use crate::{
     canvas::{self, Box2},
     edit::{Effect, Slider},
-    export, motion, register, target,
+    export, live, motion, register, target,
     theme::{self, Result, Theme},
 };
 use std::{path::PathBuf, sync::Arc, thread};
@@ -19,6 +19,10 @@ use windows_sys::Win32::UI::Controls::Dialogs::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    Background,
+    Target(usize),
+    Intensity(u8),
+    Display,
     Shelf,
     Clear,
     Return,
@@ -48,6 +52,7 @@ pub enum Action {
 }
 
 enum Msg {
+    Layer(u64, live::Status),
     Browse(Result<Vec<crate::library::Entry>>),
     Swatches(u64, Vec<(usize, [u32; 2])>),
     Added(usize, Result<()>),
@@ -69,6 +74,12 @@ pub struct Studio {
     pub frame: Option<tiny_skia::Pixmap>,
     pub running: [bool; 6],
     pub mask: u8,
+    pub backgrounds: bool,
+    pub destination: usize,
+    pub intensity: u8,
+    pub live: Option<live::Session>,
+    pub live_error: bool,
+    generation: u64,
     pub notice: String,
     pub error: bool,
     pub folder: Option<PathBuf>,
@@ -155,6 +166,12 @@ pub fn open() -> Result<()> {
         frame: None,
         running,
         mask: mask.max(1),
+        backgrounds: false,
+        destination: 0,
+        intensity: 12,
+        live: None,
+        live_error: false,
+        generation: 0,
         notice: String::new(),
         error: false,
         folder: None,
@@ -187,6 +204,20 @@ pub fn open() -> Result<()> {
                     app.phase = Phase::Closing;
                 } else if app.replace_ok() {
                     *flow = ControlFlow::Exit
+                }
+            }
+            Event::LoopDestroyed => {
+                app.live = None;
+            }
+            Event::UserEvent(Msg::Layer(gen_id, state)) => {
+                if gen_id == app.generation
+                    && let Some(active) = &mut app.live
+                {
+                    active.status = state;
+                    if !matches!(state, live::Status::Error(_)) {
+                        app.running[active.app] = state != live::Status::Waiting;
+                    }
+                    app.redraw()
                 }
             }
             Event::UserEvent(Msg::Browse(data)) => {
@@ -479,6 +510,7 @@ impl Studio {
                         }
                     }
                     KeyCode::Space | KeyCode::Enter if !event.repeat => self.act(self.focus),
+                    KeyCode::Escape if self.backgrounds => self.act(Some(Action::Background)),
                     KeyCode::Escape if self.player.is_some() => self.stop(),
                     KeyCode::Escape if self.setup.is_some() => self.act(Some(Action::Back)),
                     KeyCode::Escape if self.details => self.act(Some(Action::Details)),
@@ -530,8 +562,9 @@ impl Studio {
         {
             return;
         }
-        if slider == Slider::Speed {
-            self.stop()
+        if matches!(slider, Slider::Speed | Slider::Position(_)) {
+            self.stop();
+            self.live = None;
         }
         self.dirty = true;
         slider.set(Arc::make_mut(&mut self.active), n);
@@ -602,6 +635,8 @@ impl Studio {
         self.phase = Phase::Idle;
         match data {
             Ok((theme, photo)) => {
+                self.live = None;
+                self.live_error = false;
                 self.active = Arc::new(theme);
                 self.picture = photo;
                 self.reset();
@@ -704,6 +739,56 @@ impl Studio {
             self.stop();
         }
         match key {
+            Background => {
+                self.stop();
+                self.backgrounds = !self.backgrounds;
+                self.running = running();
+                self.clear_focus();
+            }
+            Target(i) => {
+                self.destination = i;
+                if let Some(active) = &self.live
+                    && active.app == i
+                {
+                    self.intensity = active.strength()
+                }
+                self.live_error = false;
+            }
+            Intensity(n) => {
+                self.intensity = n;
+                if let Some(active) = &self.live
+                    && active.app == self.destination
+                {
+                    active.intensity(n)
+                }
+            }
+            Display => {
+                let previous = self.live.take();
+                let stop = previous.as_ref().is_some_and(|s| {
+                    s.app == self.destination && !matches!(s.status, live::Status::Error(_))
+                });
+                drop(previous);
+                self.generation += 1;
+                self.live_error = false;
+                self.clear_focus();
+                if !stop {
+                    self.stop();
+                    let done = self.proxy.clone();
+                    let id = self.generation;
+                    match live::start(
+                        self.destination,
+                        self.intensity,
+                        &self.active,
+                        self.picture.as_ref(),
+                        move |state| {
+                            let _ = done.send_event(Msg::Layer(id, state));
+                        },
+                    ) {
+                        Ok(s) => self.live = Some(s),
+                        Err(_) => self.live_error = true,
+                    }
+                }
+            }
             Details => {
                 self.details = !self.details;
                 self.clear_focus();
@@ -743,14 +828,7 @@ impl Studio {
                 if let Some(index) = self.setup
                     && !target::switch_to(index)
                 {
-                    if self.shelf.is_none() {
-                        self.running = running();
-                    }
-                    if let Some(b) = &self.shelf
-                        && self.focus.is_none()
-                    {
-                        b.field.focus()
-                    }
+                    self.running = running();
                     self.notice = "앱 창을 직접 열어 주세요.".into()
                 }
             }
@@ -758,6 +836,7 @@ impl Studio {
                 if self.player.is_some() {
                     self.stop()
                 } else if let Some(source) = self.active.source.clone() {
+                    self.live = None;
                     self.frame = None;
                     if self.error {
                         self.reset()
@@ -766,6 +845,7 @@ impl Studio {
                     self.player = Some(motion::start(
                         source,
                         self.active.layers.speed,
+                        false,
                         move |ticket, result| {
                             let _ = done.send_event(Msg::Preview(ticket, result));
                         },
@@ -816,6 +896,7 @@ impl Studio {
                     return;
                 }
                 self.dirty = false;
+                self.live = None;
                 self.clear_focus();
                 let theme = Arc::make_mut(&mut self.active);
                 theme.anchor = [0.5; 2];

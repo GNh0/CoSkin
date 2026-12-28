@@ -1,5 +1,6 @@
-//! Short, silent, opt-in previews. Only the worker touches COM and the file.
+//! Silent, opt-in previews and continuous playback. Only the worker touches COM and the file.
 //! The window holds one frame, and at most one newer frame waits for redraw.
+mod gpu;
 use crate::{package::Source, theme::Result};
 use std::{
     io::Write,
@@ -19,6 +20,7 @@ pub type Ticket = Weak<Slot>;
 pub fn start(
     source: Source,
     rate: f64,
+    repeat: bool,
     notify: impl Fn(Ticket, Option<Result<()>>) + Send + 'static,
 ) -> Arc<Slot> {
     let slot = Arc::new(Mutex::new(None));
@@ -41,7 +43,7 @@ pub fn start(
         if !running() {
             return;
         }
-        let result = play(&source, rate, running, |frame| {
+        let result = play(&source, rate, repeat, running, |frame| {
             if let Some(slot) = ticket.upgrade()
                 && let Ok(mut queue) = slot.lock()
             {
@@ -79,8 +81,9 @@ fn available() -> bool {
 fn play(
     source: &Source,
     rate: f64,
+    repeat: bool,
     running: impl Fn() -> bool,
-    frame: impl FnMut(Pixmap),
+    mut frame: impl FnMut(Pixmap),
 ) -> Result<()> {
     if !available() {
         return Err("codec");
@@ -92,7 +95,30 @@ fn play(
             .ok()
             .map_err(|_| "codec")?;
         let result = if MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_ok() {
-            let result = decode(source, rate, running, frame);
+            let mut device = if repeat {
+                Device::Auto
+            } else {
+                Device::Software
+            };
+            #[cfg(test)]
+            if let Ok(mode) = std::env::var("COSKIN_DXVA") {
+                device = match mode.as_str() {
+                    "1" | "fault" => Device::Hardware,
+                    "auto" => Device::Auto,
+                    _ => Device::Software,
+                };
+            }
+            let mut result = decode(source, rate, repeat, &mut device, &running, &mut frame);
+            // Reader, samples and D3D device drop before retry or MF shutdown.
+            if device == Device::Hardware
+                && matches!(result, Err("codec" | "decode" | "seek"))
+                && running()
+            {
+                #[cfg(test)]
+                println!("using software fallback");
+                device = Device::Software;
+                result = decode(source, rate, repeat, &mut device, &running, &mut frame);
+            }
             let _ = MFShutdown();
             result
         } else {
@@ -131,9 +157,17 @@ fn dimensions(media: &IMFMediaType) -> Result<(usize, usize)> {
     }
     Ok((w, h))
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Device {
+    Software,
+    Auto,
+    Hardware,
+}
 fn decode(
     source: &Source,
     rate: f64,
+    repeat: bool,
+    device: &mut Device,
     running: impl Fn() -> bool,
     mut frame: impl FnMut(Pixmap),
 ) -> Result<()> {
@@ -150,13 +184,15 @@ fn decode(
     if !running() {
         return Ok(());
     }
-    let reader = open(&stream, ext).map_err(|_| "codec")?;
+    let reader = open(&stream, ext, device).map_err(|_| "codec")?;
     let native = unsafe { reader.GetNativeMediaType(VIDEO, 0) }.map_err(|_| "codec")?;
     let rotation = unsafe { native.GetUINT32(&MF_MT_VIDEO_ROTATION) }.unwrap_or(0);
     let mut t0 = None;
     let mut last = Duration::ZERO;
     let mut next = Duration::ZERO;
+    let mut readback = gpu::Readback::default();
     let mut empty = 0;
+    let mut end = Duration::ZERO;
     while running() {
         let (mut flags, mut stamp, mut sample) = (0u32, 0i64, None);
         unsafe {
@@ -174,7 +210,21 @@ fn decode(
             return Err("decode");
         }
         if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-            break;
+            if !repeat {
+                break;
+            }
+            let (_, clock): (i64, Instant) = t0.take().ok_or("decode")?;
+            // Keep the last sample for its display interval. A one-frame
+            // movie must not spin, even if its duration is missing.
+            if !wait_until(clock, end.max(Duration::from_millis(50)), &running) {
+                return Ok(());
+            }
+            unsafe { reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &0i64.into()) }
+                .map_err(|_| "seek")?;
+            next = Duration::ZERO;
+            last = Duration::ZERO;
+            empty = 0;
+            continue;
         }
         let Some(sample) = sample else {
             empty += 1;
@@ -184,22 +234,26 @@ fn decode(
             continue;
         };
         empty = 0;
-        let &(first, clock) = &*t0.get_or_insert_with(|| (stamp, Instant::now()));
-        let due =
-            Duration::from_micros((stamp.saturating_sub(first).max(0) as u64) / 10).div_f64(rate);
-        if due >= Duration::from_secs(30) || clock.elapsed() >= Duration::from_secs(31) {
+        let (clock, due) = timing(&mut t0, stamp, rate, repeat);
+        if due.is_zero() {
+            next = Duration::ZERO;
+            last = Duration::ZERO;
+        }
+        if !repeat && (due >= Duration::from_secs(30) || clock.elapsed() >= Duration::from_secs(31))
+        {
             break;
         }
+        if due.saturating_sub(clock.elapsed()) > Duration::from_secs(30) {
+            return Err("timestamp");
+        }
+        let period = unsafe { sample.GetSampleDuration() }
+            .unwrap_or(400_000)
+            .clamp(1, 50_000_000);
+        end = due + Duration::from_micros(period as u64 / 10).div_f64(rate);
         if due < next && clock.elapsed().saturating_sub(last) < Duration::from_millis(100) {
             continue;
         }
-        while let Some(wait) = due.checked_sub(clock.elapsed()) {
-            if !running() {
-                return Ok(());
-            }
-            thread::sleep(wait.min(Duration::from_millis(20)));
-        }
-        if !running() {
+        if !wait_until(clock, due, &running) {
             return Ok(());
         }
         last = clock.elapsed();
@@ -207,6 +261,23 @@ fn decode(
         let format = unsafe { reader.GetCurrentMediaType(VIDEO) }.map_err(|_| "codec")?;
         let layout = Frame::read(&format, rotation)?;
         let buffer = unsafe { sample.ConvertToContiguousBuffer() }.map_err(|_| "decode")?;
+        #[cfg(test)]
+        if last < Duration::from_millis(25) {
+            println!(
+                "DXGI={} stride={} rows={}",
+                buffer.cast::<IMFDXGIBuffer>().is_ok(),
+                layout.pitch,
+                layout.rows
+            );
+        }
+        if let Ok(surface) = buffer.cast::<IMFDXGIBuffer>() {
+            #[cfg(test)]
+            if std::env::var("COSKIN_DXVA").as_deref() == Ok("fault") {
+                return Err("decode");
+            }
+            frame(readback.copy(surface, layout).map_err(|_| "decode")?);
+            continue;
+        }
         let mut data = std::ptr::null_mut();
         let (mut cap, mut len) = (0, 0);
         unsafe { buffer.Lock(&mut data, Some(&mut cap), Some(&mut len)) }.map_err(|_| "decode")?;
@@ -220,10 +291,44 @@ fn decode(
         unsafe { buffer.Unlock() }.map_err(|_| "decode")?;
         frame(image?);
     }
-    t0.map(|_| ()).ok_or("decode")
+    if t0.is_some() || !running() {
+        Ok(())
+    } else {
+        Err("decode")
+    }
+}
+// Do not decode an entire backlog in a burst after sleep or a long stall.
+fn timing(
+    t0: &mut Option<(i64, Instant)>,
+    stamp: i64,
+    rate: f64,
+    repeat: bool,
+) -> (Instant, Duration) {
+    let &(first, clock) = &*t0.get_or_insert_with(|| (stamp, Instant::now()));
+    let due = Duration::from_micros(stamp.saturating_sub(first).max(0) as u64 / 10).div_f64(rate);
+    if repeat && clock.elapsed().saturating_sub(due) > Duration::from_millis(500) {
+        let now = Instant::now();
+        *t0 = Some((stamp, now));
+        return (now, Duration::ZERO);
+    }
+    (clock, due)
 }
 
-fn open(stream: &IMFByteStream, ext: &str) -> windows::core::Result<IMFSourceReader> {
+fn wait_until(clock: Instant, due: Duration, running: &impl Fn() -> bool) -> bool {
+    while let Some(wait) = due.checked_sub(clock.elapsed()) {
+        if !running() {
+            return false;
+        }
+        thread::sleep(wait.min(Duration::from_millis(20)))
+    }
+    running()
+}
+
+fn open(
+    stream: &IMFByteStream,
+    ext: &str,
+    device: &mut Device,
+) -> windows::core::Result<IMFSourceReader> {
     unsafe {
         stream.Flush()?;
         stream.SetCurrentPosition(0)?;
@@ -245,20 +350,43 @@ fn open(stream: &IMFByteStream, ext: &str) -> windows::core::Result<IMFSourceRea
                 w!("video/webm")
             },
         )?;
-        let reader = MFCreateSourceReaderFromByteStream(stream, None)?;
-        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
-        reader.SetStreamSelection(VIDEO, true)?;
-        let native = reader.GetNativeMediaType(VIDEO, 0)?;
-        let size = dimensions(&native).map_err(|_| {
-            windows::core::Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG)
-        })?;
+        // Probe only stream metadata. A wrapper lets the probe reader close
+        // without closing the verified temporary file used for hardware.
+        let read = |stream: &IMFByteStream,
+                    graphics: Option<&IMFAttributes>|
+         -> windows::core::Result<_> {
+            let reader = MFCreateSourceReaderFromByteStream(stream, graphics)?;
+            reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+            reader.SetStreamSelection(VIDEO, true)?;
+            let native = reader.GetNativeMediaType(VIDEO, 0)?;
+            let size = dimensions(&native).map_err(|_| {
+                windows::core::Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG)
+            })?;
+            Ok((reader, native, size))
+        };
+        let wrapper = (*device != Device::Software && ext == "mp4")
+            .then(|| MFCreateMFByteStreamWrapper(stream).ok())
+            .flatten();
+        let (mut reader, native, size) = read(wrapper.as_ref().unwrap_or(stream), None)?;
+        let rate = native.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or_default();
+        let h264 = native.GetGUID(&MF_MT_SUBTYPE).ok() == Some(MFVideoFormat_H264);
+        let use_gpu = *device == Device::Hardware || (h264 && high_rate(size, rate));
+        *device = Device::Software;
+        if wrapper.is_some()
+            && use_gpu
+            && let Ok(graphics) = gpu::graphics()
+        {
+            *device = Device::Hardware;
+            drop(reader);
+            stream.SetCurrentPosition(0)?;
+            reader = read(stream, Some(&graphics))?.0;
+        }
         let video = MFCreateMediaType()?;
         video.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         video.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
         reader.SetCurrentMediaType(VIDEO, None, &video)?;
         // Optimize the H.264 preview only. Other codecs keep their defaults.
-        if native.GetGUID(&MF_MT_SUBTYPE).ok() == Some(MFVideoFormat_H264) {
-            let rate = native.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or_default();
+        if *device == Device::Software && h264 {
             let _ = tune_preview(&reader, short_queue(size, rate));
         }
         Ok(reader)
@@ -270,6 +398,10 @@ fn open(stream: &IMFByteStream, ext: &str) -> windows::core::Result<IMFSourceRea
 fn short_queue((w, h): (usize, usize), rate: u64) -> bool {
     let (num, den) = (rate >> 32, rate & 0xffff_ffff);
     num != 0 && den != 0 && (w * h) as u64 * num <= 3840 * 2160 * 30 * den
+}
+
+fn high_rate(size: (usize, usize), rate: u64) -> bool {
+    rate >> 32 != 0 && rate as u32 != 0 && !short_queue(size, rate)
 }
 
 // A wide automatic worker pool retains many full-resolution pictures.
@@ -466,13 +598,29 @@ mod tests {
         assert_eq!(img.data(), cropped.data());
     }
     #[test]
+    fn live_clock_recovers_from_sleep_without_fast_forward() {
+        let mut t = Some((0, Instant::now() - Duration::from_secs(30)));
+        assert_eq!(
+            timing(&mut t, 1_000_000, 1., false).1,
+            Duration::from_millis(100)
+        );
+        assert!(timing(&mut t, 1_000_000, 1., true).1.is_zero());
+        assert_eq!(
+            timing(&mut t, 1_500_000, 1., true).1,
+            Duration::from_millis(50)
+        );
+    }
+    #[test]
     fn high_rate_or_unknown_streams_keep_decoder_parallelism() {
         let uhd = (3840, 2160);
+        assert!(high_rate(uhd, 60_000u64 << 32 | 1001));
+        assert!(!high_rate(uhd, 25u64 << 32 | 1));
         assert!(short_queue(uhd, 30_000u64 << 32 | 1001));
         assert!(short_queue(uhd, 30u64 << 32 | 1));
         assert!(!short_queue(uhd, 60_000u64 << 32 | 1001));
         assert!(short_queue((1080, 1920), 60u64 << 32 | 1));
         for invalid in [0, 1, 30u64 << 32] {
+            assert!(!high_rate(uhd, invalid));
             assert!(!short_queue(uhd, invalid))
         }
     }
@@ -486,6 +634,7 @@ mod tests {
         play(
             &t.source.unwrap(),
             std::env::var("COSKIN_RATE").map_or(1.0, |s| s.parse::<f64>().unwrap().clamp(0.1, 4.0)),
+            false,
             || start.elapsed().as_secs() < 8,
             |p| {
                 use sha2::{Digest, Sha256};
@@ -495,7 +644,8 @@ mod tests {
                         start.elapsed(),
                         p.width(),
                         p.height()
-                    )
+                    );
+                    println!("first pixels {:x}", Sha256::digest(p.data()));
                 }
                 frames.push(Sha256::digest(p.data()));
             },
