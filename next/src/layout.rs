@@ -1,5 +1,6 @@
 //! Layout coordinates are device-independent. The same bounds drive keyboard
 //! focus, mouse hit tests and rendering, including after a monitor change.
+mod settings;
 mod setup;
 use crate::{
     canvas::{Box2, Canvas, rgb},
@@ -74,12 +75,12 @@ fn preview(c: &mut Canvas, s: &Studio, area: Box2) {
         .as_ref()
         .or_else(|| s.picture.as_ref().filter(|_| s.mask & 0b101011 != 0))
     {
-        c.cover(area, photo, s.active.anchor)
+        c.cover(area, photo, s.active.anchor, s.active.layers, bg)
     }
     if s.player.is_some() || s.frame.is_some() {
         let compact = w < 412. || h < 205.;
         let width = if compact { 60. } else { 104. };
-        let area = [x + w - width - 10., y + 10., width, 24.];
+        let area = [x + 6., y + h - 31., width, 24.];
         let label = if s.player.is_none() {
             if compact {
                 "종료"
@@ -126,7 +127,12 @@ fn preview(c: &mut Canvas, s: &Studio, area: Box2) {
     let width = (w - rail) * 0.82;
     let prompt = [cx - width / 2., top, width, 86.];
     c.fill(prompt, 15., ink, 56);
-    c.fill(inset(prompt, 1.), 14., bg, 245);
+    c.fill(
+        inset(prompt, 1.),
+        14.,
+        bg,
+        (255. * s.active.layers.alpha(3)).round() as u8,
+    );
     c.text(
         [prompt[0] + 15., top + 12., width - 30., 20.],
         "메시지를 입력하세요",
@@ -313,7 +319,7 @@ pub fn draw(s: &mut Studio) {
             if standalone {
                 "Codex 테마에 원본 영상 포함"
             } else {
-                "Codex용 파일에 원본 포함"
+                "Codex에 모든 프로필과 원본 포함"
             },
             if enabled { INK } else { MUTED },
             13,
@@ -331,9 +337,9 @@ pub fn draw(s: &mut Studio) {
                 "선택하면 영상도 함께 저장합니다."
             }
         } else if keep {
-            "모든 프로필과 미디어가 함께 저장됩니다."
+            "사용하지 않은 프로필과 미디어도 포함됩니다."
         } else {
-            "선택하면 모든 프로필과 미디어를 포함합니다."
+            "끄면 지금 보는 프로필만 정적으로 저장합니다."
         };
         c.text(
             [pad + 41., y + 28., left - 49., 20.],
@@ -363,93 +369,82 @@ pub fn draw(s: &mut Studio) {
         &active.accent,
     );
 
-    c.text(
-        [rx, pad, right - 93., 34.],
-        "내보낼 앱",
-        INK,
-        20,
-        true,
-        DT_LEFT,
-    );
-    button(
-        &mut c,
-        s,
-        Action::All,
-        [w - pad - 85., pad, 85., 34.],
-        if s.mask == 63 {
-            "모두 해제"
-        } else {
-            "모두 선택"
-        },
-    );
-    let row = (bottom - pad - top - 40.) / 6.;
-    let photo = s.picture.is_some();
-    for (i, app) in target::APPS.iter().enumerate() {
-        let y = top + i as f32 * row;
-        let mid = (y + row / 2.).round();
-        let chosen = s.mask & (1 << i) != 0;
-        c.fill([rx, y, right, 1.], 0., LINE, 255);
-        control(&mut c, s, Action::App(i), [rx, y + 3., right, row - 6.]);
-        let x = rx + 5.;
-        checkbox(&mut c, x, mid, chosen);
-        let title = if i == 1 { "Claude Code" } else { app };
-        c.text(
-            [rx + 37., mid - 21., right - 122., 23.],
-            title,
-            INK,
-            16,
-            true,
-            DT_LEFT,
+    let top = settings::header(&mut c, s, [rx, pad, right, 0.], keep);
+    if s.details {
+        settings::draw(&mut c, s, [rx, top, right, bottom - pad - top], video)
+    } else {
+        button(
+            &mut c,
+            s,
+            Action::All,
+            [w - pad - 85., pad, 85., 34.],
+            if s.mask == 63 {
+                "모두 해제"
+            } else {
+                "모두 선택"
+            },
         );
-        let desc = match i {
-            0 if keep && video => "원본 영상과 테마 설정",
-            0 if keep => "원본 프로필과 미디어",
-            0 if photo => "앱 색상과 배경 이미지",
-            1 if photo => "Code 탭에 그림 배경",
-            1 => "Code 탭에 색상 배경",
-            3 if photo => "앱 색상과 대화 배경",
-            5 if photo => "앱 색상과 홈·대화 배경",
-            _ => "색상만",
-        };
-        c.text(
-            [rx + 37., mid + 2., right - 96., 19.],
-            desc,
-            MUTED,
-            12,
-            false,
-            DT_LEFT,
-        );
-        if s.running[i] {
-            c.fill([rx + right - 58., mid - 3.5, 7., 7.], 3.5, 0x16815c, 255);
+        let row = (bottom - pad - top) / 6.;
+        let photo = s.picture.is_some();
+        for (i, app) in target::APPS.iter().enumerate() {
+            let y = top + i as f32 * row;
+            let mid = (y + row / 2.).round();
+            let chosen = s.mask & (1 << i) != 0;
+            c.fill([rx, y, right, 1.], 0., LINE, 255);
+            control(&mut c, s, Action::App(i), [rx, y + 3., right, row - 6.]);
+            let x = rx + 5.;
+            checkbox(&mut c, x, mid, chosen);
+            let title = if i == 1 { "Claude Code" } else { app };
             c.text(
-                [rx + right - 48., mid - 13., 44., 26.],
-                "실행 중",
+                [rx + 37., mid - 21., right - 122., 23.],
+                title,
+                if chosen { INK } else { MUTED },
+                16,
+                true,
+                DT_LEFT,
+            );
+            let desc = match i {
+                0 if keep && !standalone => "모든 프로필과 원본 미디어",
+                0 if keep && video => "원본 영상과 테마 설정",
+                0 if keep => "원본 프로필과 미디어",
+                0 if photo => "앱 색상과 배경 이미지",
+                1 if photo => "Code 탭에 그림 배경",
+                1 => "Code 탭에 색상 배경",
+                3 if photo => "앱 색상과 대화 배경",
+                5 if photo => "앱 색상과 홈·대화 배경",
+                _ => "색상만",
+            };
+            c.text(
+                [rx + 37., mid + 2., right - 96., 19.],
+                desc,
                 MUTED,
                 12,
                 false,
-                DT_RIGHT,
+                DT_LEFT,
             );
-        } else {
-            c.text(
-                [rx + right - 72., mid - 13., 68., 26.],
-                "실행 안 함",
-                MUTED,
-                12,
-                false,
-                DT_RIGHT,
-            );
+            if s.running[i] {
+                c.fill([rx + right - 58., mid - 3.5, 7., 7.], 3.5, 0x16815c, 255);
+                c.text(
+                    [rx + right - 48., mid - 13., 44., 26.],
+                    "실행 중",
+                    MUTED,
+                    12,
+                    false,
+                    DT_RIGHT,
+                );
+            } else {
+                c.text(
+                    [rx + right - 72., mid - 13., 68., 26.],
+                    "실행 안 함",
+                    MUTED,
+                    12,
+                    false,
+                    DT_RIGHT,
+                );
+            }
         }
+        c.fill([rx, top + row * 6., right, 1.], 0., LINE, 255);
     }
-    c.fill([rx, top + row * 6., right, 1.], 0., LINE, 255);
-    let y = bottom - pad - 28.;
-    c.text(
-        [rx, y, right, 28.],
-        "앱을 실행하지 않아도 저장할 수 있습니다.",
-        MUTED,
-        12,
-        false,
-        DT_LEFT,
-    );
     c.fill([0., bottom, w, 1.], 0., LINE, 255);
     if let Some(dir) = s.folder.as_ref().filter(|_| !s.busy()) {
         let width = w - 2. * pad - 324.;
@@ -492,7 +487,7 @@ pub fn draw(s: &mut Studio) {
     } else if s.mask == 0 {
         "테마 내보내기".into()
     } else {
-        format!("테마 내보내기 ({})", s.mask.count_ones())
+        format!("앱 {}개에 내보내기", s.mask.count_ones())
     };
     button(
         &mut c,

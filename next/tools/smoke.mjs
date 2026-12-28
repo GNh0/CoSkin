@@ -29,7 +29,13 @@ try {
   run("--export", first, icon);
   const zip = "Codex/CoSkin.coskin";
   const kept = join(temp, "preserved");
-  run("--preserve", kept, join(first, zip));
+  run("--preserve", kept, join(first, zip), "--profile", "default");
+  const missing = spawnSync(
+    bin,
+    ["--inspect", join(first, zip), "--profile", "absent"],
+    { windowsHide: true, timeout: 10000 },
+  );
+  assert.equal(missing.status, 1);
   assert.deepEqual(
     readFileSync(join(kept, zip)),
     readFileSync(join(first, zip)),

@@ -121,7 +121,14 @@ impl Canvas {
                 .stroke_path(&p, &paint(color, 255), &brush, t, None);
         }
     }
-    pub fn cover(&mut self, [x, y, w, h]: Box2, img: &Pixmap, anchor: [f32; 2]) {
+    pub fn cover(
+        &mut self,
+        [x, y, w, h]: Box2,
+        img: &Pixmap,
+        anchor: [f32; 2],
+        layers: crate::edit::Layers,
+        bg: u32,
+    ) {
         let Some(shape) = path([x, y, w, h], 15.) else {
             return;
         };
@@ -138,13 +145,45 @@ impl Canvas {
             0,
             img.as_ref(),
             &PixmapPaint {
-                opacity: 0.33,
+                opacity: layers.alpha(layers.media) as f32,
                 quality: FilterQuality::Bilinear,
                 ..Default::default()
             },
             t,
             Some(&mask),
         );
+        let rail = (w * 0.2).round();
+        for (x, w, opacity) in [
+            (
+                x,
+                rail,
+                if layers.media == 1 {
+                    1.
+                } else {
+                    layers.alpha(2)
+                },
+            ),
+            (
+                x + rail,
+                w - rail,
+                if layers.media == 1 {
+                    0.
+                } else {
+                    layers.alpha(1)
+                },
+            ),
+        ] {
+            if opacity > 0.
+                && let Some(rect) = Rect::from_xywh(x, y, w, h)
+            {
+                self.surface.fill_rect(
+                    rect,
+                    &paint(bg, (255. * opacity).round() as u8),
+                    self.transform(),
+                    Some(&mask),
+                );
+            }
+        }
     }
     pub fn text(&mut self, area: Box2, s: &str, color: u32, size: i32, bold: bool, align: u32) {
         // DrawTextW can still read the first WCHAR when cchText is zero.

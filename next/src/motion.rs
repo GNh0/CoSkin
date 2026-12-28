@@ -18,6 +18,7 @@ pub type Ticket = Weak<Slot>;
 
 pub fn start(
     source: Source,
+    rate: f64,
     notify: impl Fn(Ticket, Option<Result<()>>) + Send + 'static,
 ) -> Arc<Slot> {
     let slot = Arc::new(Mutex::new(None));
@@ -40,7 +41,7 @@ pub fn start(
         if !running() {
             return;
         }
-        let result = play(&source, running, |frame| {
+        let result = play(&source, rate, running, |frame| {
             if let Some(slot) = ticket.upgrade()
                 && let Ok(mut queue) = slot.lock()
             {
@@ -75,7 +76,12 @@ fn available() -> bool {
     })
 }
 
-fn play(source: &Source, running: impl Fn() -> bool, frame: impl FnMut(Pixmap)) -> Result<()> {
+fn play(
+    source: &Source,
+    rate: f64,
+    running: impl Fn() -> bool,
+    frame: impl FnMut(Pixmap),
+) -> Result<()> {
     if !available() {
         return Err("codec");
     }
@@ -86,7 +92,7 @@ fn play(source: &Source, running: impl Fn() -> bool, frame: impl FnMut(Pixmap)) 
             .ok()
             .map_err(|_| "codec")?;
         let result = if MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_ok() {
-            let result = decode(source, running, frame);
+            let result = decode(source, rate, running, frame);
             let _ = MFShutdown();
             result
         } else {
@@ -127,6 +133,7 @@ fn dimensions(media: &IMFMediaType) -> Result<(usize, usize)> {
 }
 fn decode(
     source: &Source,
+    rate: f64,
     running: impl Fn() -> bool,
     mut frame: impl FnMut(Pixmap),
 ) -> Result<()> {
@@ -178,7 +185,8 @@ fn decode(
         };
         empty = 0;
         let &(first, clock) = &*t0.get_or_insert_with(|| (stamp, Instant::now()));
-        let due = Duration::from_micros((stamp.saturating_sub(first).max(0) as u64) / 10);
+        let due =
+            Duration::from_micros((stamp.saturating_sub(first).max(0) as u64) / 10).div_f64(rate);
         if due >= Duration::from_secs(30) || clock.elapsed() >= Duration::from_secs(31) {
             break;
         }
@@ -477,6 +485,7 @@ mod tests {
         let start = Instant::now();
         play(
             &t.source.unwrap(),
+            std::env::var("COSKIN_RATE").map_or(1.0, |s| s.parse::<f64>().unwrap().clamp(0.1, 4.0)),
             || start.elapsed().as_secs() < 8,
             |p| {
                 use sha2::{Digest, Sha256};

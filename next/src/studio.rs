@@ -2,6 +2,7 @@
 //! the UI thread. Save jobs finish before the process exits.
 use crate::{
     canvas::{self, Box2},
+    edit::{Effect, Slider},
     export, motion, register, target,
     theme::{self, Result, Theme},
 };
@@ -27,6 +28,11 @@ pub enum Action {
     All,
     App(usize),
     Keep,
+    Details,
+    Prefer,
+    Profile(isize),
+    Tune(Slider),
+    PickEffect(Effect),
     Show,
     Save,
     Setup,
@@ -39,7 +45,7 @@ pub enum Action {
 enum Msg {
     Added(usize, Result<()>),
     Preview(motion::Ticket, Option<Result<()>>),
-    Ready(Box<Result<(Theme, Option<tiny_skia::Pixmap>)>>),
+    Ready(bool, Box<Result<(Theme, Option<tiny_skia::Pixmap>)>>),
     Saved(Result<PathBuf>),
 }
 enum Phase {
@@ -60,6 +66,8 @@ pub struct Studio {
     pub error: bool,
     pub folder: Option<PathBuf>,
     pub setup: Option<usize>,
+    pub details: bool,
+    dirty: bool,
     pub registered: u8,
     pub hover: Option<Action>,
     pub focus: Option<Action>,
@@ -138,6 +146,8 @@ pub fn open() -> Result<()> {
         error: false,
         folder: None,
         setup: None,
+        details: false,
+        dirty: false,
         registered: 0,
         hover: None,
         focus: None,
@@ -158,14 +168,19 @@ pub fn open() -> Result<()> {
             } => {
                 if matches!(app.phase, Phase::Saving | Phase::Closing) {
                     app.phase = Phase::Closing;
-                } else {
+                } else if app.replace_ok() {
                     *flow = ControlFlow::Exit
                 }
             }
             Event::WindowEvent { event, .. } => app.input(event),
             Event::RedrawRequested(_) => crate::layout::draw(&mut app),
             Event::UserEvent(Msg::Preview(ticket, result)) => app.playback(ticket, result),
-            Event::UserEvent(Msg::Ready(data)) => app.ready(*data),
+            Event::UserEvent(Msg::Ready(replacing, data)) => {
+                if replacing && data.is_ok() {
+                    app.dirty = false
+                }
+                app.ready(*data)
+            }
             Event::UserEvent(Msg::Added(index, result)) => {
                 if matches!(app.phase, Phase::Closing) && result.is_ok() {
                     *flow = ControlFlow::Exit
@@ -257,6 +272,11 @@ impl Studio {
             CursorMoved { position, .. } => {
                 let pos = position.to_logical::<f32>(self.window.scale_factor());
                 self.pointer = Some([pos.x, pos.y]);
+                if !self.busy()
+                    && let Some(Action::Tune(slider)) = self.pressed
+                {
+                    self.drag(slider, pos.x)
+                }
                 let hover = self.hit();
                 if hover != self.hover {
                     self.hover = hover;
@@ -281,7 +301,11 @@ impl Studio {
             } if !self.busy() => {
                 self.focus = None;
                 if state == ElementState::Pressed {
-                    self.pressed = self.hit()
+                    self.pressed = self.hit();
+                    if let (Some(Action::Tune(slider)), Some([x, _])) = (self.pressed, self.pointer)
+                    {
+                        self.drag(slider, x)
+                    }
                 } else if self.pressed.take() == self.hit() {
                     self.act(self.hit())
                 }
@@ -310,6 +334,19 @@ impl Studio {
                     KeyCode::Space | KeyCode::Enter if !event.repeat => self.act(self.focus),
                     KeyCode::Escape if self.player.is_some() => self.stop(),
                     KeyCode::Escape if self.setup.is_some() => self.act(Some(Action::Back)),
+                    KeyCode::Escape if self.details => self.act(Some(Action::Details)),
+                    KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::Home | KeyCode::End => {
+                        if let Some(Action::Tune(slider)) = self.focus {
+                            let n = slider.step(&self.active);
+                            let next = match event.physical_key {
+                                KeyCode::ArrowLeft => n - 1,
+                                KeyCode::ArrowRight => n + 1,
+                                KeyCode::Home => 0,
+                                _ => slider.end(),
+                            };
+                            self.tune(slider, next)
+                        }
+                    }
                     KeyCode::Escape => self.focus = None,
                     _ => return,
                 }
@@ -318,34 +355,87 @@ impl Studio {
             _ => {}
         }
     }
-    fn load(&mut self, path: Option<PathBuf>, initial: bool) {
+    fn drag(&mut self, slider: Slider, x: f32) {
+        if let Some((_, [left, _, w, _])) = self
+            .controls
+            .iter()
+            .find(|(a, _)| *a == Action::Tune(slider))
+        {
+            let progress = ((x - left - 9.) / (w - 18.).max(1.)).clamp(0., 1.);
+            self.tune(slider, (progress * slider.end() as f32).round() as i32)
+        }
+    }
+    fn tune(&mut self, slider: Slider, n: i32) {
+        if !slider.inherited(&self.active) && n.clamp(0, slider.end()) == slider.step(&self.active)
+        {
+            return;
+        }
+        if slider == Slider::Speed {
+            self.stop()
+        }
+        self.dirty = true;
+        slider.set(Arc::make_mut(&mut self.active), n);
+        self.reset();
+        self.redraw()
+    }
+    fn clear_focus(&mut self) {
+        self.controls.clear();
+        self.pressed = None;
+        self.focus = None;
+        self.hover = None;
+    }
+    fn read(&mut self, replacing: bool, job: impl FnOnce() -> Result<Theme> + Send + 'static) {
         self.stop();
+        self.clear_focus();
         self.phase = Phase::Loading;
-        self.folder = None;
         self.error = false;
         self.notice = "테마 불러오는 중".into();
         let done = self.proxy.clone();
-        let next = Theme::palette(
+        thread::spawn(move || {
+            let data = job().map(|t| {
+                let photo = t.photo.as_ref().and_then(canvas::photo);
+                (t, photo)
+            });
+            let _ = done.send_event(Msg::Ready(replacing, Box::new(data)));
+        });
+    }
+    fn replace_ok(&self) -> bool {
+        !self.dirty
+            || rfd::MessageDialog::new()
+                .set_parent(&self.window)
+                .set_title("CoSkin")
+                .set_description("저장하지 않은 설정이 사라집니다. 편집을 끝내시겠어요?")
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show()
+                == rfd::MessageDialogResult::Yes
+    }
+    fn load(&mut self, path: Option<PathBuf>, initial: bool) {
+        let replacing = path.as_ref().is_none_or(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("coskin"))
+        }) || !self.active.profiles.is_empty();
+        if replacing && !self.replace_ok() {
+            return;
+        }
+
+        self.details = false;
+        let mut next = Theme::palette(
             &self.active.canvas,
             Some(&self.active.ink),
             Some(&self.active.accent),
         );
-        thread::spawn(move || {
-            let data = match path {
-                Some(path) => next.with_photo(&path),
-                None => theme::home().and_then(|p| Theme::load(&p)).map_err(|e| {
-                    if initial && matches!(e, "library" | "binding" | "disabled") {
-                        "empty"
-                    } else {
-                        e
-                    }
-                }),
-            }
-            .map(|t| {
-                let photo = t.photo.as_ref().and_then(canvas::photo);
-                (t, photo)
-            });
-            let _ = done.send_event(Msg::Ready(Box::new(data)));
+        if !replacing {
+            next.layers = self.active.layers;
+        }
+        self.read(replacing, move || match path {
+            Some(path) => next.with_photo(&path),
+            None => theme::home().and_then(|p| Theme::load(&p)).map_err(|e| {
+                if initial && matches!(e, "library" | "binding" | "disabled") {
+                    "empty"
+                } else {
+                    e
+                }
+            }),
         });
     }
     fn ready(&mut self, data: Result<(Theme, Option<tiny_skia::Pixmap>)>) {
@@ -362,6 +452,7 @@ impl Studio {
                 self.notice = match e {
                     "size" => "파일이 너무 큽니다. 더 작은 파일을 선택하세요.",
                     "storage" => "이 PC의 로컬 드라이브에서 파일을 선택하세요.",
+                    "changed" => "원본 파일이 변경되었습니다. 다시 열어 주세요.",
                     "integrity" => "원본과 다른 파일입니다. 다른 테마를 선택하세요.",
                     "revision" => "선택한 테마의 버전 파일을 찾을 수 없습니다.",
                     "media" | "open" => "배경 파일을 열 수 없습니다. 저장 위치를 확인하세요.",
@@ -386,7 +477,20 @@ impl Studio {
             source.keep = false;
         }
         let keep = self.active.source.as_ref().is_some_and(|s| s.keep);
-        self.notice = export_notice(self.mask, keep, self.active.origin).into()
+        let t = &self.active;
+        self.notice = if t.profiles.len() > 1 && self.mask & 1 != 0 {
+            if keep {
+                format!(
+                    "Codex 기본 프로필  ·  {}    /    프로필 {}개 저장",
+                    t.profiles[t.preferred].name,
+                    t.profiles.len()
+                )
+            } else {
+                "지금 보는 프로필만 저장합니다. 원본 영상은 제외됩니다.".into()
+            }
+        } else {
+            export_notice(self.mask, keep, t.origin).into()
+        }
     }
     fn color(&mut self, bg: bool) {
         let theme = &self.active;
@@ -409,15 +513,13 @@ impl Studio {
         } else {
             (&theme.canvas, &color)
         };
-        let mut next = Theme::palette(base, Some(&theme.ink), Some(accent));
+        let next = Theme::palette(base, Some(&theme.ink), Some(accent));
         let changed = next.accent != *accent;
         let old = Arc::make_mut(&mut self.active);
-        next.photo = old.photo.take();
-        next.anchor = old.anchor;
-        next.origin = old.origin;
-        next.source = old.source.take();
-        next.filename = std::mem::take(&mut old.filename);
-        *old = next;
+        self.dirty = true;
+        old.canvas = next.canvas;
+        old.ink = next.ink;
+        old.accent = next.accent;
         self.reset();
         if changed && self.active.origin != "missing" && self.mask != 0 {
             self.notice = "강조색이 바탕에 묻혀 더 잘 보이는 색으로 조정했습니다.".into()
@@ -433,6 +535,27 @@ impl Studio {
             self.stop();
         }
         match key {
+            Details => {
+                self.details = !self.details;
+                self.clear_focus();
+            }
+            Prefer => {
+                self.dirty = true;
+                let t = Arc::make_mut(&mut self.active);
+                t.preferred = t.selected;
+                self.reset()
+            }
+            Profile(delta) => {
+                let old = self.active.clone();
+                let index = (old.selected as isize + delta).rem_euclid(old.profiles.len() as isize)
+                    as usize;
+                self.read(false, move || crate::package::select(&old, index))
+            }
+            PickEffect(effect) if self.active.layers.effect != effect => {
+                self.dirty = true;
+                Arc::make_mut(&mut self.active).layers.effect = effect;
+                self.reset()
+            }
             Setup => {
                 self.stop();
                 self.choose(self.mask.trailing_zeros() as usize)
@@ -464,14 +587,28 @@ impl Studio {
                         self.reset()
                     }
                     let done = self.proxy.clone();
-                    self.player = Some(motion::start(source, move |ticket, result| {
-                        let _ = done.send_event(Msg::Preview(ticket, result));
-                    }));
+                    self.player = Some(motion::start(
+                        source,
+                        self.active.layers.speed,
+                        move |ticket, result| {
+                            let _ = done.send_event(Msg::Preview(ticket, result));
+                        },
+                    ));
                 }
             }
             Library => self.load(None, false),
             Remove => {
+                if !self.replace_ok() {
+                    return;
+                }
+                self.dirty = false;
+                self.clear_focus();
                 let theme = Arc::make_mut(&mut self.active);
+                theme.anchor = [0.5; 2];
+                theme.selected = 0;
+                theme.preferred = 0;
+                theme.profiles.clear();
+                theme.layers = Default::default();
                 theme.photo = None;
                 theme.source = None;
                 theme.filename.clear();
@@ -507,6 +644,22 @@ impl Studio {
                 self.reset()
             }
             Save if self.mask != 0 => {
+                if self.active.source.as_ref().is_some_and(|v| v.keep)
+                    && let Some((i, p)) = self
+                        .active
+                        .profiles
+                        .iter()
+                        .enumerate()
+                        .find(|(i, p)| *i != self.active.selected && p.incompatible)
+                {
+                    self.error = true;
+                    self.notice = format!(
+                        "프로필 {}의 변경을 저장할 수 없습니다. 해당 설정을 확인하세요.  ·  {}",
+                        i + 1,
+                        p.name
+                    );
+                    return;
+                }
                 let Some(root) = rfd::FileDialog::new()
                     .set_parent(&self.window)
                     .set_title("테마를 저장할 폴더 선택")
@@ -547,6 +700,12 @@ impl Studio {
         self.reset();
         match result {
             Ok(dir) => {
+                if self.mask & 1 != 0
+                    && (self.active.profiles.is_empty()
+                        || self.active.source.as_ref().is_some_and(|v| v.keep))
+                {
+                    self.dirty = false
+                }
                 self.folder = Some(dir);
                 self.choose(self.mask.trailing_zeros() as usize);
             }

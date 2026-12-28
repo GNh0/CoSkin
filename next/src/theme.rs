@@ -21,6 +21,10 @@ pub struct Theme {
     pub origin: &'static str,
     pub filename: String,
     pub anchor: [f32; 2],
+    pub layers: crate::edit::Layers,
+    pub profiles: Vec<crate::edit::Profile>,
+    pub selected: usize,
+    pub preferred: usize,
 }
 
 pub(crate) fn local(path: &Path) -> bool {
@@ -153,6 +157,10 @@ impl Theme {
             origin: "palette",
             filename: String::new(),
             anchor: [0.5; 2],
+            layers: Default::default(),
+            profiles: Vec::new(),
+            selected: 0,
+            preferred: 0,
         }
     }
     pub fn mode(&self) -> &'static str {
@@ -177,6 +185,10 @@ impl Theme {
             return Ok(theme);
         }
         let path = std::path::absolute(path).map_err(|_| "path")?;
+        self.selected = 0;
+        self.profiles.clear();
+        self.preferred = 0;
+        self.layers.media = 0;
         if let Some(ext) = crate::package::video_ext(&name) {
             self.source = Some(crate::package::Source::clip(path, ext, None)?);
             self.photo = None;
@@ -222,6 +234,23 @@ impl Theme {
             .find(|s| Some(*s) != ink)
             .or_else(|| picks.next());
         let mut theme = Self::palette(canvas, ink, accent);
+        for (i, key) in crate::edit::TARGETS.iter().enumerate() {
+            let bg = &style(key)["background"];
+            theme.layers.opacity[i] = bg
+                .is_object()
+                .then(|| bg["opacity"].as_f64().unwrap_or(1.).clamp(0., 1.));
+        }
+        let background =
+            if !background["image"].is_string() && main["background"]["image"].is_string() {
+                theme.layers.media = 1;
+                &main["background"]
+            } else {
+                background
+            };
+        theme.layers.speed = background["videoPlaybackRate"]
+            .as_f64()
+            .unwrap_or(1.)
+            .clamp(0.1, 4.);
         let Some(name) = background["image"].as_str() else {
             return Ok((theme, None));
         };

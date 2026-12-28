@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod backdrop;
 mod canvas;
+mod edit;
 mod export;
 mod layout;
 mod motion;
@@ -52,6 +53,34 @@ fn run() -> Result<()> {
     } else {
         Theme::load(&theme::home()?)?
     };
+    if let Some(flag) = args.next() {
+        if flag != "--profile" {
+            return Err("arguments");
+        }
+        let id = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .ok_or("profile")?;
+        let index = t
+            .profiles
+            .iter()
+            .position(|p| p.id == id)
+            .ok_or("profile")?;
+        if index != t.selected {
+            t = package::select(&t, index)?;
+            t.preferred = index
+        }
+    }
+    if command == "--inspect" && !t.profiles.is_empty() {
+        for (index, p) in t.profiles.iter().enumerate() {
+            println!(
+                "profile={:?} name={:?} selected={}",
+                p.id,
+                p.name,
+                index == t.selected
+            );
+        }
+    }
     if args.next().is_some() {
         return Err("arguments");
     }

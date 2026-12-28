@@ -91,7 +91,7 @@ impl Source {
         Ok(len)
     }
 
-    // Resolve only the default video. No archive-supplied path reaches the decoder.
+    // Resolve only the selected video. No archive-supplied path reaches the decoder.
     pub fn preview(&self, out: impl Write) -> Result<&'static str> {
         match &self.kind {
             Content::Clip(ext) => {
@@ -295,22 +295,61 @@ fn record<'a>(manifest: &'a Value, name: &str) -> Result<&'a Value> {
 }
 
 pub fn load(path: &Path) -> Result<Theme> {
+    load_input(Input::open(path)?, None)
+}
+pub fn select(current: &Theme, index: usize) -> Result<Theme> {
+    let previous = current.source.as_ref().ok_or("profile")?;
+    let mut input = previous.reopen()?;
+    input.source.keep = previous.keep;
+    load_input(input, Some((current, index)))
+}
+
+fn load_input(input: Input, selection: Option<(&Theme, usize)>) -> Result<Theme> {
     let Input {
         mut archive,
         manifest,
         description,
-        source,
-    } = Input::open(path)?;
-    let doc = serde_json::from_slice(&description).map_err(|_| "theme")?;
-    let (mut t, photo) =
-        Theme::from_rules(&doc, manifest["defaultProfile"].as_str().ok_or("profile")?)?;
-    let mut source = source;
+        mut source,
+    } = input;
+    let mut doc = serde_json::from_slice(&description).map_err(|_| "theme")?;
+    let (profiles, index) = match selection {
+        Some((old, new)) => {
+            let mut list = old.profiles.clone();
+            let p = list.get_mut(old.selected).ok_or("profile")?;
+            p.draft = Some(crate::edit::Edit::capture(old));
+            // The previous profile is disposable here. Validate its edits before
+            // hiding it so any failed save can identify the profile by name.
+            if new != old.selected {
+                p.incompatible = recolor(old, &mut doc, &p.id).is_err()
+            }
+            (list, new)
+        }
+        None => {
+            let list = crate::edit::profiles(&doc)?;
+            let index = list
+                .iter()
+                .position(|p| manifest["defaultProfile"] == p.id)
+                .ok_or("profile")?;
+            (list, index)
+        }
+    };
+    let entry = profiles.get(index).ok_or("profile")?;
+    let (mut t, photo) = Theme::from_rules(&doc, &entry.id)?;
+    if let Some(d) = &entry.draft {
+        d.restore(&mut t)
+    }
+    if let Some((old, _)) = selection {
+        t.filename = old.filename.clone()
+    }
+    t.profiles = profiles;
+    t.selected = index;
+    t.preferred = selection.map_or(index, |(old, _)| old.preferred);
     if let Some(name) = photo {
         if !name.starts_with("assets/") {
             return Err("path");
         }
         let media = record(&manifest, name)?;
-        if name.ends_with(".mp4") || name.ends_with(".webm") {
+        if video_ext(name).is_some() {
             t.origin = "missing";
             source.kind = Content::Package(Some(name.into()));
         } else {
@@ -324,8 +363,7 @@ pub fn load(path: &Path) -> Result<Theme> {
     Ok(t)
 }
 
-// Only edit exact matches in the default profile. Other profiles, overrides,
-// effects, image references and motion settings remain the user's own.
+// Write only changes to this profile, keeping unmapped effects and custom states.
 fn recolor(t: &Theme, doc: &mut Value, profile: &str) -> Result<bool> {
     let (old, _) = Theme::from_rules(doc, profile)?;
     let (mut base, mut accent, mut ink) = (
@@ -333,14 +371,15 @@ fn recolor(t: &Theme, doc: &mut Value, profile: &str) -> Result<bool> {
         t.accent == old.accent,
         t.ink == old.ink,
     );
-    if base && accent && ink {
-        return Ok(false);
-    }
     let rules = doc["profiles"]
         .as_array_mut()
         .and_then(|a| a.iter_mut().find(|v| v["id"] == profile))
         .and_then(|p| p["rules"].as_array_mut())
         .ok_or("rules")?;
+    let adjusted = crate::edit::apply(t, &old, rules)?;
+    if base && accent && ink {
+        return Ok(adjusted);
+    }
     for rule in rules {
         let Some(states) = rule.get_mut("states").and_then(Value::as_object_mut) else {
             continue;
@@ -375,6 +414,46 @@ fn recolor(t: &Theme, doc: &mut Value, profile: &str) -> Result<bool> {
     Ok(true)
 }
 
+fn declare(manifest: &mut Value, doc: &Value, t: &Theme) -> Result<()> {
+    let req = manifest.get_mut("requirements").ok_or("manifest")?;
+    let mut add = |key: &str| -> Result<()> {
+        if ["required", "optional"].iter().any(|k| {
+            req[k]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == key))
+        }) {
+            return Ok(());
+        }
+        let optional = req["optional"]
+            .as_array_mut()
+            .filter(|a| a.len() < 256)
+            .ok_or("manifest")?;
+        optional.push(json!(key));
+        Ok(())
+    };
+    for p in doc["profiles"].as_array().ok_or("profile")? {
+        for rule in p["rules"].as_array().ok_or("rules")? {
+            if let Some(target) = rule["target"]
+                .as_str()
+                .filter(|s| crate::edit::TARGETS.contains(s) || *s == "sidebar.thread-row")
+            {
+                add(&format!("target:{target}"))?
+            }
+        }
+    }
+    for (i, p) in t.profiles.iter().enumerate() {
+        let effect = if i == t.selected {
+            Some(t.layers.effect)
+        } else {
+            p.draft.as_ref().map(|d| d.layers.effect)
+        };
+        if let Some(key) = effect.and_then(|e| e.capability()) {
+            add(key)?
+        }
+    }
+    Ok(())
+}
+
 pub fn preserve(t: &Theme, source: &Source, file: File) -> Result<()> {
     if let Content::Clip(ext) = source.kind {
         return portable(t, None, Some((source, ext)), file)?
@@ -388,12 +467,19 @@ pub fn preserve(t: &Theme, source: &Source, file: File) -> Result<()> {
         ..
     } = source.reopen()?;
     let mut doc = serde_json::from_slice(&description).map_err(|_| "theme")?;
-    let edited = recolor(
-        t,
-        &mut doc,
-        manifest["defaultProfile"].as_str().ok_or("profile")?,
-    )?;
+    let selected = &t.profiles.get(t.selected).ok_or("profile")?.id;
+    let mut edited = recolor(t, &mut doc, selected)?;
+    for p in &t.profiles {
+        if p.id != *selected
+            && let Some(draft) = &p.draft
+        {
+            let mut other = Theme::from_rules(&doc, &p.id)?.0;
+            draft.restore(&mut other);
+            edited |= recolor(&other, &mut doc, &p.id)?;
+        }
+    }
     if edited {
+        declare(&mut manifest, &doc, t)?;
         description = serde_json::to_vec(&doc).map_err(|_| "encode")?;
         if description.len() as u64 > JSON {
             return Err("size");
@@ -405,7 +491,11 @@ pub fn preserve(t: &Theme, source: &Source, file: File) -> Result<()> {
             .ok_or("files")?;
         theme["sha256"] = json!(digest);
         theme["bytes"] = json!(description.len());
-        let id = hash(&serde_json::to_vec(&manifest["files"]).map_err(|_| "encode")?);
+    }
+    let selected = &t.profiles.get(t.preferred).ok_or("profile")?.id;
+    if edited || manifest["defaultProfile"] != *selected {
+        manifest["defaultProfile"] = json!(selected);
+        let id = hash(&serde_json::to_vec(&(&manifest["files"], selected)).map_err(|_| "encode")?);
         manifest["id"] = json!(format!("org.coskin.studio.t{}", &id[..16]));
         manifest["name"] = json!(format!("CoSkin {}", &id[..6]));
     }
@@ -447,27 +537,40 @@ fn portable<W: Write + Seek>(
     let image = clip
         .map(|(_, ext)| format!("assets/wall.{ext}"))
         .or_else(|| png.map(|_| "assets/wall.png".into()));
+    let [app, main, side, composer] = [0, 1, 2, 3].map(|i| t.layers.alpha(i));
     let mut bg = json!({"color":t.canvas,"opacity":1});
+    let mut media = json!({"fit":"cover","position":{"x":t.anchor[0],"y":t.anchor[1]}});
     if let Some(name) = &image {
-        bg = json!({"image":name,"opacity":0.32,"fit":"cover","position":{"x":t.anchor[0],"y":t.anchor[1]}});
+        media["image"] = json!(name);
+        media["opacity"] = json!(t.layers.alpha(t.layers.media));
+        if clip.is_some() && t.layers.speed != 1. {
+            media["videoPlaybackRate"] = json!(t.layers.speed)
+        }
+        if t.layers.media == 0 {
+            bg = media.take()
+        } else {
+            bg["opacity"] = json!(app)
+        }
     }
     let base = |target: &str, id: &str, style: Value| json!({"target":target,"id":id,"states":{"base":{"style":style}}});
     let surface = |opacity: f64| json!({"background":{"color":t.canvas,"opacity":opacity},"text":{"color":t.ink}});
-    let rules = [
+    let mut rules = [
         base("app.background", "app", json!({"background":bg})),
-        base(
-            "main.surface",
-            "main",
-            surface(if image.is_some() { 0.21 } else { 1.0 }),
-        ),
-        base("sidebar.surface", "side", surface(0.72)),
+        base("main.surface", "main", surface(main)),
+        base("sidebar.surface", "side", surface(side)),
         base("navigation.bar", "rail", surface(0.78)),
-        base("composer.surface", "input", surface(0.87)),
+        base("composer.surface", "input", surface(composer)),
         json!({"id":"row","target":"sidebar.thread-row","states":{
             "base":{"style":{"text":{"color":t.ink}}},
             "selected":{"style":{"text":{"color":t.accent},"background":{"color":t.accent,"opacity":0.11}}}
         }}),
     ];
+    if image.is_some() && t.layers.media == 1 {
+        rules[1]["states"]["base"]["style"]["background"] = media
+    }
+    if let Some(motion) = t.layers.effect.motion() {
+        rules[5]["states"]["base"]["motion"] = motion
+    }
     let required: Vec<_> = rules
         .iter()
         .filter_map(|r| r["target"].as_str())
@@ -496,7 +599,7 @@ fn portable<W: Write + Seek>(
         "format":"coskin.theme","formatVersion":1,"entry":"theme.json","defaultProfile":"default",
         "id":format!("org.coskin.studio.t{}",&digest[..16]),"name":format!("CoSkin {}",&digest[..6]),
         "version":"1.0.0","engine":{"minVersion":"0.1.0"},"author":{"name":"CoSkin"},
-        "requirements":{"required":required,"optional":[]},"files":files
+        "requirements":{"required":required,"optional":t.layers.effect.capability().as_slice()},"files":files
     })).map_err(|_|"encode")?;
     records.push(("manifest.json", &manifest));
     for (name, data) in records {
@@ -511,6 +614,135 @@ mod tests {
     use super::*;
     use crate::export;
     const ART: &[u8] = include_bytes!("../../assets/coskin-preview.png");
+    fn profiles_fixture(path: &Path) {
+        let rule = json!({"target":"main.surface","id":"main","states":{
+            "base":{"style":{"background":{"color":"#121212","opacity":0.5},"text":{"color":"#ffffff"}}},
+            "hover":{"style":{"background":{"opacity":0.88}}}
+        }});
+        let data = serde_json::to_vec(&json!({"profiles":[
+            {"id":"blue","name":"아침","rules":[rule]},
+            {"id":"red","name":"저녁","rules":[rule]},
+            {"id":"none","name":"Empty","rules":[]}
+        ]}))
+        .unwrap();
+        let m = json!({"format":"coskin.theme","formatVersion":1,"entry":"theme.json","defaultProfile":"blue",
+            "requirements":{"required":["target:main.surface"],"optional":["effect:fade@1"]},
+            "files":[{"path":"theme.json","sha256":hash(&data),"bytes":data.len()}]});
+        let mut zip = ZipWriter::new(File::create(path).unwrap());
+        for (name, bytes) in [
+            ("theme.json", data),
+            ("manifest.json", serde_json::to_vec(&m).unwrap()),
+        ] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(&bytes).unwrap()
+        }
+        zip.finish().unwrap();
+    }
+    #[test]
+    fn drafts_are_isolated_and_only_explicit_choices_change_the_default() {
+        use crate::edit::{Effect, Slider};
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("multiple.coskin");
+        profiles_fixture(&path);
+        let mut t = Theme::from_file(&path).unwrap();
+        t.source.as_mut().unwrap().keep = true;
+        let first = select(&t, 1).unwrap();
+        let save = |theme: &Theme| {
+            let file = d.path().join("copy.coskin");
+            preserve(
+                theme,
+                theme.source.as_ref().unwrap(),
+                File::create(&file).unwrap(),
+            )
+            .unwrap();
+            Input::open(&file).unwrap()
+        };
+        let unedited = save(&first);
+        assert_eq!(
+            unedited.description,
+            Input::open(&path).unwrap().description
+        );
+        assert_eq!(unedited.manifest["defaultProfile"], "blue");
+        t.canvas = "#111111".into();
+        t.layers.effect = Effect::Fade;
+        let s = Slider::Opacity(3);
+        assert!(s.inherited(&t));
+        s.set(&mut t, 87);
+        let mut other = select(&t, 1).unwrap();
+        assert_eq!(other.canvas, "#121212");
+        assert!(s.inherited(&other));
+        assert!(other.source.as_ref().unwrap().keep);
+        other.preferred = 1;
+        other.layers.effect = Effect::Slide;
+        other.layers.opacity[1] = Some(0.26);
+        let back = select(&other, 0).unwrap();
+        assert_eq!(back.preferred, 1);
+        assert_eq!(back.layers, t.layers);
+        assert_eq!(back.canvas, t.canvas);
+        let changed = save(&back);
+        assert_eq!(changed.manifest["defaultProfile"], "red");
+        let caps = changed.manifest["requirements"]["optional"]
+            .as_array()
+            .unwrap();
+        for cap in [
+            "target:composer.surface",
+            "effect:fade@1",
+            "effect:move.slide@1",
+            "target:sidebar.thread-row",
+        ] {
+            assert_eq!(caps.iter().filter(|v| *v == cap).count(), 1)
+        }
+        let doc: Value = serde_json::from_slice(&changed.description).unwrap();
+        let r = &doc["profiles"][0]["rules"];
+        assert_eq!(
+            r[0]["states"]["hover"]["style"]["background"]["opacity"],
+            0.88
+        );
+        assert_eq!(
+            r[1]["states"]["base"]["style"]["background"]["opacity"],
+            0.87
+        );
+        assert_eq!(doc["profiles"][2]["rules"], json!([]));
+        let reopened = load(&d.path().join("copy.coskin")).unwrap();
+        assert_eq!(reopened.selected, 1);
+        assert_eq!(reopened.layers.opacity[1], Some(0.26));
+        assert_eq!(reopened.canvas, "#121212");
+        assert!(select(&t, 3).is_err());
+        std::fs::write(&path, crate::package::save(&t, None).unwrap()).unwrap();
+        assert!(matches!(select(&t, 1), Err("changed")));
+    }
+    #[test]
+    fn main_media_uses_position_without_applying_video_speed_to_images() {
+        use crate::edit::Slider;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut t = Theme::palette("#123456", None, None);
+        t.layers.media = 1;
+        t.anchor = [0.25, 0.75];
+        Slider::Speed.set(&mut t, 40);
+        assert_eq!(t.layers.speed, 4.);
+        Slider::Speed.set(&mut t, -2);
+        assert_eq!(t.layers.speed, 0.1);
+        let p = tmp.path().join("main.coskin");
+        std::fs::write(&p, save(&t, Some(ART)).unwrap()).unwrap();
+        let opened = load(&p).unwrap();
+        assert!(opened.photo.is_some());
+        assert_eq!(opened.layers.media, 1);
+        assert_eq!(opened.anchor, t.anchor);
+        assert_eq!(opened.layers.speed, 1.);
+    }
+    #[test]
+    fn ambiguous_or_oversized_profiles_are_rejected() {
+        use crate::edit::profiles;
+        let p = json!({"id":"duplicate"});
+        for list in [
+            vec![],
+            vec![p.clone(); 2],
+            vec![p; 33],
+            vec![json!({"id":"a/b"})],
+        ] {
+            assert!(profiles(&json!({"profiles":list})).is_err())
+        }
+    }
     #[test]
     fn explicit_video_opt_in_and_replacement_are_isolated() {
         let d = tempfile::tempdir().unwrap();
@@ -527,9 +759,11 @@ mod tests {
         let path = dir.join("Codex/CoSkin.coskin");
         assert_eq!(Input::open(&path).unwrap().archive.len(), 2);
         t.source.as_mut().unwrap().keep = true;
+        t.layers.speed = 1.8;
         let dir = d.path().join("with");
         export::bundle(&t, &dir, 63).unwrap();
         let archive = load(&dir.join("Codex/CoSkin.coskin")).unwrap();
+        assert_eq!(archive.layers.speed, 1.8);
         let mut preview = Vec::new();
         let archived = archive.source.as_ref().unwrap();
         assert_eq!(archived.preview(&mut preview), Ok("mp4"));
