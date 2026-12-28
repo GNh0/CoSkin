@@ -253,6 +253,8 @@ impl Studio {
     }
     fn load(&mut self, path: Option<PathBuf>, initial: bool) {
         self.phase = Phase::Loading;
+        self.folder = None;
+        self.error = false;
         self.notice = "테마 불러오는 중".into();
         let done = self.proxy.clone();
         let next = Theme::palette(
@@ -313,12 +315,21 @@ impl Studio {
         {
             source.keep = false;
         }
+        let keep = self.active.source.as_ref().is_some_and(|s| s.keep);
         self.notice = if self.mask == 0 {
             "내보낼 앱을 선택하세요."
-        } else if self.mask & 1 != 0 && self.active.source.as_ref().is_some_and(|s| s.keep) {
-            "Codex 파일에는 다른 프로필과 원본 미디어도 포함됩니다."
+        } else if self.active.origin == "missing" {
+            match (keep, self.mask) {
+                (true, 1) => "Codex용 .coskin에 원본 영상을 저장합니다.",
+                (true, _) => "Codex에만 영상이 저장됩니다. 다른 앱에는 색상만 저장됩니다.",
+                (false, _) => "영상은 제외하고 색상만 저장합니다.",
+            }
+        } else if keep {
+            "Codex 파일에는 모든 프로필과 원본 미디어도 포함됩니다."
+        } else if self.active.origin == "poster" {
+            "영상 대신 미리보기 이미지를 사용합니다."
         } else {
-            "저장한 테마를 각 앱에서 불러오세요."
+            "저장한 파일을 각 앱에서 불러오세요."
         }
         .into()
     }
@@ -350,9 +361,10 @@ impl Studio {
         next.anchor = old.anchor;
         next.origin = old.origin;
         next.source = old.source.take();
+        next.filename = std::mem::take(&mut old.filename);
         *old = next;
         self.reset();
-        if changed {
+        if changed && self.active.origin != "missing" && self.mask != 0 {
             self.notice = "강조색이 바탕에 묻혀 더 잘 보이는 색으로 조정했습니다.".into()
         }
     }
@@ -368,6 +380,7 @@ impl Studio {
                 let theme = Arc::make_mut(&mut self.active);
                 theme.photo = None;
                 theme.source = None;
+                theme.filename.clear();
                 theme.origin = "palette";
                 self.picture = None;
                 self.reset()
@@ -408,6 +421,7 @@ impl Studio {
                     return;
                 };
                 self.phase = Phase::Saving;
+                self.error = false;
                 self.notice = "테마 저장 중".into();
                 let active = self.active.clone();
                 let mask = self.mask;
@@ -439,17 +453,14 @@ impl Studio {
         self.reset();
         match result {
             Ok(dir) => {
-                self.notice = format!(
-                    "‘{}’ 폴더에 저장했습니다.",
-                    dir.file_name().unwrap_or_default().to_string_lossy()
-                );
+                self.notice = "저장 완료".into();
                 self.folder = Some(dir)
             }
             Err(reason) => {
                 self.error = true;
                 self.notice = match reason {
                     "unmapped" => {
-                        "원본 규칙과 색이 다릅니다. 원본 유지 옵션을 끄고 다시 저장하세요."
+                        "원본에 새 색을 적용할 수 없습니다. 원본 포함을 끄고 다시 저장하세요."
                     }
                     "changed" => "원본이 변경됐습니다. 파일을 다시 열어 주세요.",
                     "open" | "storage" => {

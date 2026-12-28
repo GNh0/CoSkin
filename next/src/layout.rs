@@ -6,7 +6,7 @@ use crate::{
     target,
 };
 use tao::platform::windows::WindowExtWindows;
-use windows_sys::Win32::Graphics::Gdi::{DT_CENTER, DT_LEFT, DT_RIGHT};
+use windows_sys::Win32::Graphics::Gdi::{DT_CENTER, DT_LEFT, DT_PATH_ELLIPSIS, DT_RIGHT};
 
 const PAPER: u32 = 0xf3f5f9;
 const INK: u32 = 0x202432;
@@ -62,7 +62,43 @@ fn button(c: &mut Canvas, s: &mut Studio, key: Action, area: Box2, text: &str) {
         c.text(area, text, INDIGO, 13, true, DT_CENTER)
     }
 }
+// Do not display an invented still or a play button for video without a poster.
+fn movie(c: &mut Canvas, area: Box2, s: &Studio) {
+    let [x, y, w, h] = area;
+    let bg = rgb(&s.active.canvas);
+    let ink = rgb(&s.active.ink);
+    let accent = rgb(&s.active.accent);
+    c.fill(area, 15., bg, 255);
+    let (cx, cy) = (x + w * 0.5, y + h * 0.5);
+    // A strip of film, with a continuous frame across the centre.
+    let left = cx - 35.;
+    let top = cy - 53.;
+    c.fill([left, top, 70., 43.], 6., accent, 255);
+    for i in 0..8 {
+        for offset in [3., 36.] {
+            c.fill(
+                [left + 5. + 8. * i as f32, top + offset, 4., 4.],
+                1.,
+                bg,
+                255,
+            );
+        }
+    }
+    for (a, width) in [(0., 12.), (15., 40.), (58., 12.)] {
+        c.fill([left + a, top + 10., width, 23.], 1.5, bg, 255);
+    }
+    c.text([x, cy - 1., w, 29.], "영상 배경", ink, 17, true, DT_CENTER);
+    let notice = if s.active.source.is_none() {
+        "원본을 포함하려면 .coskin 파일을 여세요."
+    } else {
+        "편집기에서는 영상을 재생할 수 없습니다."
+    };
+    c.text([x, cy + 28., w, 24.], notice, ink, 13, false, DT_CENTER);
+}
 fn preview(c: &mut Canvas, s: &Studio, area: Box2) {
+    if s.active.origin == "missing" {
+        return movie(c, area, s);
+    }
     let [x, y, w, h] = area;
     let bg = rgb(&s.active.canvas);
     let ink = rgb(&s.active.ink);
@@ -168,7 +204,7 @@ pub fn draw(s: &mut Studio) {
     c.fill([split, 0., 1., bottom], 0., LINE, 255);
     c.text(
         [pad, pad, left - 96., 34.],
-        "테마 미리보기",
+        "테마 편집",
         INK,
         20,
         true,
@@ -183,13 +219,14 @@ pub fn draw(s: &mut Studio) {
     );
     let top = pad + 54.;
     let color_y = bottom - pad - 42.;
-    let media_y = color_y - 79.;
+    let package = s.active.source.is_some();
+    let media_y = color_y - 79. - if package { 64. } else { 0. };
     preview(&mut c, s, [pad, top, left, media_y - top - 15.]);
     let keep = s.active.source.as_ref().is_some_and(|s| s.keep);
     let source = match s.active.origin {
-        "image" => "배경 이미지",
+        _ if !s.active.filename.is_empty() => &s.active.filename,
+        "image" => "현재 테마의 배경",
         "poster" => "영상 미리보기",
-        "missing" if keep => "영상 원본 유지",
         "missing" => "영상 미리보기 없음",
         _ => "색상만 사용",
     };
@@ -201,7 +238,7 @@ pub fn draw(s: &mut Studio) {
         false,
         DT_LEFT,
     );
-    if s.picture.is_some() {
+    if package || s.picture.is_some() || s.active.origin == "missing" {
         button(
             &mut c,
             s,
@@ -225,6 +262,41 @@ pub fn draw(s: &mut Studio) {
         true,
         DT_CENTER,
     );
+    if package {
+        let y = media_y + 43.;
+        let rect = [pad, y, left, 56.];
+        let enabled = s.mask & 1 != 0;
+        c.fill(rect, 9., if keep { 0xdde4f8 } else { WHITE }, 255);
+        if enabled {
+            control(&mut c, s, Action::Keep, rect);
+            checkbox(&mut c, pad + 12., y + 28., keep);
+        } else {
+            c.fill([pad + 12., y + 19., 18., 18.], 5., LINE, 255);
+        }
+        c.text(
+            [pad + 41., y + 6., left - 49., 21.],
+            "Codex용 파일에 원본 포함",
+            if enabled { INK } else { MUTED },
+            13,
+            true,
+            DT_LEFT,
+        );
+        let detail = if !enabled {
+            "Codex를 선택하면 사용할 수 있습니다."
+        } else if keep {
+            "모든 프로필과 미디어가 함께 저장됩니다."
+        } else {
+            "선택하면 모든 프로필과 미디어를 포함합니다."
+        };
+        c.text(
+            [pad + 41., y + 28., left - 49., 20.],
+            detail,
+            MUTED,
+            12,
+            false,
+            DT_LEFT,
+        );
+    }
     let col = (left - 14.) / 2.;
     let active = s.active.clone();
     colors(
@@ -283,10 +355,11 @@ pub fn draw(s: &mut Studio) {
             DT_LEFT,
         );
         let desc = match i {
-            0 if keep => "앱 색상과 원본 테마",
-            0 => "앱 색상과 정적 테마",
-            1 if photo => "Code 탭 벡터 배경",
-            1 => "Code 탭 그라데이션",
+            0 if keep && s.active.origin == "missing" => "원본 영상과 테마 설정",
+            0 if keep => "원본 프로필과 미디어",
+            0 if photo => "앱 색상과 배경 이미지",
+            1 if photo => "Code 탭에 그림 배경",
+            1 => "Code 탭에 색상 배경",
             3 if photo => "앱 색상과 대화 배경",
             5 if photo => "앱 색상과 홈·대화 배경",
             _ => "앱 색상",
@@ -313,43 +386,33 @@ pub fn draw(s: &mut Studio) {
     }
     c.fill([rx, top + row * 6., right, 1.], 0., LINE, 255);
     let y = bottom - pad - 28.;
-    if s.active.source.is_some() && s.mask & 1 != 0 {
-        control(&mut c, s, Action::Keep, [rx, y, right, 28.]);
-        checkbox(&mut c, rx + 5., y + 14., keep);
-        c.text(
-            [rx + 37., y, right - 37., 28.],
-            "원본 프로필과 미디어 유지",
-            INK,
-            13,
-            false,
-            DT_LEFT,
-        );
-    } else {
-        c.text(
-            [rx, y, right, 28.],
-            "앱별로 별도의 폴더에 저장됩니다.",
-            MUTED,
-            12,
-            false,
-            DT_LEFT,
-        );
-    }
-    c.fill([0., bottom, w, 1.], 0., LINE, 255);
-    let has_dir = s.folder.is_some() && !s.busy();
     c.text(
-        [
-            pad,
-            bottom,
-            w - 2. * pad - if has_dir { 314. } else { 186. },
-            foot,
-        ],
-        &s.notice,
-        if s.error { 0x9a3443 } else { MUTED },
-        13,
+        [rx, y, right, 28.],
+        "앱을 실행하지 않아도 저장할 수 있습니다.",
+        MUTED,
+        12,
         false,
         DT_LEFT,
     );
-    if has_dir {
+    c.fill([0., bottom, w, 1.], 0., LINE, 255);
+    if let Some(dir) = s.folder.as_ref().filter(|_| !s.busy()) {
+        let width = w - 2. * pad - 314.;
+        c.text(
+            [pad, bottom + foot / 2. - 23., width, 22.],
+            &s.notice,
+            INK,
+            13,
+            true,
+            DT_LEFT,
+        );
+        c.text(
+            [pad, bottom + foot / 2., width, 22.],
+            &dir.to_string_lossy(),
+            MUTED,
+            12,
+            false,
+            DT_LEFT | DT_PATH_ELLIPSIS,
+        );
         button(
             &mut c,
             s,
@@ -357,6 +420,23 @@ pub fn draw(s: &mut Studio) {
             [w - pad - 290., bottom + foot / 2. - 18., 108., 36.],
             "저장 폴더 열기",
         )
+    } else {
+        let excluded = s.mask != 0 && s.active.origin == "missing" && !keep && !s.busy();
+        let color = if s.error {
+            0x9a3443
+        } else if excluded {
+            0x874814
+        } else {
+            MUTED
+        };
+        c.text(
+            [pad, bottom, w - 2. * pad - 186., foot],
+            &s.notice,
+            color,
+            13,
+            excluded,
+            DT_LEFT,
+        );
     }
     let label = if s.busy() {
         "처리 중".into()

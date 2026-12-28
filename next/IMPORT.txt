@@ -1,4 +1,4 @@
-CoSkin Next 0.2.0-alpha.2  ·  Windows x64
+CoSkin Next 0.2.0-alpha.3  ·  Windows x64
 
 테마 불러오기
 
@@ -7,8 +7,8 @@ CoSkin Next 0.2.0-alpha.2  ·  Windows x64
 같은 이름의 테마가 있다면 먼저 원본을 보관하세요.
 
 Codex
-CoSkin 0.1.26에서 Codex/CoSkin.coskin을 가져오세요. 기본값은 정적 테마입니다.
-원본 유지 옵션을 켜면 이 파일에만 다른 프로필과 영상, 아이콘, 효과 규칙도 들어갑니다.
+CoSkin 0.1.27에서 Codex/CoSkin.coskin을 가져오세요. 기본값은 정적 테마입니다.
+‘Codex용 파일에 원본 포함’을 켜면 이 파일에만 다른 프로필과 영상, 아이콘, 효과 규칙도 들어갑니다.
 Codex/theme.txt는 Codex 자체 색상 가져오기용입니다. 전체 문구를 복사해 모양 설정에서 사용하세요.
 자체 가져오기에는 배경 이미지가 포함되지 않습니다. 이 방식의 실제 화면은 아직 확인하지 못했습니다.
 

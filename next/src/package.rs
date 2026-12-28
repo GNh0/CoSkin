@@ -403,6 +403,27 @@ mod tests {
     use crate::export;
     const ART: &[u8] = include_bytes!("../../assets/coskin-preview.png");
     #[test]
+    fn selection_shows_only_the_filename_and_replacing_an_image_drops_the_package() {
+        let d = tempfile::tempdir().unwrap();
+        let archive = d.path().join("바다.coskin");
+        let picture = d.path().join("Sun & Sea.png");
+        let t = Theme::palette("#141b29", None, None);
+        std::fs::write(&archive, save(&t, Some(ART)).unwrap()).unwrap();
+        std::fs::write(&picture, ART).unwrap();
+        let mut t = Theme::from_file(&archive).unwrap();
+        assert_eq!(t.filename, "바다.coskin");
+        t.source.as_mut().unwrap().keep = true;
+        let t = t.with_photo(&picture).unwrap();
+        assert_eq!(t.filename, "Sun & Sea.png");
+        assert!(t.source.is_none());
+        let exported = save(&t, Some(ART)).unwrap();
+        assert!(
+            !exported
+                .windows(t.filename.len())
+                .any(|w| w == t.filename.as_bytes())
+        );
+    }
+    #[test]
     fn invalid_directory_counts_and_duplicate_names_are_rejected() {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("input.coskin");

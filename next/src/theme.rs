@@ -19,6 +19,7 @@ pub struct Theme {
     pub source: Option<crate::package::Source>,
     pub photo: Option<DynamicImage>,
     pub origin: &'static str,
+    pub filename: String,
     pub anchor: [f32; 2],
 }
 
@@ -150,6 +151,7 @@ impl Theme {
             source: None,
             photo: None,
             origin: "palette",
+            filename: String::new(),
             anchor: [0.5; 2],
         }
     }
@@ -161,15 +163,23 @@ impl Theme {
         }
     }
     pub fn with_photo(mut self, path: &Path) -> Result<Self> {
+        let name = path
+            .file_name()
+            .ok_or("path")?
+            .to_string_lossy()
+            .into_owned();
         if path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("coskin"))
         {
-            return crate::package::load(path);
+            let mut theme = crate::package::load(path)?;
+            theme.filename = name;
+            return Ok(theme);
         }
         let path = std::path::absolute(path).map_err(|_| "path")?;
         self.photo = Some(picture(read(&path, 32 << 20)?)?);
         self.origin = "image";
+        self.filename = name;
         self.source = None;
         self.anchor = [0.5; 2];
         Ok(self)
