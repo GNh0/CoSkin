@@ -24,13 +24,11 @@ function isVisibleContent(element) {
 
 /**
  * @param {ParentNode} root
+ * @param {Element[]} [rows]
  * @returns {Element[]}
  */
-export function featurePageContentRoots(root) {
-  const workspaces = [...root.querySelectorAll(featureWorkspaceSelector)].slice(
-    0,
-    32,
-  );
+export function featurePageContentRoots(root, rows = [...root.querySelectorAll(featureWorkspaceSelector)]) {
+  const workspaces = rows.slice(0, 32);
   const rootElement = /** @type {Element} */ (root);
   if (rootElement.matches?.(featureWorkspaceSelector)) workspaces.unshift(rootElement);
   /** @type {Set<Element>} */
@@ -61,10 +59,16 @@ function containedBackdrop(element, bounds) {
 
 /**
  * @param {ParentNode} root
+ * @param {Element[]} [rows]
+ * @param {Element[]} [content]
  * @returns {Element[]}
  */
-export function featurePagePaintSources(root) {
-  const result = new Set(featurePageContentRoots(root));
+export function featurePagePaintSources(
+  root,
+  rows = [...root.querySelectorAll(featureWorkspaceSelector)],
+  content = featurePageContentRoots(root, rows),
+) {
+  const result = new Set(content);
   for (const element of root.querySelectorAll(layoutSelector)) {
     if (
       element.isConnected &&
@@ -91,7 +95,7 @@ export function featurePagePaintSources(root) {
   }
   // The shell's noninteractive background is aria-hidden; it is paint, not
   // a cached page. Do not use it as a main theme target.
-  for (const workspace of root.querySelectorAll(featureWorkspaceSelector)) {
+  for (const workspace of rows) {
     if (!workspace.isConnected || !workspace.closest(featureFrameSelector))
       continue;
     for (const element of workspace.children) {

@@ -1,5 +1,5 @@
 // @ts-check
-import { featurePagePaintSources } from "./page-surfaces.js";
+import { featurePageContentRoots, featurePagePaintSources, featureWorkspaceSelector } from "./page-surfaces.js";
 import { defaultPaint, ownedSelector, paintOf, protectedFooterSelector } from "./profile-selectors.js";
 import { defaultCompatibility } from "./app-compatibility.js";
 import {
@@ -253,10 +253,12 @@ export function discoverPaintSources(
     });
   }
   if (!composer) {
+    const rows = pass.query(root, featureWorkspaceSelector);
+    context.pageRoots = featurePageContentRoots(root, rows);
     const seen = new Set(sources.map(({ element }) => element));
     for (const element of [
       ...structuralShellPaintSources(root, context),
-      ...featurePagePaintSources(root),
+      ...featurePagePaintSources(root, rows, context.pageRoots),
     ])
       if (!seen.has(element)) {
         seen.add(element);

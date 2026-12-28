@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { fixture } from "./paint-fixture.mjs";
 import { AppCompatibility } from "../src/renderer/app-compatibility.js";
+import { featureWorkspaceSelector } from "../src/renderer/page-surfaces.js";
 
 const full = (api, tag = "div", attributes = {}, computed = {}) =>
   new api.Element(tag, attributes, computed, { ...api.main.rect });
@@ -384,6 +385,34 @@ test("a new footer fade without old utility classes is cleared and restores its 
   decoration.dispose();
   assert.equal(mask.style.getPropertyValue("background-image"), "");
 });
+function workspaceScans(api) {
+  const query = api.root.querySelectorAll.bind(api.root);
+  let scans = 0;
+  api.root.querySelectorAll = (selector) => {
+    if (selector === featureWorkspaceSelector) scans++;
+    return query(selector);
+  };
+  return () => scans;
+}
+test("a full paint pass queries workspace rows once and never retains hidden or detached wrappers", () => {
+  const api = fixture(), scans = workspaceScans(api);
+  const wrapper = full(api);
+  api.main.append(wrapper);
+  const found = () => api.sources().some((s) => s.element === wrapper);
+  assert.ok(found());
+  assert.equal(scans(), 1);
+  wrapper.setAttribute("aria-hidden", "true");
+  assert.ok(!found());
+  wrapper.removeAttribute("aria-hidden");
+  assert.ok(found());
+  wrapper.computed.visibility = "hidden";
+  assert.ok(!found());
+  wrapper.computed.visibility = "visible";
+  assert.ok(found());
+  wrapper.remove();
+  assert.ok(!found());
+  assert.equal(scans(), 6);
+});
 test("one-pass discovery reuses geometry, then resize and a new pass invalidate it", () => {
   const api = fixture(),
     snapshot = new api.PaintSnapshot();
@@ -399,6 +428,40 @@ test("one-pass discovery reuses geometry, then resize and a new pass invalidate 
   assert.ok(api.sources().some((s) => s.element === wrapper));
   wrapper.rect.width = 20;
   assert.ok(!api.sources().some((s) => s.element === wrapper));
+});
+test("main and app share workspace queries for one pass and follow the newly active page next pass", () => {
+  const api = fixture();
+  const frame = full(api, "div", {
+    "data-app-shell-frame": "true",
+    "data-app-shell-page-surface": "true",
+  });
+  api.root.append(frame);
+  const row = () => {
+    const workspace = full(api, "div", { "data-app-shell-workspace-row": "true" });
+    frame.append(workspace);
+    workspace.append(full(api));
+    return workspace;
+  };
+  const a = row(), b = row();
+  b.setAttribute("hidden", "");
+  const scans = workspaceScans(api);
+  const check = (active, inactive) => {
+    const snapshot = new api.PaintSnapshot();
+    for (const target of ["main.surface", "app.background"]) {
+      const found = api.sources(target, new Map(), undefined, snapshot).map((s) => s.element);
+      assert.ok(found.includes(active.children[0]));
+      assert.ok(!found.includes(inactive.children[0]));
+    }
+  };
+  check(a, b);
+  assert.equal(scans(), 1);
+  a.setAttribute("hidden", "");
+  b.removeAttribute("hidden");
+  check(b, a);
+  assert.equal(scans(), 2);
+  b.remove();
+  check(row(), a);
+  assert.equal(scans(), 3);
 });
 test("discovery pass ownership is idempotent and does not survive shutdown or out-of-order completion", () => {
   const api = fixture(),

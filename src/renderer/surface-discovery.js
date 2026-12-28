@@ -29,6 +29,8 @@ const genericBoundary = protectedContent + ',button,[role="listitem"]';
  * @property {CompatibilityProfile} profile
  * @property {PaintSnapshot} snapshot
  * @property {string} boundary
+ * @property {Map<Element, boolean>} active
+ * @property {Element[]} [pageRoots]
  */
 /** @type {WeakMap<ProfilePaint, { shell: string, boundary: string }>} */
 const composed = new WeakMap();
@@ -123,9 +125,9 @@ export class PaintSnapshot {
     const style = view
       ? view.getComputedStyle(el, pseudo || null)
       : getComputedStyle(el, pseudo || null);
-    const value = Object.fromEntries(
-      styleProperties.map((key) => [key, style[key]]),
-    );
+    /** @type {SnapshotStyle} */
+    const value = {};
+    for (const key of styleProperties) value[key] = style[key];
     values.set(pseudo, value);
     return value;
   }
@@ -227,6 +229,7 @@ export function discoveryContext(
     profile,
     snapshot,
     boundary: boundaryOf(paintOf(profile)) + extra,
+    active: new Map(),
   };
 }
 /**
@@ -234,12 +237,19 @@ export function discoveryContext(
  * @param {DiscoveryContext} ctx
  */
 function visible(el, ctx, allowHidden = false) {
-  if (
-    !el.isConnected ||
-    el.closest(ctx.boundary) ||
-    (!allowHidden && el.closest(inactiveSelector))
-  )
-    return false;
+  // The decorative backing may be aria-hidden. It must never make a hidden
+  // child eligible for the normal walk. Each discovery owns its own cache.
+  if (allowHidden) return !el.closest(ctx.boundary) && displayed(el, ctx);
+  let result = ctx.active.get(el);
+  if (result === undefined) {
+    result = !el.closest(ctx.boundary) && !el.closest(inactiveSelector) && displayed(el, ctx);
+    ctx.active.set(el, result);
+  }
+  return result;
+}
+/** @param {Element} el @param {DiscoveryContext} ctx */
+function displayed(el, ctx) {
+  if (!el.isConnected) return false;
   const r = ctx.snapshot.rect(el);
   if (r.width <= 0 || r.height <= 0) return false;
   const s = ctx.snapshot.style(el);
@@ -278,7 +288,7 @@ export class ShellSurfaceStrategy {
       (profile.anchors.length ? "," + profile.anchors.join(",") : "");
     const anchors = new Set([
       ...snapshot.query(root, selector),
-      ...featurePageContentRoots(root),
+      ...(ctx.pageRoots ?? featurePageContentRoots(root)),
     ]);
     const rootElement = /** @type {Element} */ (root);
     if (rootElement.matches?.(selector)) anchors.add(rootElement);
