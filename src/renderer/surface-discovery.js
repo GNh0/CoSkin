@@ -388,11 +388,16 @@ export class PseudoBackdropStrategy {
    * @returns {string[]}
    */
   discover(element, ctx) {
-    if (!ctx.profile.pseudo.enabled || !visible(element, ctx)) return [];
+    if (!ctx.profile.pseudo.enabled) return [];
+    // Codex's pane backing is hidden from accessibility, not from paint.
+    // Only its empty, non-interactive underlay is disposable. The ::after
+    // above the chat carries native chrome and must remain untouched.
+    const backing = element.matches(paintOf(ctx.profile).surfaceBacking);
+    if (!visible(element, ctx, backing) || (backing && element.children.length)) return [];
     const bounds = ctx.snapshot.rect(element);
     if (bounds.width < 180 || bounds.height < 180) return [];
     const parts = [];
-    for (const part of ["before", "after"]) {
+    for (const part of backing ? ["before"] : ["before", "after"]) {
       const s = ctx.snapshot.style(element, "::" + part);
       if (
         !s.content ||
@@ -405,7 +410,7 @@ export class PseudoBackdropStrategy {
         !["absolute", "fixed"].includes(s.position)
       )
         continue;
-      if (s.pointerEvents !== "none" && !(Number(s.zIndex) < 0)) continue;
+      if (s.pointerEvents !== "none" && (backing || !(Number(s.zIndex) < 0))) continue;
       /** @type {(value: string, extent: number, start: string, end: string) => number} */
       const size = (value, extent, start, end) => {
         if (value !== "auto") return parseFloat(value);

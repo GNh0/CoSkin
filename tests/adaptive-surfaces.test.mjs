@@ -124,6 +124,36 @@ test("renamed, overlapping native pane wrappers are discovered while hidden over
   assert.ok(!elements.includes(overlay));
   assert.ok(!elements.includes(message));
 });
+test("26.1218 paints an opaque ::before on the decorative aria-hidden backing, separate from its border", () => {
+  const api = fixture();
+  const backing = full(api, "div", {
+    "data-app-shell-surface-backing": "true", "aria-hidden": "true",
+  }, { position: "absolute", pointerEvents: "none" });
+  const part = {
+    content: '""', position: "absolute", pointerEvents: "none", zIndex: "-1",
+    width: "1327px", height: "1055px", backgroundColor: "oklab(0.209035 -0.00235052 -0.00640878)",
+  };
+  backing.rect = { x: 353, y: 36, width: 1327, height: 1055 };
+  backing.pseudos = { "::before": part, "::after": { ...part, zIndex: "45" } };
+  api.root.append(backing);
+  const find = () => api.sources("app.background").find(s => s.element === backing);
+  assert.deepEqual([...find().pseudoBackdrops], ["before"]);
+  const app = api.decorate();
+  app.set({ background: { color: "#101727", opacity: 0.55 } });
+  const key = "--coskin-native-before-background";
+  assert.equal(backing.style.getPropertyValue(key), "transparent");
+  assert.equal(backing.style.getPropertyValue("--coskin-native-after-background"), "");
+  app.dispose();
+  assert.equal(backing.style.getPropertyValue(key), "");
+  for (const unsafe of [{ content: '"label"' }, { width: "24px" }, { pointerEvents: "auto" }]) {
+    backing.pseudos["::before"] = { ...part, ...unsafe };
+    assert.equal(find().pseudoBackdrops.length, 0);
+  }
+  backing.pseudos["::before"] = part;
+  backing.append(full(api, "button"));
+  assert.ok(!find()?.pseudoBackdrops?.length);
+});
+
 test("full-pane empty pseudo backgrounds share ownership and restore without leaving style sheets after the last decoration", () => {
   const api = fixture();
   api.main.pseudos = {
