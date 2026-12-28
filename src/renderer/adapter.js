@@ -119,7 +119,8 @@ export class CodexAdapter {
     this.version = version;
     this.compatibility = new AppCompatibility(version, hotfix);
     this.paintDiscovery = new PaintDiscoverySession();
-    this.pageOpen = false;
+    /** @type {Element | null} */
+    this.pageWorkspace = null;
     this.healthRevision = 0;
     /** @type {HealthEntry[]} */
     this.healthHistory = [];
@@ -166,7 +167,7 @@ export class CodexAdapter {
         verified: this.compatibility.verified,
       });
       this.currentLocator.generation = generation;
-      this.currentLocator.pageOpen = this.pageOpen;
+      this.currentLocator.pageWorkspace = this.pageWorkspace;
     }
     return this.currentLocator;
   }
@@ -453,9 +454,10 @@ export class CodexAdapter {
   }
   // The library deliberately covers the chat. Re-evaluate it immediately on
   // both transitions, including when no MutationObserver notification arrives.
-  /** @param {boolean} open */
-  setPageOpen(open) {
-    this.pageOpen = this.locator.pageOpen = open;
+  get pageOpen() { return !!this.pageWorkspace; }
+  /** @param {Element | null} workspace */
+  setPageWorkspace(workspace) {
+    this.pageWorkspace = this.locator.pageWorkspace = workspace;
     this.locator.resolve("main.surface");
     this.trackHealth();
   }
@@ -515,7 +517,7 @@ export class CodexAdapter {
     const resize = new ResizeObserver(layout);
     resize.observe(workspace);
     resize.observe(rail);
-    this.setPageOpen(true);
+    this.setPageWorkspace(workspace);
     queueMicrotask(() => host.shadowRoot?.querySelector("button")?.focus());
     return () => {
       observer.disconnect();
@@ -529,7 +531,7 @@ export class CodexAdapter {
         element.scrollTop = state.scrollTop;
         element.scrollLeft = state.scrollLeft;
       }
-      this.setPageOpen(false);
+      this.setPageWorkspace(null);
       for (const property of [
         "position",
         "inset",

@@ -374,7 +374,8 @@ export class Locator {
     /** @type {Map<string, number>} Start a new episode only for the target that disappeared. */
     this.missingCore = new Map();
     this.lossRevision = 0;
-    this.pageOpen = false;
+    /** @type {Element | null} */
+    this.pageWorkspace = null;
     /** @type {Set<Element>} */
     this.inactiveMains = new Set();
     /** @type {Map<string, Element[]> | null} */
@@ -524,6 +525,12 @@ export class Locator {
     const elements = [];
     for (const name of step.of || []) {
       if (this.resolving.has(name)) return [];
+      // Without a workspace marker, hiding the chat removes half the
+      // evidence used to identify its row. Keep the mounted row only while
+      // it still contains the independently resolved navigation.
+      const row = this.pageWorkspace;
+      if (name === "main.surface" && row?.isConnected && elements.length && elements.every(el => row.contains(el)))
+        return [row];
       const found = this.resolve(name, { ignore: options.ignore, record: false });
       if (found.status !== "found" || !found.elements.length) return [];
       elements.push(...found.elements);
@@ -660,7 +667,7 @@ export class Locator {
       return result;
     }
     if (name === "main.surface" && options.record !== false && !options.primaryOnly) this.inactiveMains.clear();
-    if (this.pageOpen && name === "main.surface") {
+    if (this.pageWorkspace && name === "main.surface") {
       result.status = "covered";
       return this.record(result, options);
     }

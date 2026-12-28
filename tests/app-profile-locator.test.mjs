@@ -482,13 +482,17 @@ test("a second inactive chat is tracked without disturbing the visible chat", ()
 });
 
 test("the library covers only main, then resumes discovery on close even when it is still hidden", (t) => {
-  const { controller, adapter, hide } = recoveryFixture(t);
+  const { controller, adapter, hide, document } = recoveryFixture(t);
+  stripAttribute(document, "data-app-shell-workspace-row");
+  stripAttribute(document, "data-app-shell-workspace");
+  const { workspace } = adapter.pageAnchor();
   const restore = hide("main");
-  adapter.setPageOpen(true);
+  adapter.setPageWorkspace(workspace);
   const covered = controller.locatorHealth();
   assert.equal(covered.pageOpen, true);
   assert.equal(covered.targets["main.surface"].status, "covered");
   assert.equal(covered.summary.coreFound, 5);
+  assert.equal(covered.anchors["workspace.row"].strategy, "structure");
   assert.equal(covered.summary.core, 5);
   assert.equal(controller.recoveryTimer, undefined);
   t.mock.timers.tick(90000);
@@ -496,8 +500,10 @@ test("the library covers only main, then resumes discovery on close even when it
   const show = hide("workspace");
   assert.deepEqual(controller.locatorHealth().summary.missing, ["workspace.row"]);
   show();
-  adapter.setPageOpen(false);
-  assert.deepEqual(controller.locatorHealth().summary.missing, ["main.surface"]);
+  adapter.setPageWorkspace(null);
+  // With the cover gone and no row markers, the still-hidden chat is
+  // required for the structural row match again.
+  assert.deepEqual(controller.locatorHealth().summary.missing, ["main.surface", "workspace.row"]);
   restore();
   t.mock.timers.tick(250);
   assert.equal(controller.locatorHealth().summary.coreFound, 6);
