@@ -161,7 +161,10 @@ pub fn profiles(doc: &Value) -> Result<Vec<Profile>> {
 }
 
 fn base<'a>(rules: &'a mut Vec<Value>, target: &str) -> Result<&'a mut Value> {
-    let index = match rules.iter().position(|rule| rule["target"] == target) {
+    let index = match rules
+        .iter()
+        .position(|rule| rule.get("item").is_none() && rule["target"] == target)
+    {
         Some(i) => i,
         None => {
             if rules.len() >= 256 {

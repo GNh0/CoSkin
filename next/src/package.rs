@@ -22,6 +22,8 @@ pub struct Source {
     path: PathBuf,
     digest: String,
     kind: Content,
+    storage: Option<PathBuf>,
+    pub private: bool,
 }
 #[derive(Clone)]
 enum Content {
@@ -56,26 +58,28 @@ pub fn video_header(header: &[u8; 128], ext: &str) -> bool {
 }
 
 impl Source {
-    pub fn clip(path: PathBuf, ext: &'static str, known: Option<String>) -> Result<Self> {
-        let digest = if let Some(s) = known {
-            s
-        } else {
-            let file = theme::open_file(&path, VIDEO_LIMIT)?;
-            check_video(&file, ext)?;
-            transfer(file, std::io::sink(), VIDEO_LIMIT)?.1
-        };
+    pub fn clip(path: PathBuf, ext: &'static str) -> Result<Self> {
+        let file = theme::open_file(&path, VIDEO_LIMIT)?;
+        check_video(&file, ext)?;
+        let digest = transfer(file, std::io::sink(), VIDEO_LIMIT)?.1;
         Ok(Self {
             keep: false,
             path,
             digest,
+            storage: None,
+            private: false,
             kind: Content::Clip(ext),
         })
     }
     pub fn standalone(&self) -> bool {
         matches!(self.kind, Content::Clip(_))
+            || (self.private && matches!(self.kind, Content::Package(Some(_))))
     }
     fn reopen(&self) -> Result<Input> {
-        let input = Input::open(&self.path)?;
+        let input = match &self.storage {
+            Some(dir) => Input::revision(&self.path, dir)?,
+            None => Input::open(&self.path)?,
+        };
         if input.source.digest != self.digest {
             return Err("changed");
         }
@@ -100,10 +104,11 @@ impl Source {
             }
             Content::Package(Some(name)) => {
                 let mut input = self.reopen()?;
-                copy_entry(
+                media(
                     &mut input.archive,
-                    name,
-                    Some(record(&input.manifest, name)?),
+                    self,
+                    record(&input.manifest, name)?,
+                    VIDEO_LIMIT,
                     out,
                 )?;
                 video_ext(name).ok_or("media")
@@ -192,7 +197,7 @@ fn transfer(file: impl Read, mut out: impl Write, length: u64) -> Result<(u64, S
 }
 
 struct Input {
-    archive: Archive,
+    archive: Option<Archive>,
     manifest: Value,
     description: Vec<u8>,
     source: Source,
@@ -277,9 +282,11 @@ impl Input {
             path,
             digest: hash(&data),
             kind: Content::Package(None),
+            storage: None,
+            private: false,
         };
         Ok(Self {
-            archive,
+            archive: Some(archive),
             manifest,
             description,
             source,
@@ -295,23 +302,129 @@ fn record<'a>(manifest: &'a Value, name: &str) -> Result<&'a Value> {
 }
 
 pub fn load(path: &Path) -> Result<Theme> {
-    load_input(Input::open(path)?, None)
+    load_input(Input::open(path)?, None, None)
 }
 pub fn select(current: &Theme, index: usize) -> Result<Theme> {
     let previous = current.source.as_ref().ok_or("profile")?;
     let mut input = previous.reopen()?;
     input.source.keep = previous.keep;
-    load_input(input, Some((current, index)))
+    load_input(input, Some((current, index)), None)
 }
 
-fn load_input(input: Input, selection: Option<(&Theme, usize)>) -> Result<Theme> {
+// Library documents carry their own asset table. Never use the media names as
+// file paths. Rebuild the package records on demand; a draft's old manifest
+// may have different sizes and hashes.
+impl Input {
+    fn revision(path: &Path, assets: &Path) -> Result<Self> {
+        let raw =
+            theme::read(path, 16 << 20).map_err(|e| if e == "open" { "revision" } else { e })?;
+        let mut doc: Value = serde_json::from_slice(&raw).map_err(|_| "json")?;
+        let mut manifest = doc.get_mut("manifest").ok_or("manifest")?.take();
+        if manifest["format"] != "coskin.theme"
+            || manifest["formatVersion"] != 1
+            || manifest["entry"] != "theme.json"
+        {
+            return Err("manifest");
+        }
+        let description = serde_json::to_vec(&doc["theme"]).map_err(|_| "theme")?;
+        if description.len() as u64 > JSON {
+            return Err("size");
+        }
+        let mut files = vec![
+            json!({"path":"theme.json","bytes":description.len(),"sha256":hash(&description)}),
+        ];
+        let items = doc["assets"]
+            .as_object()
+            .filter(|a| a.len() <= 510)
+            .ok_or("files")?;
+        for (name, value) in items {
+            if !name.starts_with("assets/") && !name.starts_with("preview/") {
+                return Err("path");
+            }
+            limit(name)?;
+            let digest = value.as_str().filter(|s| theme::hex(s, 64)).ok_or("hash")?;
+            files.push(json!({"path":name,"sha256":digest.to_ascii_lowercase()}))
+        }
+        manifest["files"] = files.into();
+        Ok(Self {
+            manifest,
+            description,
+            archive: None,
+            source: Source {
+                keep: false,
+                path: path.into(),
+                digest: hash(&raw),
+                kind: Content::Package(None),
+                storage: Some(assets.into()),
+                private: false,
+            },
+        })
+    }
+}
+
+fn media(
+    archive: &mut Option<Archive>,
+    source: &Source,
+    item: &Value,
+    remaining: u64,
+    out: impl Write,
+) -> Result<u64> {
+    let name = item["path"].as_str().ok_or("media")?;
+    if let Some(zip) = archive {
+        let n = item["bytes"].as_u64().ok_or("entry")?;
+        if n > remaining {
+            return Err("size");
+        }
+        copy_entry(zip, name, Some(item), out)?;
+        return Ok(n);
+    }
+    let hash = item["sha256"]
+        .as_str()
+        .filter(|s| theme::hex(s, 64))
+        .ok_or("hash")?;
+    let path = source
+        .storage
+        .as_ref()
+        .ok_or("storage")?
+        .join(format!("{hash}.bin"));
+    let max = limit(name)?.min(remaining);
+    let file = theme::open_file(&path, max).map_err(|e| if e == "open" { "media" } else { e })?;
+    let (len, digest) = transfer(file, out, max)?;
+    if len == 0 || digest != hash {
+        return Err("integrity");
+    }
+    Ok(len)
+}
+pub fn stored(path: &Path, assets: &Path, id: &str, profile: Option<&str>) -> Result<Theme> {
+    let input = Input::revision(path, assets)?;
+    if input.manifest["id"] != id {
+        return Err("revision");
+    }
+    load_input(input, None, profile)
+}
+
+fn load_input(
+    input: Input,
+    selection: Option<(&Theme, usize)>,
+    profile: Option<&str>,
+) -> Result<Theme> {
     let Input {
         mut archive,
         manifest,
         description,
         mut source,
     } = input;
-    let mut doc = serde_json::from_slice(&description).map_err(|_| "theme")?;
+    let mut doc: Value = serde_json::from_slice(&description).map_err(|_| "theme")?;
+    source.private = source.storage.is_some()
+        && doc["profiles"]
+            .as_array()
+            .ok_or("profile")?
+            .iter()
+            .any(|p| {
+                p["rules"]
+                    .as_array()
+                    .is_none_or(|a| a.iter().any(|r| r.get("item").is_some()))
+            });
     let (profiles, index) = match selection {
         Some((old, new)) => {
             let mut list = old.profiles.clone();
@@ -330,7 +443,11 @@ fn load_input(input: Input, selection: Option<(&Theme, usize)>) -> Result<Theme>
                 .iter()
                 .position(|p| manifest["defaultProfile"] == p.id)
                 .ok_or("profile")?;
-            (list, index)
+            let active = match profile {
+                Some(id) => list.iter().position(|p| p.id == id).ok_or("profile")?,
+                None => index,
+            };
+            (list, active)
         }
     };
     let entry = profiles.get(index).ok_or("profile")?;
@@ -343,21 +460,44 @@ fn load_input(input: Input, selection: Option<(&Theme, usize)>) -> Result<Theme>
     }
     t.profiles = profiles;
     t.selected = index;
-    t.preferred = selection.map_or(index, |(old, _)| old.preferred);
+    t.preferred = match selection {
+        Some((old, _)) => old.preferred,
+        None => t
+            .profiles
+            .iter()
+            .position(|p| manifest["defaultProfile"] == p.id)
+            .ok_or("profile")?,
+    };
     if let Some(name) = photo {
         if !name.starts_with("assets/") {
             return Err("path");
         }
-        let media = record(&manifest, name)?;
+        let item = record(&manifest, name)?;
         if video_ext(name).is_some() {
             t.origin = "missing";
             source.kind = Content::Package(Some(name.into()));
+            if let Some(dir) = &source.storage {
+                let hash = item["sha256"]
+                    .as_str()
+                    .filter(|s| theme::hex(s, 64))
+                    .ok_or("hash")?;
+                let poster = dir.join(".coskin-posters-v1").join(format!("{hash}.png"));
+                if let Ok(bytes) = theme::read(&poster, 4 << 20)
+                    && let Ok(photo) = theme::picture(bytes)
+                {
+                    t.photo = Some(photo);
+                    t.origin = "poster"
+                }
+            }
         } else {
             let mut data = Vec::new();
-            copy_entry(&mut archive, name, Some(media), &mut data)?;
+            media(&mut archive, &source, item, PACKAGE, &mut data)?;
             t.photo = Some(theme::picture(data)?);
             t.origin = "image";
         }
+    }
+    if source.private && !source.standalone() {
+        source.keep = false;
     }
     t.source = Some(source);
     Ok(t)
@@ -381,6 +521,9 @@ fn recolor(t: &Theme, doc: &mut Value, profile: &str) -> Result<bool> {
         return Ok(adjusted);
     }
     for rule in rules {
+        if rule.get("item").is_some() {
+            continue;
+        }
         let Some(states) = rule.get_mut("states").and_then(Value::as_object_mut) else {
             continue;
         };
@@ -466,7 +609,33 @@ pub fn preserve(t: &Theme, source: &Source, file: File) -> Result<()> {
         mut description,
         ..
     } = source.reopen()?;
-    let mut doc = serde_json::from_slice(&description).map_err(|_| "theme")?;
+    let mut doc: Value = serde_json::from_slice(&description).map_err(|_| "theme")?;
+    // A local item rule can identify a chat or reference a private asset.
+    // Share only the selected global video in a newly built portable theme.
+    if source.private {
+        let Content::Package(Some(name)) = &source.kind else {
+            return Err("private");
+        };
+        let ext = video_ext(name).ok_or("media")?;
+        let digest = record(&manifest, name)?["sha256"]
+            .as_str()
+            .filter(|s| theme::hex(s, 64))
+            .ok_or("hash")?;
+        let path = source
+            .storage
+            .as_ref()
+            .ok_or("storage")?
+            .join(format!("{digest}.bin"));
+        let clip = Source {
+            path,
+            kind: Content::Clip(ext),
+            storage: None,
+            digest: digest.into(),
+            keep: true,
+            private: false,
+        };
+        return preserve(t, &clip, file);
+    }
     let selected = &t.profiles.get(t.selected).ok_or("profile")?.id;
     let mut edited = recolor(t, &mut doc, selected)?;
     for p in &t.profiles {
@@ -501,13 +670,18 @@ pub fn preserve(t: &Theme, source: &Source, file: File) -> Result<()> {
     }
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let mut output = ZipWriter::new(file);
-    for item in manifest["files"].as_array().ok_or("files")? {
+    let mut used = description.len() as u64;
+    for item in manifest["files"].as_array_mut().ok_or("files")? {
         let name = item["path"].as_str().ok_or("path")?;
         output.start_file(name, options).map_err(|_| "zip")?;
         if name == "theme.json" {
             output.write_all(&description).map_err(|_| "write")?
         } else {
-            copy_entry(&mut archive, name, Some(item), &mut output)?
+            let len = media(&mut archive, source, item, PACKAGE - used, &mut output)?;
+            used += len;
+            if source.storage.is_some() {
+                item["bytes"] = json!(len)
+            }
         }
     }
     let data = serde_json::to_vec(&manifest).map_err(|_| "encode")?;
@@ -757,7 +931,7 @@ mod tests {
         let dir = d.path().join("without");
         export::bundle(&t, &dir, 63).unwrap();
         let path = dir.join("Codex/CoSkin.coskin");
-        assert_eq!(Input::open(&path).unwrap().archive.len(), 2);
+        assert_eq!(Input::open(&path).unwrap().archive.unwrap().len(), 2);
         t.source.as_mut().unwrap().keep = true;
         t.layers.speed = 1.8;
         let dir = d.path().join("with");
@@ -883,7 +1057,7 @@ mod tests {
         assert_ne!(before.manifest["id"], updated.manifest["id"]);
         let mut media = Vec::new();
         copy_entry(
-            &mut updated.archive,
+            updated.archive.as_mut().unwrap(),
             "assets/wall.png",
             Some(record(&updated.manifest, "assets/wall.png").unwrap()),
             &mut media,

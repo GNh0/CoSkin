@@ -19,6 +19,11 @@ use windows_sys::Win32::UI::Controls::Dialogs::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    Shelf,
+    Clear,
+    Return,
+    Page(bool),
+    Choose(usize),
     Library,
     Preview,
     Remove,
@@ -43,6 +48,8 @@ pub enum Action {
 }
 
 enum Msg {
+    Browse(Result<Vec<crate::library::Entry>>),
+    Swatches(u64, Vec<(usize, [u32; 2])>),
     Added(usize, Result<()>),
     Preview(motion::Ticket, Option<Result<()>>),
     Ready(bool, Box<Result<(Theme, Option<tiny_skia::Pixmap>)>>),
@@ -65,6 +72,10 @@ pub struct Studio {
     pub notice: String,
     pub error: bool,
     pub folder: Option<PathBuf>,
+    pub shelf: Option<crate::library::Shelf>,
+    search: crate::search::Handle,
+    batch: u64,
+    fetching: bool,
     pub setup: Option<usize>,
     pub details: bool,
     dirty: bool,
@@ -115,7 +126,9 @@ fn running() -> [bool; 6] {
 }
 
 pub fn open() -> Result<()> {
-    let events = EventLoopBuilder::<Msg>::with_user_event().build();
+    let mut builder = EventLoopBuilder::<Msg>::with_user_event();
+    let search = crate::search::install(&mut builder);
+    let events = builder.build();
     let img = image::load_from_memory(include_bytes!("../../assets/coskin-preview.png"))
         .map_err(|_| "icon")?
         .thumbnail(64, 64);
@@ -146,6 +159,10 @@ pub fn open() -> Result<()> {
         error: false,
         folder: None,
         setup: None,
+        shelf: None,
+        batch: 0,
+        fetching: false,
+        search,
         details: false,
         dirty: false,
         registered: 0,
@@ -172,8 +189,41 @@ pub fn open() -> Result<()> {
                     *flow = ControlFlow::Exit
                 }
             }
+            Event::UserEvent(Msg::Browse(data)) => {
+                app.phase = Phase::Idle;
+                let field = |list| {
+                    crate::search::Field::create(app.window.hwnd() as _, app.search.clone())
+                        .map(|f| crate::library::Shelf::new(list, f))
+                };
+                match data.and_then(field) {
+                    Ok(book) => {
+                        app.batch += 1;
+                        app.shelf = Some(book)
+                    }
+                    Err(_) => {
+                        app.error = true;
+                        app.notice = "보관함을 열지 못했습니다. 테마 파일을 직접 선택하세요.".into()
+                    }
+                }
+                app.redraw()
+            }
+            Event::UserEvent(Msg::Swatches(batch, colors)) => {
+                app.fetching = false;
+                if let Some(b) = &mut app.shelf {
+                    if app.batch == batch {
+                        for (i, pair) in colors {
+                            b.entries[i].colors = Some(pair);
+                        }
+                    }
+                    app.redraw()
+                }
+            }
             Event::WindowEvent { event, .. } => app.input(event),
-            Event::RedrawRequested(_) => crate::layout::draw(&mut app),
+            Event::RedrawRequested(_) => {
+                app.filter();
+                crate::layout::draw(&mut app);
+                app.swatches()
+            }
             Event::UserEvent(Msg::Preview(ticket, result)) => app.playback(ticket, result),
             Event::UserEvent(Msg::Ready(replacing, data)) => {
                 if replacing && data.is_ok() {
@@ -249,12 +299,56 @@ impl Studio {
             .find(|(_, area)| canvas::contains(*area, point))
             .map(|item| item.0)
     }
+    fn swatches(&mut self) {
+        let Some(b) = &self.shelf else { return };
+        if self.fetching {
+            return;
+        }
+        let page = b
+            .selected
+            .iter()
+            .skip(b.start)
+            .take(b.capacity)
+            .copied()
+            .filter(|i| b.entries[*i].colors.is_none())
+            .map(|i| (i, b.entries[i].clone()))
+            .collect::<Vec<_>>();
+        if page.is_empty() {
+            return;
+        }
+        let done = self.proxy.clone();
+        let batch = self.batch;
+        self.fetching = true;
+        thread::spawn(move || {
+            let colors = page
+                .into_iter()
+                .map(|(i, e)| (i, e.swatch().unwrap_or([0xe1e5ee, 0xa7afbd])))
+                .collect();
+            let _ = done.send_event(Msg::Swatches(batch, colors));
+        });
+    }
+    fn filter(&mut self) {
+        if self
+            .shelf
+            .as_mut()
+            .is_some_and(crate::library::Shelf::filter)
+        {
+            self.clear_focus()
+        }
+    }
     fn input(&mut self, event: WindowEvent) {
         use WindowEvent::*;
         match event {
             Focused(live) => {
                 if live {
-                    self.running = running();
+                    if self.shelf.is_none() {
+                        self.running = running();
+                    }
+                    if let Some(b) = &self.shelf
+                        && self.focus.is_none()
+                    {
+                        b.field.focus()
+                    }
                 }
                 self.hover = if live { self.hit() } else { None };
                 if !live {
@@ -299,6 +393,7 @@ impl Studio {
                 state,
                 ..
             } if !self.busy() => {
+                self.filter();
                 self.focus = None;
                 if state == ElementState::Pressed {
                     self.pressed = self.hit();
@@ -311,12 +406,30 @@ impl Studio {
                 }
                 self.redraw()
             }
+            MouseWheel { delta, .. } if self.shelf.is_some() => {
+                let dy = match delta {
+                    tao::event::MouseScrollDelta::LineDelta(_, n) => n,
+                    tao::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 60.,
+                    _ => return,
+                };
+                if let Some(b) = &mut self.shelf {
+                    if dy * b.scroll < 0. {
+                        b.scroll = 0.;
+                    }
+                    b.scroll += dy;
+                    if b.scroll.abs() >= 1. {
+                        b.scroll = 0.;
+                        self.page(dy < 0.)
+                    }
+                }
+            }
             ModifiersChanged(m) => self.shift = m.shift_key(),
             KeyboardInput {
                 event,
                 is_synthetic: false,
                 ..
             } if event.state == ElementState::Pressed && !self.busy() => {
+                self.filter();
                 match event.physical_key {
                     KeyCode::Tab if !self.controls.is_empty() => {
                         let len = self.controls.len();
@@ -330,6 +443,40 @@ impl Studio {
                             prev.map_or(0, |i| (i + 1) % len)
                         };
                         self.focus = Some(self.controls[index].0);
+                    }
+                    KeyCode::Escape if self.shelf.is_some() => self.act(Some(Action::Return)),
+                    KeyCode::PageDown if self.shelf.is_some() => self.page(true),
+                    KeyCode::PageUp if self.shelf.is_some() => self.page(false),
+                    KeyCode::ArrowDown | KeyCode::ArrowUp if self.shelf.is_some() => {
+                        let keys: Vec<_> = self
+                            .controls
+                            .iter()
+                            .filter_map(|&(k, _)| matches!(k, Action::Choose(_)).then_some(k))
+                            .collect();
+                        let i = keys.iter().position(|k| Some(*k) == self.focus);
+                        let next = if event.physical_key == KeyCode::ArrowDown {
+                            i.map_or(0, |n| n + 1)
+                        } else {
+                            i.unwrap_or(1).saturating_sub(1)
+                        };
+                        self.focus = keys.get(next).copied().or(self.focus)
+                    }
+                    KeyCode::Enter
+                        if self.shelf.is_some() && self.focus.is_none() && !event.repeat =>
+                    {
+                        let key = self
+                            .shelf
+                            .as_ref()
+                            .and_then(|b| b.selected.get(b.start))
+                            .copied()
+                            .map(Action::Choose);
+                        self.act(key)
+                    }
+                    KeyCode::KeyF if self.shelf.is_some() => {
+                        if let Some(book) = &self.shelf {
+                            book.field.focus();
+                            self.focus = None
+                        }
                     }
                     KeyCode::Space | KeyCode::Enter if !event.repeat => self.act(self.focus),
                     KeyCode::Escape if self.player.is_some() => self.stop(),
@@ -350,9 +497,22 @@ impl Studio {
                     KeyCode::Escape => self.focus = None,
                     _ => return,
                 }
+                if self.focus.is_some()
+                    && let Some(b) = &self.shelf
+                {
+                    b.field.focus_list()
+                }
                 self.redraw();
             }
             _ => {}
+        }
+    }
+    fn page(&mut self, forward: bool) {
+        if let Some(book) = &mut self.shelf {
+            book.page(forward);
+            book.field.focus();
+            self.clear_focus();
+            self.redraw()
         }
     }
     fn drag(&mut self, slider: Slider, x: f32) {
@@ -478,7 +638,14 @@ impl Studio {
         }
         let keep = self.active.source.as_ref().is_some_and(|s| s.keep);
         let t = &self.active;
-        self.notice = if t.profiles.len() > 1 && self.mask & 1 != 0 {
+        self.notice = if t.source.as_ref().is_some_and(|v| v.private) && self.mask & 1 != 0 {
+            if keep {
+                "현재 프로필과 영상만 저장합니다. 개별 설정은 제외됩니다."
+            } else {
+                "현재 프로필만 저장합니다. 개별 설정과 원본은 제외됩니다."
+            }
+            .into()
+        } else if t.profiles.len() > 1 && self.mask & 1 != 0 {
             if keep {
                 format!(
                     "Codex 기본 프로필  ·  {}    /    프로필 {}개 저장",
@@ -486,7 +653,7 @@ impl Studio {
                     t.profiles.len()
                 )
             } else {
-                "지금 보는 프로필만 저장합니다. 원본 영상은 제외됩니다.".into()
+                "다른 앱에는 지금 보는 프로필의 색과 배경이 적용됩니다.".into()
             }
         } else {
             export_notice(self.mask, keep, t.origin).into()
@@ -528,7 +695,9 @@ impl Studio {
     fn act(&mut self, action: Option<Action>) {
         use Action::*;
         let Some(key) = action else { return };
-        if !self.controls.iter().any(|(a, _)| *a == key) {
+        if !self.controls.iter().any(|(a, _)| *a == key)
+            && !matches!(key, Choose(i) if self.shelf.as_ref().is_some_and(|b|b.selected.get(b.start)==Some(&i)))
+        {
             return;
         }
         if matches!(key, Photo | Remove | Canvas | Accent | Save) {
@@ -574,7 +743,14 @@ impl Studio {
                 if let Some(index) = self.setup
                     && !target::switch_to(index)
                 {
-                    self.running = running();
+                    if self.shelf.is_none() {
+                        self.running = running();
+                    }
+                    if let Some(b) = &self.shelf
+                        && self.focus.is_none()
+                    {
+                        b.field.focus()
+                    }
                     self.notice = "앱 창을 직접 열어 주세요.".into()
                 }
             }
@@ -596,7 +772,45 @@ impl Studio {
                     ));
                 }
             }
-            Library => self.load(None, false),
+            Shelf => {
+                self.stop();
+                self.clear_focus();
+                self.phase = Phase::Loading;
+                let done = self.proxy.clone();
+                thread::spawn(move || {
+                    let data = theme::home().and_then(|dir| crate::library::list(&dir));
+                    let _ = done.send_event(Msg::Browse(data));
+                });
+            }
+            Clear => {
+                if let Some(b) = &self.shelf {
+                    b.field.clear()
+                }
+                self.filter();
+            }
+            Return => {
+                self.shelf = None;
+                self.clear_focus();
+            }
+            Page(forward) => self.page(forward),
+            Choose(i) => {
+                if !self.replace_ok() {
+                    return;
+                }
+                if let Some(book) = self.shelf.take() {
+                    let Some(entry) = book.entries.get(i).cloned() else {
+                        return;
+                    };
+                    self.details = false;
+                    self.read(true, move || entry.open(&theme::home()?, None))
+                }
+            }
+            Library => {
+                self.load(None, false);
+                if self.busy() {
+                    self.shelf = None;
+                }
+            }
             Remove => {
                 if !self.replace_ok() {
                     return;
@@ -712,6 +926,7 @@ impl Studio {
             Err(reason) => {
                 self.error = true;
                 self.notice = match reason {
+                    "private" => "개별 대화 설정이 있는 테마입니다. 원본 포함을 끄고 저장하세요.",
                     "unmapped" => {
                         "원본에 새 색을 적용할 수 없습니다. 원본 포함을 끄고 다시 저장하세요."
                     }

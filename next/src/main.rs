@@ -4,9 +4,11 @@ mod canvas;
 mod edit;
 mod export;
 mod layout;
+mod library;
 mod motion;
 mod package;
 mod register;
+mod search;
 mod studio;
 mod target;
 mod theme;
@@ -35,10 +37,19 @@ fn run() -> Result<()> {
         }
         return Ok(());
     }
+    if command == "--themes" {
+        if args.next().is_some() {
+            return Err("arguments");
+        }
+        for e in library::list(&theme::home()?)? {
+            println!("id={:?} name={:?} revision={}", e.id, e.name, e.revision);
+        }
+        return Ok(());
+    }
     let keep = command == "--preserve";
     if !keep && command != "--export" && command != "--inspect" {
         return Err(
-            "use --scan, --inspect, --preserve NEW_FOLDER FILE or --export NEW_FOLDER [FILE]",
+            "use --scan, --themes, --inspect, --preserve NEW_FOLDER INPUT or --export NEW_FOLDER [INPUT]. INPUT is a file or --theme ID",
         );
     }
     let dest = if keep || command == "--export" {
@@ -47,9 +58,17 @@ fn run() -> Result<()> {
         None
     };
     let mut t = if let Some(p) = args.next() {
-        Theme::from_file(&PathBuf::from(p))?
+        if p == "--theme" {
+            let key = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .ok_or("theme")?;
+            library::open(&key)?
+        } else {
+            Theme::from_file(&PathBuf::from(p))?
+        }
     } else if keep {
-        return Err("choose a .coskin, .mp4 or .webm file");
+        return Err("choose a .coskin, .mp4 or .webm file or --theme ID");
     } else {
         Theme::load(&theme::home()?)?
     };
@@ -87,7 +106,7 @@ fn run() -> Result<()> {
     if keep {
         t.source
             .as_mut()
-            .ok_or("choose a .coskin, .mp4 or .webm file")?
+            .ok_or("choose a .coskin, .mp4 or .webm file or --theme ID")?
             .keep = true;
     }
     println!(

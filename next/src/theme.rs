@@ -2,7 +2,6 @@
 //! package, or save changes to a library owned by the stable version.
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{
     env,
     fs::File,
@@ -64,10 +63,10 @@ pub fn read(path: &Path, max: u64) -> Result<Vec<u8>> {
     }
     Ok(v)
 }
-fn json(path: &Path) -> Result<Value> {
+pub fn json(path: &Path) -> Result<Value> {
     serde_json::from_slice(&read(path, 16 << 20)?).map_err(|_| "json")
 }
-fn hex(s: &str, n: usize) -> bool {
+pub fn hex(s: &str, n: usize) -> bool {
     s.len() == n && s.bytes().all(|v| v.is_ascii_hexdigit())
 }
 pub fn valid(s: &str) -> bool {
@@ -190,7 +189,7 @@ impl Theme {
         self.preferred = 0;
         self.layers.media = 0;
         if let Some(ext) = crate::package::video_ext(&name) {
-            self.source = Some(crate::package::Source::clip(path, ext, None)?);
+            self.source = Some(crate::package::Source::clip(path, ext)?);
             self.photo = None;
             self.origin = "missing";
             self.filename = name;
@@ -216,7 +215,7 @@ impl Theme {
         let style = |target: &str| {
             rules
                 .iter()
-                .find(|r| r["target"] == target)
+                .find(|r| r.get("item").is_none() && r["target"] == target)
                 .map(|r| &r["states"]["base"]["style"])
                 .unwrap_or(&Value::Null)
         };
@@ -228,6 +227,7 @@ impl Theme {
         let ink = color(&main["text"]["color"]);
         let mut picks = rules
             .iter()
+            .filter(|r| r.get("item").is_none())
             .filter_map(|r| color(&r["states"]["selected"]["style"]["text"]["color"]));
         let accent = picks
             .clone()
@@ -263,75 +263,7 @@ impl Theme {
         Ok((theme, Some(name)))
     }
     pub fn load(dir: &Path) -> Result<Self> {
-        if !local(dir) {
-            return Err("storage");
-        }
-        let lib =
-            json(&dir.join("library.json")).map_err(|e| if e == "open" { "library" } else { e })?;
-        if !lib["enabled"].as_bool().unwrap_or(true) {
-            return Err("disabled");
-        }
-        let binding = &lib["bindings"]["global"];
-        let id = binding["id"].as_str().ok_or("binding")?;
-        let key = lib["themes"][id]["key"]
-            .as_str()
-            .filter(|v| hex(v, 32))
-            .ok_or("key")?;
-        let revision = binding["revision"].as_u64().ok_or("revision")?;
-        let doc = json(&dir.join(format!("revision-{key}-{revision}.json")))
-            .map_err(|e| if e == "open" { "revision" } else { e })?;
-        let profile = binding["profile"].as_str().ok_or("profile")?;
-        let (mut theme, image) = Self::from_rules(&doc["theme"], profile)?;
-        let Some(name) = image else { return Ok(theme) };
-        let hash = doc["assets"][name]
-            .as_str()
-            .filter(|h| hex(h, 64))
-            .ok_or("hash")?
-            .to_ascii_lowercase();
-        let prefs = dir.join("runtime-preferences.json");
-        let assets = if prefs.exists() {
-            json(&prefs)?["assetStoragePath"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-        } else {
-            None
-        }
-        .unwrap_or_else(|| dir.join("assets"));
-        if !local(&assets) {
-            return Err("storage");
-        }
-        let bytes = if let Some(ext) = crate::package::video_ext(name) {
-            theme.source = Some(crate::package::Source::clip(
-                assets.join(format!("{hash}.bin")),
-                ext,
-                Some(hash.clone()),
-            )?);
-            theme.origin = "poster";
-            match read(
-                &assets
-                    .join(".coskin-posters-v1")
-                    .join(format!("{hash}.png")),
-                4 << 20,
-            ) {
-                Ok(bytes) => bytes,
-                Err("open") => {
-                    theme.origin = "missing";
-                    return Ok(theme);
-                }
-                Err(e) => return Err(e),
-            }
-        } else {
-            theme.origin = "image";
-            let data = read(&assets.join(format!("{hash}.bin")), 32 << 20)
-                .map_err(|e| if e == "open" { "media" } else { e })?;
-            if format!("{:x}", Sha256::digest(&data)) != hash {
-                return Err("integrity");
-            }
-            data
-        };
-        theme.photo = Some(picture(bytes)?);
-        Ok(theme)
+        crate::library::current(dir)
     }
 }
 

@@ -2,6 +2,7 @@
 //! focus, mouse hit tests and rendering, including after a monitor change.
 mod settings;
 mod setup;
+mod shelf;
 use crate::{
     canvas::{Box2, Canvas, rgb},
     studio::{Action, Studio},
@@ -197,6 +198,14 @@ pub fn draw(s: &mut Studio) {
     let right = w - split - 2. * pad;
     let rx = split + pad;
     s.controls.clear();
+    if s.shelf.is_some() {
+        let area = shelf::draw(&mut c, s, [w, h, pad, foot]);
+        c.present(s.window.hwnd() as _);
+        if let Some(book) = &mut s.shelf {
+            book.field.layout(area, scale)
+        }
+        return;
+    }
     if let Some(index) = s.setup {
         setup::draw(&mut c, s, index, [w, h, pad, foot]);
         c.present(s.window.hwnd() as _);
@@ -215,9 +224,9 @@ pub fn draw(s: &mut Studio) {
     button(
         &mut c,
         s,
-        Action::Library,
+        Action::Shelf,
         [split - pad - 106., pad, 106., 34.],
-        "현재 테마 열기",
+        "테마 보관함",
     );
     let top = pad + 54.;
     let video = matches!(s.active.origin, "missing" | "poster");
@@ -226,6 +235,7 @@ pub fn draw(s: &mut Studio) {
         .source
         .as_ref()
         .is_some_and(|source| source.standalone());
+    let restricted = s.active.source.as_ref().is_some_and(|v| v.private) && !standalone;
     if video {
         let area = [split - pad - 245., pad, 126., 34.];
         let playing = s.player.is_some();
@@ -306,7 +316,7 @@ pub fn draw(s: &mut Studio) {
     if package {
         let y = media_y + 43.;
         let rect = [pad, y, left, 56.];
-        let enabled = s.mask & 1 != 0;
+        let enabled = s.mask & 1 != 0 && !restricted;
         c.fill(rect, 9., if keep { 0xdde4f8 } else { WHITE }, 255);
         if enabled {
             control(&mut c, s, Action::Keep, rect);
@@ -316,7 +326,9 @@ pub fn draw(s: &mut Studio) {
         }
         c.text(
             [pad + 41., y + 6., left - 49., 21.],
-            if standalone {
+            if restricted {
+                "현재 프로필만 저장"
+            } else if standalone {
                 "Codex 테마에 원본 영상 포함"
             } else {
                 "Codex에 모든 프로필과 원본 포함"
@@ -326,7 +338,9 @@ pub fn draw(s: &mut Studio) {
             true,
             DT_LEFT,
         );
-        let detail = if !enabled {
+        let detail = if restricted {
+            "개별 대화 설정과 원본은 제외됩니다."
+        } else if !enabled {
             "Codex를 선택하면 사용할 수 있습니다."
         } else if standalone {
             if keep {
@@ -369,7 +383,7 @@ pub fn draw(s: &mut Studio) {
         &active.accent,
     );
 
-    let top = settings::header(&mut c, s, [rx, pad, right, 0.], keep);
+    let top = settings::header(&mut c, s, [rx, pad, right, 0.], keep && !standalone);
     if s.details {
         settings::draw(&mut c, s, [rx, top, right, bottom - pad - top], video)
     } else {
