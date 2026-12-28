@@ -243,7 +243,7 @@ pub fn draw(s: &mut Studio) {
         "테마 보관함",
     );
     let top = pad + 54.;
-    let video = matches!(s.active.origin, "missing" | "poster");
+    let video = matches!(s.active.origin, "video" | "poster");
     let standalone = s
         .active
         .source
@@ -292,7 +292,7 @@ pub fn draw(s: &mut Studio) {
         _ if !s.active.filename.is_empty() => &s.active.filename,
         "image" => "현재 테마의 배경",
         "poster" => "영상 미리보기",
-        "missing" => "현재 테마의 영상",
+        "video" => "현재 테마의 영상",
         _ => "색상만 사용",
     };
     c.text(
@@ -303,7 +303,7 @@ pub fn draw(s: &mut Studio) {
         false,
         DT_LEFT,
     );
-    if package || s.picture.is_some() || s.active.origin == "missing" {
+    if package || s.picture.is_some() || s.active.origin == "video" {
         button(
             &mut c,
             s,

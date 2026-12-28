@@ -745,7 +745,7 @@ impl Studio {
         old.ink = next.ink;
         old.accent = next.accent;
         self.reset();
-        if changed && self.active.origin != "missing" && self.mask != 0 {
+        if changed && self.active.origin != "video" && self.mask != 0 {
             self.notice = "강조색이 바탕에 묻혀 더 잘 보이는 색으로 조정했습니다.".into()
         }
     }
@@ -1131,12 +1131,12 @@ fn export_notice(mask: u8, keep: bool, origin: &str) -> &'static str {
         (_, true, "poster") if poster => {
             "Codex에는 영상이, 이미지 지원 앱에는 포스터가 저장됩니다."
         }
-        (1, true, "missing" | "poster") => "Codex용 .coskin에 원본 영상을 저장합니다.",
-        (_, true, "missing" | "poster") => {
+        (1, true, "video" | "poster") => "Codex용 .coskin에 원본 영상을 저장합니다.",
+        (_, true, "video" | "poster") => {
             "Codex에만 영상을 저장합니다. 다른 앱에는 색상만 저장합니다."
         }
         (_, false, "poster") if poster || mask & 1 != 0 => "영상 대신 포스터 이미지를 저장합니다.",
-        (_, false, "missing" | "poster") => "선택한 앱에는 색상만 내보냅니다.",
+        (_, false, "video" | "poster") => "선택한 앱에는 색상만 내보냅니다.",
         (_, true, _) => "Codex 파일에는 모든 프로필과 원본 미디어도 포함됩니다.",
         _ => "내보낸 뒤 앱별로 테마를 추가할 수 있습니다.",
     }
@@ -1162,7 +1162,7 @@ mod tests {
             let text = notice(mask, true, "poster");
             assert_eq!(text.contains("Codex"), mask & 1 != 0);
             assert_eq!(text.contains("포스터"), mask & 0b101010 != 0);
-            assert!(!notice(mask, true, "missing").contains("포스터"));
+            assert!(!notice(mask, true, "video").contains("포스터"));
             assert!(!notice(mask, false, "poster").contains("원본 영상"));
         }
     }

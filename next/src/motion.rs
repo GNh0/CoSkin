@@ -148,12 +148,14 @@ impl<F: Fn() -> bool> Write for Copy<'_, F> {
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 fn dimensions(media: &IMFMediaType) -> Result<(usize, usize)> {
     let size = unsafe { media.GetUINT64(&MF_MT_FRAME_SIZE) }.map_err(|_| "codec")?;
+    checked_size(size)
+}
+
+// Encoded dimensions may be odd. The decoded NV12 allocation must still
+// have an even pitch and row count. Frame::scale checks those independently.
+fn checked_size(size: u64) -> Result<(usize, usize)> {
     let (w, h) = ((size >> 32) as usize, size as u32 as usize);
-    if !(2..=8192).contains(&w)
-        || !(2..=8192).contains(&h)
-        || w * h > 4096 * 2304
-        || (w | h) & 1 != 0
-    {
+    if !(2..=8192).contains(&w) || !(2..=8192).contains(&h) || w * h > 4096 * 2304 {
         return Err("size");
     }
     Ok((w, h))
@@ -644,6 +646,31 @@ mod tests {
         .unwrap();
         assert_eq!(img.data(), cropped.data());
     }
+    #[test]
+    fn odd_video_apertures_need_even_nv12_storage() {
+        for (w, h) in [(1440, 931), (1287, 902), (321, 241)] {
+            assert_eq!(checked_size((w as u64) << 32 | h as u64), Ok((w, h)));
+        }
+        for (w, h) in [(1, 3), (5, 0), (8193, 2), (4097, 2305)] {
+            assert_eq!(checked_size((w as u64) << 32 | h as u64), Err("size"));
+        }
+        let layout = Frame {
+            pitch: 4,
+            rows: 4,
+            w: 3,
+            h: 3,
+            ..Frame::default()
+        };
+        let mut data = [128; 24];
+        data[10] = 235;
+        let image = layout.scale(&data).unwrap();
+        assert_eq!((image.width(), image.height()), (3, 3));
+        assert_eq!(&image.data()[32..], &[255; 4]);
+        assert!(layout.scale(&data[..23]).is_err());
+        assert!(Frame { pitch: 3, ..layout }.scale(&data).is_err());
+        assert!(Frame { rows: 3, ..layout }.scale(&data).is_err());
+    }
+
     #[test]
     fn live_clock_recovers_from_sleep_without_fast_forward() {
         let mut t = Some((0, Instant::now() - Duration::from_secs(30)));

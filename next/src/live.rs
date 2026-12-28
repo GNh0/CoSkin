@@ -126,7 +126,7 @@ pub fn start(
     if app >= target::APPS.len() || !(4..=24).contains(&strength) {
         return Err("settings");
     }
-    let movie = matches!(t.origin, "missing" | "poster")
+    let movie = matches!(t.origin, "video" | "poster")
         .then(|| t.source.clone())
         .flatten();
     if movie.is_none() && image.is_none() {

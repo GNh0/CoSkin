@@ -191,7 +191,7 @@ impl Theme {
         if let Some(ext) = crate::package::video_ext(&name) {
             self.source = Some(crate::package::Source::clip(path, ext)?);
             self.photo = None;
-            self.origin = "missing";
+            self.origin = "video";
             self.filename = name;
             self.anchor = [0.5; 2];
             return Ok(self);

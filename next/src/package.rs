@@ -474,7 +474,7 @@ fn load_input(
         }
         let item = record(&manifest, name)?;
         if video_ext(name).is_some() {
-            t.origin = "missing";
+            t.origin = "video";
             source.kind = Content::Package(Some(name.into()));
             if let Some(dir) = &source.storage {
                 let hash = item["sha256"]
