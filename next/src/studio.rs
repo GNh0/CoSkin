@@ -94,7 +94,7 @@ pub struct Studio {
     pub backgrounds: bool,
     pub destination: usize,
     pub intensity: u8,
-    pub area: live::Area,
+    pub area: [live::Area; 6],
     pub live: Option<live::Session>,
     pub live_error: bool,
     generation: u64,
@@ -187,7 +187,7 @@ pub fn open() -> Result<()> {
         backgrounds: false,
         destination: 0,
         intensity: 12,
-        area: live::Area::Window,
+        area: [live::Area::Reading; 6],
         live: None,
         live_error: false,
         generation: 0,
@@ -753,11 +753,7 @@ impl Studio {
         }
     }
     pub fn region(&self) -> live::Area {
-        if self.destination == 0 {
-            self.area
-        } else {
-            live::Area::Window
-        }
+        self.area[self.destination]
     }
     fn act(&mut self, action: Option<Action>) {
         use Action::*;
@@ -787,8 +783,13 @@ impl Studio {
                 self.live_error = false;
             }
             Region(area) => {
-                self.area = area;
-                if let Some(live) = self.live.as_ref() {
+                if !area.supported(self.destination) {
+                    return;
+                }
+                self.area[self.destination] = area;
+                if let Some(live) = self.live.as_ref()
+                    && live.app == self.destination
+                {
                     live.area(area)
                 }
             }

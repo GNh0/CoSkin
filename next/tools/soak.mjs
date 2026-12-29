@@ -48,9 +48,9 @@ function measure(app, input, seconds) {
     COSKIN_MOVIE: input === "current" ? input : resolve(input),
     COSKIN_SECONDS: String(seconds),
   };
-  if (env.COSKIN_AREA && (!["window","margins","sidebar"].includes(env.COSKIN_AREA) ||
-      (app !== "codex" && env.COSKIN_AREA !== "window")))
-    throw new Error("Supported COSKIN_AREA values are window, or margins and sidebar for Codex.");
+  if (env.COSKIN_AREA && (!["window","reading","margins","sidebar"].includes(env.COSKIN_AREA) ||
+      (app !== "codex" && !["window","reading"].includes(env.COSKIN_AREA))))
+    throw new Error("Supported COSKIN_AREA values are window, reading, or margins and sidebar for Codex.");
   delete env.COSKIN_DXVA;
   const run = spawnSync(test.executable, [
     "--exact", "live::tests::real_window", "--ignored", "--nocapture", "--test-threads=1",

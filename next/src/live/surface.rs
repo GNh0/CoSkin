@@ -44,6 +44,7 @@ struct Buffer {
     size: SIZE,
     view: [i32; 4],
     pixels: *mut [u8; 4],
+    mask: Option<Vec<u8>>,
     fade: Option<(usize, usize, Vec<u16>)>,
 }
 impl Buffer {
@@ -79,6 +80,7 @@ impl Buffer {
             }
             let mut buffer = Self {
                 pixels: bits.cast(),
+                mask: None,
                 fade: None,
                 dc,
                 bitmap,
@@ -99,6 +101,10 @@ impl Buffer {
                 }
                 // Unpainted pixels must remain premultiplied transparent black.
                 bits.cast::<u32>().write_bytes(0, (w * h) as usize);
+                if plan.soft {
+                    buffer.mask = Some(super::reading::build(w as usize, h as usize, &plan.holes));
+                    return Ok(buffer);
+                }
                 // Fade into the protected column, keeping the outer edge solid.
                 if let &[[a, top, d, bottom]] = plan.holes.as_slice()
                     && top == t
@@ -154,7 +160,7 @@ impl Buffer {
         if n <= 0 {
             return Err("surface");
         }
-        if let Some((a, d, weights)) = &self.fade {
+        if self.mask.is_some() || self.fade.is_some() {
             let stride = self.size.cx as usize;
             // This thread owns the top-down DIB. Synchronize GDI before
             // touching its bytes. Scale alpha and premultiplied RGB together.
@@ -163,6 +169,13 @@ impl Buffer {
                     return Err("surface");
                 }
                 std::slice::from_raw_parts_mut(self.pixels, stride * self.size.cy as usize)
+            };
+            if let Some(mask) = &self.mask {
+                super::reading::apply(pixels, mask);
+                return Ok(());
+            }
+            let Some((a, d, weights)) = &self.fade else {
+                return Ok(());
             };
             for row in pixels[t as usize * stride..b as usize * stride].chunks_exact_mut(stride) {
                 for (i, &f) in weights.iter().enumerate() {
@@ -189,11 +202,32 @@ pub fn preview(
     let [x, y, w, h] = area.map(|p| (p * scale).round() as i32);
     let sample = match mode {
         Area::Window => None,
+        Area::Reading => {
+            let cy = h / 2;
+            let px = |v: f32| (scale * v).round() as i32;
+            Some(Clip {
+                rect: [0, 0, w, h],
+                soft: true,
+                holes: vec![
+                    [px(14.), px(17.), px(33.), px(34.)],
+                    [px(14.), px(58.), w / 5 - px(14.), px(120.)],
+                    [
+                        w * 3 / 5 - px(33.),
+                        cy - px(60.),
+                        w * 3 / 5 + px(33.),
+                        cy - px(36.),
+                    ],
+                    [w * 27 / 100, cy - px(20.), w * 93 / 100, cy + px(66.)],
+                ],
+            })
+        }
         Area::Sidebar => Some(Clip {
+            soft: false,
             rect: [0, 0, w / 5, h],
             holes: vec![],
         }),
         Area::Margins => Some(Clip {
+            soft: false,
             rect: [w / 5, 0, w, h],
             holes: vec![[w * 36 / 100, 0, w * 84 / 100, h]],
         }),
@@ -220,7 +254,7 @@ pub fn preview(
                 0,
                 w,
                 h,
-                blend(super::opacity(strength)),
+                blend(super::opacity(strength, mode)),
             );
             SelectClipRgn(dc, null_mut());
             DeleteObject(clip);
@@ -313,6 +347,7 @@ pub struct Layer {
     clip: Option<Clip>,
     bounds: Option<[i32; 4]>,
     pub visible: bool,
+    last_alpha: u8,
     retry_at: std::time::Instant,
 }
 impl Layer {
@@ -356,6 +391,7 @@ impl Layer {
                 clip: None,
                 bounds: None,
                 visible: false,
+                last_alpha: 0,
                 retry_at: std::time::Instant::now(),
             })
         }
@@ -451,7 +487,8 @@ impl Layer {
             if !self.visible && Target::lookup(dst) != Some(self.target) {
                 return Ok(());
             }
-            if self.bounds != Some(rect) || fresh {
+            let alpha = self.tracker.as_ref().map_or(alpha, |t| t.strength(alpha));
+            if self.bounds != Some(rect) || fresh || self.last_alpha != alpha {
                 if self
                     .buffer
                     .as_ref()
@@ -480,6 +517,7 @@ impl Layer {
                     return Err("surface");
                 }
                 self.bounds = Some(rect);
+                self.last_alpha = alpha;
             }
             if !self.visible {
                 // Stay below all windows that were above the application.
@@ -603,6 +641,7 @@ mod tests {
     #[test]
     fn margin_falloff_is_symmetric_and_preserves_premultiplication() {
         let clip = Clip {
+            soft: false,
             rect: [5, 0, 205, 8],
             holes: vec![[70, 0, 140, 8]],
         };
@@ -630,6 +669,7 @@ mod tests {
     #[test]
     fn hidden_pixels_keep_zero_alpha_between_frames() {
         let plan = Clip {
+            soft: false,
             rect: [1, 2, 20, 20],
             holes: vec![[6, 2, 16, 20], [1, 5, 4, 9]],
         };

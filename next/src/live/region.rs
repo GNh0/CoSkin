@@ -1,4 +1,4 @@
-//! Optional Codex layout. Ask Windows for roles and rectangles only. Never
+//! Optional layout. Ask Windows for roles, control types and rectangles only. Never
 //! read a Name, Value, window title, automation ID or conversation content.
 use crate::target::Target;
 use std::{
@@ -16,8 +16,14 @@ mod geometry;
 pub enum Area {
     #[default]
     Window,
+    Reading,
     Margins,
     Sidebar,
+}
+impl Area {
+    pub fn supported(self, app: usize) -> bool {
+        app == 0 || matches!(self, Self::Window | Self::Reading)
+    }
 }
 
 // Client coordinates in physical pixels. Right and bottom are exclusive.
@@ -26,8 +32,10 @@ type Rect = [i32; 4];
 pub(super) struct Clip {
     pub rect: Rect,
     pub holes: Vec<Rect>,
+    pub soft: bool,
 }
 struct Query {
+    app: usize,
     hwnd: usize,
     pid: u32,
     created: u64,
@@ -55,6 +63,9 @@ pub(super) struct Tracker {
     flag: Arc<AtomicBool>,
     mode: Option<(Area, i32, i32)>,
     failures: u8,
+    confirmed: bool,
+    dimmed: bool,
+    clear_since: Option<Instant>,
     last_hint: Option<Instant>,
     resized: bool,
     next: Option<Instant>,
@@ -63,6 +74,18 @@ pub(super) struct Tracker {
     sample: Option<(Instant, Clip)>,
 }
 impl Tracker {
+    pub fn strength(&self, alpha: u8) -> u8 {
+        if self.dimmed {
+            return alpha.min(15);
+        }
+        match self.clear_since {
+            Some(t) if t.elapsed().as_millis() < 240 => {
+                let t = t.elapsed().as_millis().min(240) as u16;
+                (15 + (alpha.saturating_sub(15) as u16) * t / 240) as u8
+            }
+            _ => alpha,
+        }
+    }
     fn backoff(&mut self) {
         self.failures = self.failures.saturating_add(1);
         let delay = match self.failures {
@@ -109,6 +132,18 @@ impl Tracker {
             match rx.try_recv() {
                 Ok(result) => {
                     self.pending = None;
+                    if area == Area::Reading {
+                        if result.is_none() {
+                            self.confirmed = false;
+                        } else if !self.confirmed {
+                            self.confirmed = true;
+                            self.next = Some(Instant::now() + Duration::from_millis(100));
+                            return None;
+                        } else if self.dimmed {
+                            self.dimmed = false;
+                            self.clear_since = Some(Instant::now());
+                        }
+                    }
                     // A single fast retry for an incomplete resize. Permanent
                     // failures and unsupported layouts still use the normal backoff.
                     if std::mem::take(&mut self.resized) && result.is_none() {
@@ -132,6 +167,11 @@ impl Tracker {
                     // Keep the previous clip's expiry. Retry from completion,
                     // not from when the slow request started.
                     self.pending = None;
+                    if area == Area::Reading {
+                        self.dimmed = true;
+                        self.confirmed = false;
+                        self.sample = None;
+                    }
                     self.started = Some(Instant::now());
                     self.backoff();
                 }
@@ -143,6 +183,11 @@ impl Tracker {
             .zip(self.started)
             .is_some_and(|(h, s)| h > s && h.elapsed() >= Duration::from_millis(160));
         let changed = self.flag.load(Ordering::Acquire);
+        // Keep the previous frame legible while a changed layout is in
+        // flight. Periodic probes do not dim a stationary background.
+        if area == Area::Reading && (changed || refresh) {
+            self.dimmed = true;
+        }
         if self.pending.is_none() && (due || (refresh || changed) && self.allow_hint()) {
             self.flag.store(false, Ordering::Release);
             if !due {
@@ -157,6 +202,7 @@ impl Tracker {
             if survey
                 .0
                 .try_send(Query {
+                    app: target.app,
                     hwnd: target.hwnd as usize,
                     pid: target.pid,
                     created: target.created,
@@ -191,6 +237,80 @@ mod tests {
         (Role::Content, [370, 511, 406, 662]),
     ];
 
+    #[test]
+    fn reading_preserves_controls_including_persistent_listboxes() {
+        let mut nodes = vec![
+            (Role::Popup, [40, 193, 314, 1078]),
+            (Role::Text, [591, 946, 1313, 994]),
+            (Role::Content, [100, 10, 230, 68]),
+            (Role::Content, [1100, 300, 2000, 350]),
+        ];
+        let mut buttons = nodes.clone();
+        buttons[1].0 = Role::Content;
+        assert!(resolve(Area::Reading, WINDOW, &buttons).is_none());
+        buttons[1] = (Role::Text, [400, 3, 600, 40]);
+        assert!(resolve(Area::Reading, WINDOW, &buttons).is_none());
+        let clip = resolve(Area::Reading, WINDOW, &nodes).unwrap();
+        assert!(clip.soft && clip.holes.contains(&nodes[0].1));
+        assert!(clip.holes.contains(&[1100, 300, 1680, 350]));
+        nodes.push(nodes[2]);
+        nodes.reverse();
+        assert_eq!(Some(clip), resolve(Area::Reading, WINDOW, &nodes));
+        assert!(resolve(Area::Reading, WINDOW, &nodes[..2]).is_none());
+        for app in 1..6 {
+            assert!(Area::Reading.supported(app));
+            assert!(!Area::Margins.supported(app) && !Area::Sidebar.supported(app));
+        }
+    }
+    #[test]
+    fn reading_waits_for_two_samples_and_dims_as_soon_as_layout_changes() {
+        let (tx, rx) = mpsc::sync_channel(3);
+        let survey = Survey(tx);
+        let target = Target {
+            app: 2,
+            hwnd: std::ptr::null_mut(),
+            pid: 11,
+            created: 42,
+        };
+        let mut t = Tracker::default();
+        let get = |t: &mut Tracker| {
+            t.find(&survey, target, [0, 0, 1680, 1091], Area::Reading)
+                .is_some()
+        };
+        let clip = Clip {
+            rect: [0, 0, 1680, 1091],
+            holes: vec![[501, 497, 980, 587]],
+            soft: true,
+        };
+        assert!(!get(&mut t));
+        let first = rx.try_recv().unwrap();
+        assert_eq!(first.app, 2);
+        first.reply.send(Some(clip.clone())).unwrap();
+        assert!(!get(&mut t));
+        t.next = None;
+        assert!(!get(&mut t));
+        rx.try_recv()
+            .unwrap()
+            .reply
+            .send(Some(clip.clone()))
+            .unwrap();
+        assert!(get(&mut t));
+        assert_eq!(t.strength(80), 80);
+        t.flag.store(true, Ordering::Release);
+        assert!(get(&mut t));
+        assert_eq!(t.strength(80), 15);
+        t.next = None;
+        assert!(get(&mut t));
+        rx.try_recv().unwrap().reply.send(Some(clip)).unwrap();
+        assert!(get(&mut t));
+        t.clear_since = Some(Instant::now() - Duration::from_millis(300));
+        assert_eq!(t.strength(80), 80);
+        t.next = None;
+        assert!(get(&mut t));
+        drop(rx.try_recv().unwrap());
+        assert!(!get(&mut t));
+        assert!(!t.confirmed);
+    }
     #[test]
     fn margins_exclude_header_column_and_timeline() {
         let p = resolve(Area::Margins, WINDOW, &PAGE).unwrap();

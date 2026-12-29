@@ -1,5 +1,6 @@
 //! Desktop window backgrounds are local, temporary and opt-in. No access to
 //! the app's renderer, input stream, private settings or conversation text.
+mod reading;
 mod region;
 mod surface;
 use crate::{
@@ -49,7 +50,7 @@ impl Session {
         self.alpha.load(Ordering::Acquire)
     }
     pub fn area(&self, area: Area) {
-        if self.app == 0 {
+        if area.supported(self.app) {
             self.area.store(area as u8, Ordering::Release);
             self.wake.send();
         }
@@ -59,7 +60,10 @@ impl Session {
         self.wake.send();
     }
 }
-fn opacity(percent: u8) -> u8 {
+fn opacity(percent: u8, area: Area) -> u8 {
+    if area == Area::Reading {
+        return ((2 * u16::from(percent.clamp(6, 18)) + 6) * 255 / 100) as u8;
+    }
     (u16::from(percent.clamp(4, 24)) * 255 / 100) as u8
 }
 impl Drop for Session {
@@ -135,10 +139,7 @@ pub fn start(
     image: Option<&Pixmap>,
     notify: impl Fn(Status) + Send + 'static,
 ) -> Result<Session> {
-    if (app != 0 && area != Area::Window)
-        || app >= target::APPS.len()
-        || !(4..=24).contains(&strength)
-    {
+    if !area.supported(app) || app >= target::APPS.len() || !(4..=24).contains(&strength) {
         return Err("settings");
     }
     let movie = matches!(t.origin, "video" | "poster")
@@ -222,6 +223,7 @@ impl Scene {
                 scan_at = Instant::now() + Duration::from_millis(1100);
             }
             let area = match self.area.load(Ordering::Acquire) {
+                x if x == Area::Reading as u8 => Area::Reading,
                 x if x == Area::Margins as u8 => Area::Margins,
                 x if x == Area::Sidebar as u8 => Area::Sidebar,
                 _ => Area::Window,
@@ -245,7 +247,7 @@ impl Scene {
                     fresh = true;
                 }
             }
-            let alpha = opacity(self.alpha.load(Ordering::Acquire));
+            let alpha = opacity(self.alpha.load(Ordering::Acquire), area);
             for layer in &mut layers {
                 let Some(rect) = layer.target.geometry() else {
                     layer.reset();
@@ -456,6 +458,7 @@ mod tests {
         let start_at = Instant::now();
         let image = t.photo.as_ref().and_then(crate::canvas::photo);
         let area = match env::var("COSKIN_AREA").as_deref() {
+            Ok("reading") => Area::Reading,
             Ok("margins") => Area::Margins,
             Ok("sidebar") => Area::Sidebar,
             Err(_) | Ok("window") => Area::Window,

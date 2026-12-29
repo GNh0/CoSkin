@@ -1,6 +1,6 @@
 //! Own COM and the per-window event handlers on one background MTA.
 use super::{
-    Clip, Query, Target,
+    Area, Clip, Query, Target,
     geometry::{Role, current_viewport, intersect, resolve, role},
 };
 use crate::live::Wake;
@@ -87,7 +87,11 @@ impl Reader {
             request.SetAutomationElementMode(AutomationElementMode_None)?;
             request.SetTreeScope(TreeScope_Subtree)?;
             request.SetTreeFilter(&ui.CreateTrueCondition()?)?;
-            for property in [UIA_AriaRolePropertyId, UIA_BoundingRectanglePropertyId] {
+            for property in [
+                UIA_AriaRolePropertyId,
+                UIA_BoundingRectanglePropertyId,
+                UIA_ControlTypePropertyId,
+            ] {
                 request.AddProperty(property)?;
             }
             Ok(Self {
@@ -139,9 +143,17 @@ impl Reader {
                 // client and have no role. Only the document owns page controls.
                 let name = el.CachedAriaRole()?.to_string();
                 let inside = in_doc || name == "document";
+                // Some apps expose empty, inactive documents alongside a
+                // full-size client. Skip their whole subtrees, including controls.
+                if job.area == Area::Reading && name == "document" {
+                    let r = el.CachedBoundingRectangle()?;
+                    if r.left >= r.right || r.top >= r.bottom {
+                        continue;
+                    }
+                }
                 // Side-list labels can extend far past the viewport in UIA.
                 // Keep the panel rectangle but skip its clipped descendants.
-                if name != "complementary"
+                if (job.area == Area::Reading || name != "complementary")
                     && let Ok(children) = el.GetCachedChildren()
                 {
                     let n = children.Length()?;
@@ -167,7 +179,51 @@ impl Reader {
                     return Ok(None);
                 }
                 if let Some(rect) = intersect([0, 0, w, h], raw) {
-                    let key = role(&name);
+                    let key = if job.area == Area::Reading && role(&name) != Role::Popup {
+                        // Chromium exposes text leaves with an empty ARIA role.
+                        // Do not ask for their Name or Value.
+                        let ty = el.CachedControlType()?;
+                        if ty == UIA_TextControlTypeId {
+                            Role::Text
+                        } else if [
+                            UIA_ImageControlTypeId,
+                            UIA_ButtonControlTypeId,
+                            UIA_EditControlTypeId,
+                            UIA_ComboBoxControlTypeId,
+                            UIA_HyperlinkControlTypeId,
+                            UIA_CheckBoxControlTypeId,
+                            UIA_RadioButtonControlTypeId,
+                            UIA_MenuItemControlTypeId,
+                            UIA_TabItemControlTypeId,
+                            UIA_SliderControlTypeId,
+                            UIA_SplitButtonControlTypeId,
+                            UIA_ToolBarControlTypeId,
+                        ]
+                        .contains(&ty)
+                            || matches!(
+                                name.as_str(),
+                                "textbox"
+                                    | "img"
+                                    | "code"
+                                    | "graphics-document"
+                                    | "searchbox"
+                                    | "button"
+                                    | "heading"
+                                    | "combobox"
+                                    | "link"
+                                    | "switch"
+                                    | "tab"
+                                    | "checkbox"
+                                    | "radio"
+                            )
+                        {
+                            Role::Content
+                        } else {
+                            continue;
+                        }
+                    } else {
+                        role(&name)
+                    };
                     nodes.push((key, rect));
                 }
             }
@@ -190,7 +246,12 @@ impl Query {
         let hwnd = self.hwnd as _;
         let matches = || {
             Target::lookup(hwnd)
-                .filter(|t| t.app == 0 && t.pid == self.pid && t.created == self.created)
+                .filter(|t| {
+                    t.app == self.app
+                        && self.area.supported(t.app)
+                        && t.pid == self.pid
+                        && t.created == self.created
+                })
                 .and_then(|t| t.geometry())
         };
         let Some(rect) = matches().filter(|r| r[2..] == self.rect[2..]) else {

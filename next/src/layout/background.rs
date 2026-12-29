@@ -88,18 +88,17 @@ pub(super) fn draw(c: &mut Canvas, s: &mut Studio, [w, h, pad, foot]: Box2) -> B
         [w - pad - 105., pad, 105., 35.],
         "← 편집으로",
     );
-    let codex = pick == 0;
     let y = bottom - pad - 77.;
-    let height = y - pad - 66. - if codex { 49. } else { 0. };
+    let height = y - pad - 66. - 49.;
     let area = [x, pad + 51., right, height];
     preview(c, s, area);
     let label = if w < 812. { 72. } else { 83. };
-    let col = (right - label - 8.) / 3.;
     let area_mode = s.region();
     let intensity = s.intensity;
-    let mut options = |row: f32, caption: &str, values: [(Action, &str, bool); 3]| {
+    let mut options = |row: f32, caption: &str, values: &[(Action, &str, bool)]| {
+        let col = (right - label + 4.) / values.len() as f32 - 4.;
         c.text([x, row, label, 37.], caption, INK, 14, true, DT_LEFT);
-        for (i, (action, text, selected)) in values.into_iter().enumerate() {
+        for (i, (action, text, selected)) in values.iter().copied().enumerate() {
             let rect = [x + label + (col + 4.) * i as f32, row, col, 37.];
             let hover = control(c, s, action, rect);
             c.fill(
@@ -121,33 +120,43 @@ pub(super) fn draw(c: &mut Canvas, s: &mut Studio, [w, h, pad, foot]: Box2) -> B
                 rect,
                 text,
                 if selected { INDIGO } else { INK },
-                14,
+                if col < 96. { 13 } else { 14 },
                 selected,
                 DT_CENTER,
             )
         }
     };
-    if codex {
-        options(
-            y - 49.,
-            "표시 영역",
-            [
-                (Area::Window, "창 전체"),
-                (Area::Margins, "대화 여백"),
-                (Area::Sidebar, "사이드바"),
-            ]
-            .map(|(a, t)| (Action::Region(a), t, a == area_mode)),
-        )
-    }
+    let modes = [
+        (Area::Reading, "자동 농도"),
+        (Area::Window, "창 전체"),
+        (Area::Margins, "대화 여백"),
+        (Area::Sidebar, "사이드바"),
+    ]
+    .map(|(a, t)| (Action::Region(a), t, a == area_mode));
+    options(
+        y - 49.,
+        "표시 방식",
+        &modes[..if pick == 0 { 4 } else { 2 }],
+    );
+    let reading = area_mode == Area::Reading;
+    let levels = if reading {
+        [(6, "옅게  18%"), (12, "보통  30%"), (18, "진하게  42%")]
+    } else {
+        [(6, "옅게  6%"), (12, "보통  12%"), (18, "진하게  18%")]
+    };
     options(
         y,
-        "배경 농도",
-        [(6, "옅게  6%"), (12, "보통  12%"), (18, "진하게  18%")]
-            .map(|(n, t)| (Action::Intensity(n), t, n == intensity)),
+        if reading {
+            "빈 곳 농도"
+        } else {
+            "배경 농도"
+        },
+        &levels.map(|(n, t)| (Action::Intensity(n), t, n == intensity)),
     );
     c.text(
         [x, y + 52., right, 24.],
         match area_mode {
+            Area::Reading => "인식한 글자와 입력창 주변은 농도를 낮춥니다.",
             Area::Window => "글자 위에도 배경이 비칩니다. 읽기 어려우면 농도를 낮추세요.",
             Area::Margins => "대화 양옆에만 표시합니다. 여백이 좁으면 잠시 숨깁니다.",
             Area::Sidebar => "사이드바에만 표시합니다. 글자 위에도 배경이 비칩니다.",
@@ -176,7 +185,10 @@ pub(super) fn draw(c: &mut Canvas, s: &mut Studio, [w, h, pad, foot]: Box2) -> B
     } else if let Some((i, state)) = current {
         let name = target::APPS[i];
         match state {
-            Status::Locating => match s.area {
+            Status::Locating => match s.area[i] {
+                Area::Reading => {
+                    "글자 위치를 확인 중입니다. 표시가 안 되면 창 전체를 선택하세요.".into()
+                }
                 Area::Margins => "대화 여백을 찾는 중입니다. 창을 넓혀 보세요.".into(),
                 _ => "사이드바를 찾는 중입니다. 사이드바를 열어 주세요.".into(),
             },
@@ -204,7 +216,7 @@ pub(super) fn draw(c: &mut Canvas, s: &mut Studio, [w, h, pad, foot]: Box2) -> B
         if area_mode == Area::Window {
             "앱 설정은 그대로 유지되며 CoSkin을 종료하면 배경이 꺼집니다."
         } else {
-            "Windows 접근성 정보에서 화면 요소의 종류와 위치만 확인합니다."
+            "Windows에서 요소의 종류와 위치만 확인합니다. 내용은 읽지 않습니다."
         },
         MUTED,
         12,

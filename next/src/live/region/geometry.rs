@@ -6,6 +6,7 @@ pub(super) enum Role {
     Side,
     Bar,
     Group,
+    Text,
     Content,
     Popup,
 }
@@ -37,6 +38,41 @@ pub(super) fn resolve(
     nodes: &[(Role, Rect)],
 ) -> Option<Clip> {
     let client = [0, 0, width, height];
+    if area == Area::Reading {
+        // Empty Chromium documents can precede the first real layout.
+        // Never show the high-strength background on an unverified page.
+        // Wait for more than a header or a sidebar. A custom-drawn canvas
+        // with no real text geometry is not evidence of an empty page.
+        let mut text = false;
+        let mut controls = Vec::new();
+        for &(kind, rect) in nodes {
+            // A listbox may be the permanent project tree (Orca). Lower
+            // the strength behind it or a dialog, leaving other areas intact.
+            if matches!(kind, Role::Content | Role::Text | Role::Popup)
+                && let Some([x, y, r, b]) = intersect(client, rect)
+                && r - x >= 3
+                && b - y >= 3
+            {
+                text |= kind == Role::Text
+                    && r - x >= 10
+                    && y > height / 10
+                    && b < height * 97 / 100
+                    && x + r > width * 2 / 3
+                    && x + r < width * 5 / 3;
+                controls.push([x, y, r, b]);
+            }
+        }
+        controls.sort_unstable();
+        controls.dedup();
+        if !text || !(3..=4096).contains(&controls.len()) {
+            return None;
+        }
+        return Some(Clip {
+            rect: client,
+            holes: controls,
+            soft: true,
+        });
+    }
     let mut mains = nodes
         .iter()
         .filter(|(role, _)| *role == Role::Main)
@@ -67,6 +103,7 @@ pub(super) fn resolve(
         return Some(Clip {
             rect: pane,
             holes: vec![],
+            soft: false,
         });
     }
     // Require a centered content column as well as a separate toolbar.
@@ -133,6 +170,7 @@ pub(super) fn resolve(
     Some(Clip {
         rect: [left.0, rect[1], right.1, rect[3]],
         holes: vec![[left.1, rect[1], right.0, rect[3]]],
+        soft: false,
     })
 }
 
