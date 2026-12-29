@@ -333,7 +333,7 @@ fn decode(
         let image = if data.is_null() || len > cap {
             Err("decode")
         } else {
-            // The buffer is valid and immutable until Unlock. Copy scaled RGB
+            // The buffer is valid and immutable until Unlock. Copy scaled BGRA
             // pixels into owned storage. No pointer crosses the thread boundary.
             layout.scale(unsafe { std::slice::from_raw_parts(data, len as usize) })
         };
@@ -599,10 +599,11 @@ impl Frame {
                 let pos = (sy / 2) * stride + (sx & !1);
                 let u = uv[pos] as i32 - 128;
                 let v = uv[pos + 1] as i32 - 128;
+                // Both the editor and the live Windows DIB read BGRA, like canvas::photo.
                 pixel.copy_from_slice(&[
-                    rgb(l + rv * v),
-                    rgb(l - gu * u - gv * v),
                     rgb(l + bu * u),
+                    rgb(l - gu * u - gv * v),
+                    rgb(l + rv * v),
                     255,
                 ])
             }
@@ -614,6 +615,38 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn video_primaries_match_the_windows_bitmap_order() {
+        // Red, blue and cyan in NV12. Each sample covers a 2x2 block.
+        let expected = [[0u8, 0, 255, 255], [255, 0, 0, 255], [255, 255, 0, 255]];
+        for (matrix, full, [r, b, c], [ru, rv, bu, bv, cu, cv]) in [
+            (2, false, [81, 41, 170], [90, 240, 240, 110, 166, 16]), // BT.601
+            (1, false, [63, 32, 188], [102, 240, 240, 118, 154, 16]), // BT.709
+            (1, true, [54, 18, 201], [99, 255, 255, 116, 157, 0]),
+        ] {
+            let frame = Frame {
+                pitch: 6,
+                rows: 2,
+                w: 6,
+                h: 2,
+                matrix,
+                full,
+                ..Frame::default()
+            };
+            let bars = [r, r, b, b, c, c, r, r, b, b, c, c, ru, rv, bu, bv, cu, cv];
+            let image = frame.scale(&bars).unwrap();
+            for (i, bgra) in image.data().as_chunks::<4>().0.iter().enumerate() {
+                // Quantized YUV coefficients can shift a channel by a level or two.
+                let want = expected[i / 2 % 3];
+                assert!(
+                    bgra.iter().zip(want).all(|(x, y)| x.abs_diff(y) <= 2),
+                    "{matrix} {full}: {bgra:?} vs {want:?}"
+                );
+                assert_eq!(bgra[3], 255);
+            }
+        }
+    }
+
     #[test]
     fn nv12_respects_padding_and_rejects_short_buffers() {
         let bytes = [16, 235, 0, 0, 235, 16, 0, 0, 128, 128, 0, 0];

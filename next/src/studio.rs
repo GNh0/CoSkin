@@ -187,7 +187,11 @@ pub fn open() -> Result<()> {
         backgrounds: false,
         destination: 0,
         intensity: 12,
-        area: [live::Area::Reading; 6],
+        // Some fresh installs expose no document bounds on the welcome screen.
+        area: crate::target::IDS.map(|id| match id {
+            "t3" | "paseo" => live::Area::Window,
+            _ => live::Area::Reading,
+        }),
         live: None,
         live_error: false,
         generation: 0,
