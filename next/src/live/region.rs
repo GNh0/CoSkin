@@ -35,7 +35,6 @@ struct Query {
     area: Area,
     started: Instant,
     flag: Weak<AtomicBool>,
-    prior: Option<[i32; 2]>,
     reply: SyncSender<Option<Clip>>,
 }
 // Only one reader per session. A slow provider can't block drawing or exit.
@@ -57,13 +56,24 @@ pub(super) struct Tracker {
     mode: Option<(Area, i32, i32)>,
     failures: u8,
     last_hint: Option<Instant>,
-    prior: Option<[i32; 2]>,
+    resized: bool,
     next: Option<Instant>,
     pending: Option<Receiver<Option<Clip>>>,
     started: Option<Instant>,
     sample: Option<(Instant, Clip)>,
 }
 impl Tracker {
+    fn backoff(&mut self) {
+        self.failures = self.failures.saturating_add(1);
+        let delay = match self.failures {
+            1 => 500,
+            2 => 1000,
+            3 => 2000,
+            _ => 5000,
+        };
+        self.next = Some(Instant::now() + Duration::from_millis(delay));
+    }
+
     // React promptly to an isolated change. While text streams, do not
     // let repeated notifications turn into two full UIA tree reads per second.
     fn allow_hint(&self) -> bool {
@@ -88,13 +98,9 @@ impl Tracker {
         let key = Some((area, rect[2], rect[3]));
         if self.mode != key {
             // Drop any old clip immediately. A pure move keeps client-relative bounds.
-            let prior = self
-                .mode
-                .map(|(_, w, h)| [w, h])
-                .filter(|size| size[..] != rect[2..]);
             *self = Self {
                 mode: key,
-                prior,
+                resized: self.mode.is_some_and(|(_, w, h)| [w, h] != rect[2..]),
                 flag: self.flag.clone(),
                 ..Self::default()
             };
@@ -105,7 +111,7 @@ impl Tracker {
                     self.pending = None;
                     // A single fast retry for an incomplete resize. Permanent
                     // failures and unsupported layouts still use the normal backoff.
-                    if self.prior.take().is_some() && result.is_none() {
+                    if std::mem::take(&mut self.resized) && result.is_none() {
                         self.next = Some(Instant::now() + Duration::from_millis(175));
                         return None;
                     }
@@ -113,23 +119,21 @@ impl Tracker {
                         self.last_hint = None;
                     }
                     self.sample = result.zip(self.started).map(|(c, t)| (t, c));
-                    let delay = if self.sample.is_some() {
+                    if self.sample.is_some() {
                         self.failures = 0;
-                        1500
+                        self.next = Some(Instant::now() + Duration::from_millis(1500));
                     } else {
-                        self.failures = self.failures.saturating_add(1);
-                        match self.failures {
-                            1 => 500,
-                            2 => 1000,
-                            3 => 2000,
-                            _ => 5000,
-                        }
-                    };
-                    self.next = Some(Instant::now() + Duration::from_millis(delay));
+                        self.backoff();
+                    }
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
-                _ => {
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    // The worker timed out or the window moved during a read.
+                    // Keep the previous clip's expiry. Retry from completion,
+                    // not from when the slow request started.
                     self.pending = None;
+                    self.started = Some(Instant::now());
+                    self.backoff();
                 }
             }
         }
@@ -159,7 +163,6 @@ impl Tracker {
                     rect,
                     area,
                     started,
-                    prior: self.prior,
                     flag: Arc::downgrade(&self.flag),
                     reply,
                 })
@@ -177,7 +180,7 @@ impl Tracker {
 
 #[cfg(test)]
 mod tests {
-    use super::geometry::{Role, old_viewport, resolve};
+    use super::geometry::{Role, current_viewport, resolve};
     use super::*;
     const WINDOW: [i32; 2] = [1680, 1091];
     const PAGE: [(Role, Rect); 5] = [
@@ -330,15 +333,53 @@ mod tests {
         assert!(query.flag.upgrade().is_none());
     }
     #[test]
-    fn old_documents_are_detected_before_clipping_to_the_client() {
-        let a = [1720, 874];
-        let b = [1725, 874];
-        assert!(old_viewport(Some(a), b, a));
-        assert!(old_viewport(Some(b), a, b));
-        assert!(old_viewport(Some(a), [1720, 960], [1720, 875]));
-        assert!(!old_viewport(Some(a), b, b));
-        assert!(!old_viewport(None, b, a));
-        assert!(!old_viewport(Some(a), [1721, 874], a));
+    fn document_must_match_the_current_viewport_on_every_attempt() {
+        for old in [1200, 1720, 1722, 1720, 1830] {
+            assert!(!current_viewport([1725, 874], [0, 0, old, 874]));
+        }
+        assert!(!current_viewport([1725, 874], [0, 0, 1725, 900]));
+        assert!(!current_viewport([1725, 874], [14, 0, 1739, 874]));
+        assert!(current_viewport([1725, 874], [1, 0, 1724, 875]));
+        assert!(current_viewport([1725, 874], [0, 0, 1725, 874]));
+    }
+    #[test]
+    fn timeout_backs_off_from_completion_without_extending_last_good_clip() {
+        let (tx, rx) = mpsc::sync_channel(2);
+        let survey = Survey(tx);
+        let target = Target {
+            app: 0,
+            hwnd: std::ptr::null_mut(),
+            pid: 10,
+            created: 42,
+        };
+        let mut t = Tracker::default();
+        let find = |t: &mut Tracker| {
+            t.find(&survey, target, [0, 0, 1680, 1091], Area::Margins)
+                .is_some()
+        };
+        assert!(!find(&mut t));
+        rx.try_recv()
+            .unwrap()
+            .reply
+            .send(resolve(Area::Margins, WINDOW, &PAGE))
+            .unwrap();
+        assert!(find(&mut t));
+        let stamp = t.sample.as_ref().unwrap().0;
+        for delay in [500, 1000, 2000, 5000] {
+            t.next = None;
+            find(&mut t);
+            drop(rx.try_recv().unwrap());
+            t.started = Some(Instant::now() - Duration::from_secs(1));
+            t.next = Some(Instant::now() - Duration::from_millis(300));
+            t.flag.store(true, Ordering::Release);
+            let completed = Instant::now();
+            assert!(find(&mut t));
+            assert!(t.next.unwrap().duration_since(completed) >= Duration::from_millis(delay));
+            assert!(rx.try_recv().is_err());
+            assert_eq!(t.sample.as_ref().unwrap().0, stamp);
+        }
+        t.sample.as_mut().unwrap().0 = Instant::now() - Duration::from_secs(4);
+        assert!(!find(&mut t));
     }
     #[test]
     fn resize_or_mode_change_discards_old_replies() {
@@ -362,7 +403,6 @@ mod tests {
                 .is_err()
         );
         let stale = rx.try_recv().unwrap();
-        assert!(old_viewport(stale.prior, [1650, 1091], [1680, 1091]));
         stale.reply.send(None).unwrap();
         assert!(track.find(&survey, target, second, Area::Margins).is_none());
         assert!(rx.try_recv().is_err());

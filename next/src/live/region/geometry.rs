@@ -135,9 +135,11 @@ pub(super) fn resolve(
     })
 }
 
-// Chromium's cached document can still have the previous client dimensions.
-pub(super) fn old_viewport(prior: Option<[i32; 2]>, client: [i32; 2], document: [i32; 2]) -> bool {
-    prior.is_some_and(|before| {
-        (0..2).any(|i| before[i].abs_diff(client[i]) > 2 && before[i].abs_diff(document[i]) <= 1)
-    })
+// Check the *unclipped* bounds on every read. During rapid resizing the
+// accessibility tree can be several layouts behind the client, even on retry.
+pub(super) fn current_viewport([w, h]: [i32; 2], document: Rect) -> bool {
+    document
+        .into_iter()
+        .zip([0, 0, w, h])
+        .all(|(a, b)| a.abs_diff(b) <= 2)
 }

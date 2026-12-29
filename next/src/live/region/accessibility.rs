@@ -1,7 +1,7 @@
 //! Own COM and the per-window event handlers on one background MTA.
 use super::{
     Clip, Query, Target,
-    geometry::{Role, intersect, old_viewport, resolve, role},
+    geometry::{Role, current_viewport, intersect, resolve, role},
 };
 use crate::live::Wake;
 use std::{
@@ -157,28 +157,16 @@ impl Reader {
                     continue;
                 }
                 let r = el.CachedBoundingRectangle()?;
-                if !in_doc
-                    && name == "document"
-                    && old_viewport(
-                        job.prior,
-                        [w, h],
-                        [
-                            r.right.saturating_sub(r.left),
-                            r.bottom.saturating_sub(r.top),
-                        ],
-                    )
-                {
+                let raw = [
+                    r.left.saturating_sub(x),
+                    r.top.saturating_sub(y),
+                    r.right.saturating_sub(x),
+                    r.bottom.saturating_sub(y),
+                ];
+                if !in_doc && name == "document" && !current_viewport([w, h], raw) {
                     return Ok(None);
                 }
-                if let Some(rect) = intersect(
-                    [0, 0, w, h],
-                    [
-                        r.left.saturating_sub(x),
-                        r.top.saturating_sub(y),
-                        r.right.saturating_sub(x),
-                        r.bottom.saturating_sub(y),
-                    ],
-                ) {
+                if let Some(rect) = intersect([0, 0, w, h], raw) {
                     let key = role(&name);
                     nodes.push((key, rect));
                 }
