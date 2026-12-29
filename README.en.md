@@ -8,7 +8,7 @@ CoSkin is a theme editor for Codex on Windows. Customize backgrounds, icons, fon
 
 [Download for Windows](https://github.com/GNh0/CoSkin/releases/latest) · [Theme format](docs/theme-package-spec.md) · [Theme request template](docs/theme-request-template.md) · [Custom effects](docs/custom-effects.md) · [Compatibility](docs/support-matrix.md)
 
-> **Themes for multiple apps.** The standalone [CoSkin Next preview](https://github.com/GNh0/CoSkin/releases/tag/v0.2.0-alpha.14) exports themes for Codex, Claude, Orca, T3 Code, Paseo and Antigravity. Display an image or video on one app at a time. In Codex you can limit it to the margins beside the conversation or to the sidebar. It also tints text inside the selected area. The preview has a Korean interface. Use the stable release below for per-panel opacity and per-chat settings in Codex.
+> **Themes for multiple apps.** The standalone [CoSkin Next preview](https://github.com/GNh0/CoSkin/releases/tag/v0.2.0-alpha.15) exports themes for Codex, Claude, Orca, T3 Code, Paseo and Antigravity. Display an image or video on one app at a time. In Codex you can limit it to the margins beside the conversation or to the sidebar. It also tints text inside the selected area. The preview has a Korean interface. Use the stable release below for per-panel opacity and per-chat settings in Codex.
 
 ![Theme library showing the built-in Slate, Aurora and Paper themes](docs/preview/library-en.png)
 

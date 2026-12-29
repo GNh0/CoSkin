@@ -8,7 +8,7 @@ CoSkin은 Windows용 Codex의 배경, 아이콘, 글꼴과 채팅 화면을 꾸�
 
 [Windows용 다운로드](https://github.com/GNh0/CoSkin/releases/latest) · [테마 제작·파일 사양](docs/theme-package-spec.md) · [테마 요청문](docs/theme-request-template.md) · [사용자 지정 효과](docs/custom-effects.md) · [호환성 안내](docs/support-matrix.md)
 
-> **여러 앱에서 테마를 쓰려면** [CoSkin Next 시험판](https://github.com/GNh0/CoSkin/releases/tag/v0.2.0-alpha.14)에서 Codex, Claude, Orca, T3 Code, Paseo, Antigravity용 테마를 내보낼 수 있습니다. 앱 하나를 골라 창에 사진이나 영상을 띄울 수도 있습니다. Codex는 대화 양옆의 여백이나 사이드바만 선택할 수 있습니다. 표시 영역 안에서는 글자 위에도 배경이 비칩니다. Codex의 패널별 투명도와 채팅별 설정은 아래 정식판에서 지원합니다.
+> **여러 앱에서 테마를 쓰려면** [CoSkin Next 시험판](https://github.com/GNh0/CoSkin/releases/tag/v0.2.0-alpha.15)에서 Codex, Claude, Orca, T3 Code, Paseo, Antigravity용 테마를 내보낼 수 있습니다. 앱 하나를 골라 창에 사진이나 영상을 띄울 수도 있습니다. Codex는 대화 양옆의 여백이나 사이드바만 선택할 수 있습니다. 표시 영역 안에서는 글자 위에도 배경이 비칩니다. Codex의 패널별 투명도와 채팅별 설정은 아래 정식판에서 지원합니다.
 
 ![테마 보관함에서 기본 테마 Slate, Aurora, Paper 비교](docs/preview/library-ko.png)
 
