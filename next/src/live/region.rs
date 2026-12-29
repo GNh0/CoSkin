@@ -219,6 +219,23 @@ mod tests {
         assert_eq!(resolve(Area::Margins, WINDOW, &duplicate), Some(p))
     }
     #[test]
+    fn margins_respect_actual_column_edges_even_when_slightly_off_center() {
+        let mut nodes = PAGE.to_vec();
+        for offset in -30..=29 {
+            let (l, r) = (633 + offset, 1401 + offset);
+            nodes[3].1 = [l, 87, r, 1091];
+            let c = resolve(Area::Margins, WINDOW, &nodes).unwrap();
+            let [a, _, b, _] = c.holes[0];
+            assert!(a <= l - 12 && b >= r + 12, "{offset} {c:?}");
+        }
+        // A second candidate can be narrower yet extend past the wider group's edge.
+        nodes.push((Role::Group, [610, 100, 1370, 1091]));
+        let first = resolve(Area::Margins, WINDOW, &nodes).unwrap();
+        nodes.reverse();
+        assert_eq!(resolve(Area::Margins, WINDOW, &nodes).unwrap(), first);
+        assert!(first.holes[0][0] <= 598 && first.holes[0][2] >= 1442);
+    }
+    #[test]
     fn missing_ambiguous_or_obstructed_never_falls_back_to_full_window() {
         for i in 1..4 {
             let mut partial = PAGE.to_vec();

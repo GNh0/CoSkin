@@ -72,7 +72,7 @@ pub(super) fn resolve(
     // Require a centered content column as well as a separate toolbar.
     // With a narrow/split view, no real gutter is safer than a guessed one.
     let mut top = None;
-    let mut column = 0;
+    let mut gutter = None;
     for &(k, [x, y, e, z]) in nodes {
         if k == Role::Bar
             && y >= t - 4
@@ -92,16 +92,17 @@ pub(super) fn resolve(
             && e - x >= w / 4
             && e - x < w * 97 / 100
         {
-            column = column.max(e - x);
+            // A nearly centered column may still be offset by more than
+            // the guard. Both strips must clear every observed column edge.
+            gutter = Some(gutter.unwrap_or(w).min(x - l).min(r - e));
         }
     }
     let rect = intersect(client, [l + 4, top? + 4, r - 6, b - 4])?;
-    let guard = (w / 110).clamp(8, 30);
-    let a = l + (w - column) / 2 - guard;
-    let d = r - (w - column) / 2 + guard;
-    if column == 0 || a - l < 36 || r - d < 36 {
+    let margin = gutter? - (w / 110).clamp(8, 30);
+    if margin < 36 {
         return None;
     }
+    let (a, d) = (l + margin, r - margin);
     // Use uninterrupted strips even while scrolling. A label extending
     // beyond the center or a floating timeline must not leave a patchwork
     // of rectangular holes in the photo.
