@@ -8,7 +8,7 @@ CoSkin 是适用于 Windows 版 Codex 的主题编辑器。你可以自定义背
 
 [Windows 下载](https://github.com/GNh0/CoSkin/releases/latest) · [主题格式](docs/theme-package-spec.md) · [需求模板](docs/theme-request-template.md) · [自定义效果](docs/custom-effects.md) · [兼容性](docs/support-matrix.md)
 
-> **在多个应用中使用主题**　[CoSkin Next 测试版](https://github.com/GNh0/CoSkin/releases/tag/v0.2.0-alpha.15) 可为 Codex、Claude、Orca、T3 Code、Paseo 和 Antigravity 导出主题。也可以选择一个应用，在窗口上叠加图片或视频。在 Codex 中，还可只在对话两侧的留白处或侧边栏显示。选定区域内的文字也会叠上背景。测试版界面为韩语。若要分别调整 Codex 各面板的透明度或按对话设置主题，请使用下方的正式版。
+> **在多个应用中使用主题**　[CoSkin Next 测试版](https://github.com/GNh0/CoSkin/releases/tag/v0.2.0-alpha.16) 可为 Codex、Claude、Orca、T3 Code、Paseo 和 Antigravity 导出主题。一次可在一个应用窗口上叠加图片或视频。默认情况下，检测到文字或输入框时，其周围的背景会变淡。未能识别的文字仍可能被背景遮挡。在 Codex 中，还可只在对话两侧的留白处或侧边栏显示。测试版界面为韩语。若要分别调整 Codex 各面板的透明度或按对话设置主题，请使用下方的正式版。
 
 ![主题库中的内置主题 Slate、Aurora 和 Paper](docs/preview/library-zh-CN.png)
 
