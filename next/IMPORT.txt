@@ -1,4 +1,4 @@
-CoSkin Next 0.2.0-alpha.13  ·  Windows x64
+CoSkin Next 0.2.0-alpha.14  ·  Windows x64
 
 실시간 배경
 

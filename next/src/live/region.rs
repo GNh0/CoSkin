@@ -9,7 +9,8 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use windows::Win32::{Foundation::HWND, System::Com::*, UI::Accessibility::*};
+mod accessibility;
+mod geometry;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Area {
@@ -26,282 +27,6 @@ pub(super) struct Clip {
     pub rect: Rect,
     pub holes: Vec<Rect>,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Role {
-    Main,
-    Side,
-    Bar,
-    Group,
-    Content,
-    Popup,
-}
-fn role(s: &str) -> Role {
-    match s {
-        "main" => Role::Main,
-        "complementary" => Role::Side,
-        "toolbar" => Role::Bar,
-        "dialog" | "alertdialog" | "menu" | "listbox" => Role::Popup,
-        "document" | "application" | "region" | "group" | "generic" | "presentation" | "none" => {
-            Role::Group
-        }
-        _ => Role::Content,
-    }
-}
-fn intersect(a: Rect, b: Rect) -> Option<Rect> {
-    let r = [
-        a[0].max(b[0]),
-        a[1].max(b[1]),
-        a[2].min(b[2]),
-        a[3].min(b[3]),
-    ];
-    (r[2] > r[0] && r[3] > r[1]).then_some(r)
-}
-
-fn resolve(area: Area, [width, height]: [i32; 2], nodes: &[(Role, Rect)]) -> Option<Clip> {
-    let client = [0, 0, width, height];
-    let mut mains = nodes
-        .iter()
-        .filter(|(role, _)| *role == Role::Main)
-        .map(|v| v.1);
-    let main = mains.next()?;
-    let [l, t, r, b] = main;
-    let (w, h) = (r - l, b - t);
-    if mains.any(|v| v != main)
-        || w < 300
-        || h < height / 2
-        || nodes.iter().any(|(k, _)| *k == Role::Popup)
-    {
-        return None;
-    }
-    if area == Area::Sidebar {
-        let mut sides = nodes.iter().filter(|(k, [x, y, e, z])| {
-            *k == Role::Side
-                && *x < width / 12
-                && (l - e).abs() <= 5
-                && e - x >= 100
-                && z - y >= height / 2
-                && (t - y).abs() <= 8
-        });
-        let pane = sides.next()?.1;
-        if sides.any(|v| v.1 != pane) {
-            return None;
-        }
-        return Some(Clip {
-            rect: pane,
-            holes: vec![],
-        });
-    }
-    // Require a centered content column as well as a separate toolbar.
-    // With a narrow/split view, no real gutter is safer than a guessed one.
-    let mut top = None;
-    let mut column = 0;
-    for &(k, [x, y, e, z]) in nodes {
-        if k == Role::Bar
-            && y >= t - 4
-            && y < t + h / 5
-            && z < t + h / 3
-            && e - x >= w / 2
-            && x >= l - 4
-            && e <= r + 4
-        {
-            top = Some(top.unwrap_or(t).max(z));
-        }
-        if k == Role::Group
-            && z - y >= h / 3
-            && x >= l
-            && e <= r
-            && (x + e - l - r).abs() <= w / 22
-            && e - x >= w / 4
-            && e - x < w * 97 / 100
-        {
-            column = column.max(e - x);
-        }
-    }
-    let rect = intersect(client, [l + 4, top? + 4, r - 6, b - 4])?;
-    let guard = (w / 110).clamp(8, 30);
-    let a = l + (w - column) / 2 - guard;
-    let d = r - (w - column) / 2 + guard;
-    if column == 0 || a - l < 36 || r - d < 36 {
-        return None;
-    }
-    // Use uninterrupted strips even while scrolling. A label extending
-    // beyond the center or a floating timeline must not leave a patchwork
-    // of rectangular holes in the photo.
-    let mut spans = vec![(a, d)];
-    for &(k, [x, y, e, z]) in nodes {
-        if matches!(k, Role::Content | Role::Bar | Role::Side)
-            && (x < a || e > d)
-            && let Some([start, _, end, _]) = intersect(rect, [x - 6, y - 4, e + 6, z + 4])
-        {
-            spans.push((start, end))
-        }
-    }
-    spans.sort_unstable();
-    let mut left = (0, 0);
-    let mut right = (0, 0);
-    let mut cursor = rect[0];
-    spans.push((rect[2], rect[2]));
-    for (x, end) in spans {
-        let best = if x <= a { &mut left } else { &mut right };
-        if x - cursor > best.1 - best.0 {
-            *best = (cursor, x)
-        }
-        cursor = cursor.max(end);
-    }
-    if left.1 - left.0 < 30 || right.1 - right.0 < 30 {
-        return None;
-    }
-    Some(Clip {
-        rect: [left.0, rect[1], right.1, rect[3]],
-        holes: vec![[left.1, rect[1], right.0, rect[3]]],
-    })
-}
-
-// Changes are hints only. Read no properties or identifiers on callback
-// threads and retain no provider objects outside the survey's MTA.
-#[windows::core::implement(IUIAutomationStructureChangedEventHandler)]
-struct Changed(Weak<AtomicBool>);
-impl IUIAutomationStructureChangedEventHandler_Impl for Changed_Impl {
-    fn HandleStructureChangedEvent(
-        &self,
-        _: windows::core::Ref<IUIAutomationElement>,
-        _: StructureChangeType,
-        _: *const SAFEARRAY,
-    ) -> windows::core::Result<()> {
-        if let Some(flag) = self.0.upgrade() {
-            flag.store(true, Ordering::Release);
-        }
-        Ok(())
-    }
-}
-struct Watch {
-    ui: IUIAutomation2,
-    root: IUIAutomationElement,
-    callback: IUIAutomationStructureChangedEventHandler,
-}
-impl Drop for Watch {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = self
-                .ui
-                .RemoveStructureChangedEventHandler(&self.root, &self.callback);
-        }
-    }
-}
-struct Registration {
-    flag: Weak<AtomicBool>,
-    watch: Option<Watch>,
-    attempted: Instant,
-}
-struct Reader {
-    ui: IUIAutomation2,
-    cache: IUIAutomationCacheRequest,
-    watches: Vec<Registration>,
-}
-impl Reader {
-    fn init() -> windows::core::Result<Self> {
-        unsafe {
-            let ui: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
-            ui.SetConnectionTimeout(700)?;
-            ui.SetTransactionTimeout(750)?;
-            let request = ui.CreateCacheRequest()?;
-            request.SetAutomationElementMode(AutomationElementMode_None)?;
-            request.SetTreeScope(TreeScope_Subtree)?;
-            request.SetTreeFilter(&ui.CreateTrueCondition()?)?;
-            for property in [UIA_AriaRolePropertyId, UIA_BoundingRectanglePropertyId] {
-                request.AddProperty(property)?;
-            }
-            Ok(Self {
-                ui,
-                cache: request,
-                watches: vec![],
-            })
-        }
-    }
-    fn listen(&self, job: &Query) -> windows::core::Result<Watch> {
-        let callback: IUIAutomationStructureChangedEventHandler = Changed(job.flag.clone()).into();
-        unsafe {
-            let root = self.ui.ElementFromHandle(HWND(job.hwnd as _))?;
-            self.ui
-                .AddStructureChangedEventHandler(&root, TreeScope_Subtree, None, &callback)?;
-            Ok(Watch {
-                ui: self.ui.clone(),
-                root,
-                callback,
-            })
-        }
-    }
-    // Unsupported providers still get polling. Retry after startup races.
-    fn watch(&mut self, job: &Query) {
-        self.watches.retain(|w| {
-            w.flag.strong_count() > 0
-                && (w.watch.is_some() || w.attempted.elapsed() < Duration::from_secs(20))
-        });
-        if !self.watches.iter().any(|w| w.flag.ptr_eq(&job.flag)) {
-            self.watches.push(Registration {
-                flag: job.flag.clone(),
-                watch: self.listen(job).ok(),
-                attempted: Instant::now(),
-            });
-        }
-    }
-    fn read(&self, job: &Query) -> windows::core::Result<Option<Clip>> {
-        let hwnd = job.hwnd as _;
-        let [x, y, w, h] = job.rect;
-        let mut pending = vec![(
-            unsafe { self.ui.ElementFromHandleBuildCache(HWND(hwnd), &self.cache) }?,
-            false,
-        )];
-        let mut nodes = Vec::new();
-        let mut limit = 24_000;
-        while let Some((el, in_doc)) = pending.pop() {
-            unsafe {
-                // Chromium's window and accessibility hosts can cover the entire
-                // client and have no role. Only the document owns page controls.
-                let name = el.CachedAriaRole()?.to_string();
-                let inside = in_doc || name == "document";
-                // Side-list labels can extend far past the viewport in UIA.
-                // Keep the panel rectangle but skip its clipped descendants.
-                if name != "complementary"
-                    && let Ok(children) = el.GetCachedChildren()
-                {
-                    let n = children.Length()?;
-                    if n < 0 || n > limit {
-                        return Ok(None);
-                    }
-                    limit -= n;
-                    for i in 0..n {
-                        pending.push((children.GetElement(i)?, inside))
-                    }
-                }
-                if !inside && role(&name) != Role::Popup {
-                    continue;
-                }
-                let r = el.CachedBoundingRectangle()?;
-                if let Some(rect) = intersect(
-                    [0, 0, w, h],
-                    [
-                        r.left.saturating_sub(x),
-                        r.top.saturating_sub(y),
-                        r.right.saturating_sub(x),
-                        r.bottom.saturating_sub(y),
-                    ],
-                ) {
-                    let key = role(&name);
-                    nodes.push((key, rect));
-                }
-            }
-        }
-        #[cfg(test)]
-        println!(
-            "pane scan {} ms, {} rectangles",
-            job.started.elapsed().as_millis(),
-            nodes.len()
-        );
-        Ok(resolve(job.area, [w, h], &nodes))
-    }
-}
-
 struct Query {
     hwnd: usize,
     pid: u32,
@@ -310,76 +35,17 @@ struct Query {
     area: Area,
     started: Instant,
     flag: Weak<AtomicBool>,
+    prior: Option<[i32; 2]>,
     reply: SyncSender<Option<Clip>>,
-}
-impl Query {
-    fn run(mut self, reader: &mut Reader) {
-        if self.flag.strong_count() == 0 {
-            return;
-        }
-        let hwnd = self.hwnd as _;
-        let matches = || {
-            Target::lookup(hwnd)
-                .filter(|t| t.app == 0 && t.pid == self.pid && t.created == self.created)
-                .and_then(|t| t.geometry())
-        };
-        let Some(rect) = matches().filter(|r| r[2..] == self.rect[2..]) else {
-            let _ = self.reply.send(None);
-            return;
-        };
-        if self.started.elapsed() >= Duration::from_millis(950) {
-            return;
-        }
-        self.rect = rect;
-        reader.watch(&self);
-        let result = reader.read(&self);
-        match matches() {
-            // Dropping a stale or timed-out request preserves the prior
-            // client-relative clip only until its original 3s deadline.
-            Some(now) if now[2..] == rect[2..] => {
-                if now != rect
-                    || result
-                        .as_ref()
-                        .is_err_and(|e| e.code().0 as u32 == UIA_E_TIMEOUT)
-                {
-                    return;
-                }
-                let _ = self.reply.send(result.unwrap_or_default());
-            }
-            _ => {
-                let _ = self.reply.send(None);
-            }
-        }
-    }
 }
 // Only one reader per session. A slow provider can't block drawing or exit.
 pub(super) struct Survey(SyncSender<Query>);
 impl Survey {
-    pub fn start() -> Option<Self> {
+    pub fn start(wake: Arc<super::Wake>) -> Option<Self> {
         let (tx, rx) = mpsc::sync_channel::<Query>(8);
         std::thread::Builder::new()
             .name("CoSkin layout".into())
-            .spawn(move || {
-                let mut initialized = false;
-                let mut client = None;
-                for query in rx {
-                    if !initialized {
-                        initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-                    }
-                    if initialized && client.is_none() {
-                        client = Reader::init().ok()
-                    }
-                    if let Some(reader) = client.as_mut() {
-                        query.run(reader);
-                    } else {
-                        let _ = query.reply.send(None);
-                    }
-                }
-                drop(client);
-                if initialized {
-                    unsafe { CoUninitialize() }
-                }
-            })
+            .spawn(move || accessibility::serve(rx, wake))
             .ok()?;
         Some(Self(tx))
     }
@@ -391,6 +57,7 @@ pub(super) struct Tracker {
     mode: Option<(Area, i32, i32)>,
     failures: u8,
     last_hint: Option<Instant>,
+    prior: Option<[i32; 2]>,
     next: Option<Instant>,
     pending: Option<Receiver<Option<Clip>>>,
     started: Option<Instant>,
@@ -420,8 +87,14 @@ impl Tracker {
     ) -> Option<&Clip> {
         let key = Some((area, rect[2], rect[3]));
         if self.mode != key {
+            // Drop any old clip immediately. A pure move keeps client-relative bounds.
+            let prior = self
+                .mode
+                .map(|(_, w, h)| [w, h])
+                .filter(|size| size[..] != rect[2..]);
             *self = Self {
                 mode: key,
+                prior,
                 flag: self.flag.clone(),
                 ..Self::default()
             };
@@ -430,6 +103,12 @@ impl Tracker {
             match rx.try_recv() {
                 Ok(result) => {
                     self.pending = None;
+                    // A single fast retry for an incomplete resize. Permanent
+                    // failures and unsupported layouts still use the normal backoff.
+                    if self.prior.take().is_some() && result.is_none() {
+                        self.next = Some(Instant::now() + Duration::from_millis(175));
+                        return None;
+                    }
                     if self.sample.is_some() != result.is_some() {
                         self.last_hint = None;
                     }
@@ -480,6 +159,7 @@ impl Tracker {
                     rect,
                     area,
                     started,
+                    prior: self.prior,
                     flag: Arc::downgrade(&self.flag),
                     reply,
                 })
@@ -497,6 +177,7 @@ impl Tracker {
 
 #[cfg(test)]
 mod tests {
+    use super::geometry::{Role, old_viewport, resolve};
     use super::*;
     const WINDOW: [i32; 2] = [1680, 1091];
     const PAGE: [(Role, Rect); 5] = [
@@ -649,6 +330,17 @@ mod tests {
         assert!(query.flag.upgrade().is_none());
     }
     #[test]
+    fn old_documents_are_detected_before_clipping_to_the_client() {
+        let a = [1720, 874];
+        let b = [1725, 874];
+        assert!(old_viewport(Some(a), b, a));
+        assert!(old_viewport(Some(b), a, b));
+        assert!(old_viewport(Some(a), [1720, 960], [1720, 875]));
+        assert!(!old_viewport(Some(a), b, b));
+        assert!(!old_viewport(None, b, a));
+        assert!(!old_viewport(Some(a), [1721, 874], a));
+    }
+    #[test]
     fn resize_or_mode_change_discards_old_replies() {
         let target = Target {
             app: 0,
@@ -669,6 +361,17 @@ mod tests {
                 .send(resolve(Area::Margins, WINDOW, &PAGE))
                 .is_err()
         );
+        let stale = rx.try_recv().unwrap();
+        assert!(old_viewport(stale.prior, [1650, 1091], [1680, 1091]));
+        stale.reply.send(None).unwrap();
+        assert!(track.find(&survey, target, second, Area::Margins).is_none());
+        assert!(rx.try_recv().is_err());
+        assert_eq!(track.failures, 0);
+        track.flag.store(true, Ordering::Release);
+        assert!(track.find(&survey, target, second, Area::Margins).is_none());
+        assert!(rx.try_recv().is_err());
+        track.next = None;
+        assert!(track.find(&survey, target, second, Area::Margins).is_none());
         let next = rx.try_recv().unwrap();
         assert!(track.find(&survey, target, second, Area::Sidebar).is_none());
         assert!(next.reply.send(None).is_err());

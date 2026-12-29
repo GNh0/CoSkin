@@ -1,0 +1,143 @@
+//! Pure layout rules. All bounds are in physical client pixels.
+use super::{Area, Clip, Rect};
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Role {
+    Main,
+    Side,
+    Bar,
+    Group,
+    Content,
+    Popup,
+}
+pub(super) fn role(s: &str) -> Role {
+    match s {
+        "main" => Role::Main,
+        "complementary" => Role::Side,
+        "toolbar" => Role::Bar,
+        "dialog" | "alertdialog" | "menu" | "listbox" => Role::Popup,
+        "document" | "application" | "region" | "group" | "generic" | "presentation" | "none" => {
+            Role::Group
+        }
+        _ => Role::Content,
+    }
+}
+pub(super) fn intersect(a: Rect, b: Rect) -> Option<Rect> {
+    let r = [
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+        a[2].min(b[2]),
+        a[3].min(b[3]),
+    ];
+    (r[2] > r[0] && r[3] > r[1]).then_some(r)
+}
+
+pub(super) fn resolve(
+    area: Area,
+    [width, height]: [i32; 2],
+    nodes: &[(Role, Rect)],
+) -> Option<Clip> {
+    let client = [0, 0, width, height];
+    let mut mains = nodes
+        .iter()
+        .filter(|(role, _)| *role == Role::Main)
+        .map(|v| v.1);
+    let main = mains.next()?;
+    let [l, t, r, b] = main;
+    let (w, h) = (r - l, b - t);
+    if mains.any(|v| v != main)
+        || w < 300
+        || h < height / 2
+        || nodes.iter().any(|(k, _)| *k == Role::Popup)
+    {
+        return None;
+    }
+    if area == Area::Sidebar {
+        let mut sides = nodes.iter().filter(|(k, [x, y, e, z])| {
+            *k == Role::Side
+                && *x < width / 12
+                && (l - e).abs() <= 5
+                && e - x >= 100
+                && z - y >= height / 2
+                && (t - y).abs() <= 8
+        });
+        let pane = sides.next()?.1;
+        if sides.any(|v| v.1 != pane) {
+            return None;
+        }
+        return Some(Clip {
+            rect: pane,
+            holes: vec![],
+        });
+    }
+    // Require a centered content column as well as a separate toolbar.
+    // With a narrow/split view, no real gutter is safer than a guessed one.
+    let mut top = None;
+    let mut column = 0;
+    for &(k, [x, y, e, z]) in nodes {
+        if k == Role::Bar
+            && y >= t - 4
+            && y < t + h / 5
+            && z < t + h / 3
+            && e - x >= w / 2
+            && x >= l - 4
+            && e <= r + 4
+        {
+            top = Some(top.unwrap_or(t).max(z));
+        }
+        if k == Role::Group
+            && z - y >= h / 3
+            && x >= l
+            && e <= r
+            && (x + e - l - r).abs() <= w / 22
+            && e - x >= w / 4
+            && e - x < w * 97 / 100
+        {
+            column = column.max(e - x);
+        }
+    }
+    let rect = intersect(client, [l + 4, top? + 4, r - 6, b - 4])?;
+    let guard = (w / 110).clamp(8, 30);
+    let a = l + (w - column) / 2 - guard;
+    let d = r - (w - column) / 2 + guard;
+    if column == 0 || a - l < 36 || r - d < 36 {
+        return None;
+    }
+    // Use uninterrupted strips even while scrolling. A label extending
+    // beyond the center or a floating timeline must not leave a patchwork
+    // of rectangular holes in the photo.
+    let mut spans = vec![(a, d)];
+    for &(k, [x, y, e, z]) in nodes {
+        if matches!(k, Role::Content | Role::Bar | Role::Side)
+            && (x < a || e > d)
+            && let Some([start, _, end, _]) = intersect(rect, [x - 6, y - 4, e + 6, z + 4])
+        {
+            spans.push((start, end))
+        }
+    }
+    spans.sort_unstable();
+    let mut left = (0, 0);
+    let mut right = (0, 0);
+    let mut cursor = rect[0];
+    spans.push((rect[2], rect[2]));
+    for (x, end) in spans {
+        let best = if x <= a { &mut left } else { &mut right };
+        if x - cursor > best.1 - best.0 {
+            *best = (cursor, x)
+        }
+        cursor = cursor.max(end);
+    }
+    if left.1 - left.0 < 30 || right.1 - right.0 < 30 {
+        return None;
+    }
+    Some(Clip {
+        rect: [left.0, rect[1], right.1, rect[3]],
+        holes: vec![[left.1, rect[1], right.0, rect[3]]],
+    })
+}
+
+// Chromium's cached document can still have the previous client dimensions.
+pub(super) fn old_viewport(prior: Option<[i32; 2]>, client: [i32; 2], document: [i32; 2]) -> bool {
+    prior.is_some_and(|before| {
+        (0..2).any(|i| before[i].abs_diff(client[i]) > 2 && before[i].abs_diff(document[i]) <= 1)
+    })
+}

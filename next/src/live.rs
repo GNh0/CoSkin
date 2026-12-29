@@ -257,7 +257,7 @@ impl Scene {
                     continue;
                 }
                 if area != Area::Window && survey.is_none() {
-                    survey = Some(region::Survey::start().ok_or("layout")?);
+                    survey = Some(region::Survey::start(self.wake.clone()).ok_or("layout")?);
                 }
                 if !layer.select(survey.as_ref(), rect, area) {
                     layer.hide();
